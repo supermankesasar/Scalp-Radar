@@ -237,3 +237,51 @@ On identical Bybit-covered 708 cutoffs (four coins), momentum n312 net -.354%, a
 Exploratory post-hoc TP proxy: abs(past15)>=1%, RVOL>=3, prior nonoverlapping 15m TFI aligned>=.10 and latest aligned TFI<=.05. n3 from one coin, all three future adverse, mean signed hold -7.485%; no warning n374, 210 adverse, mean -.107%. Extremely concentrated, outcome-inspired threshold, overlapping windows; no validated TP effect. Use matched frozen episodes and independent controls next.
 External web search snippets (snapshots not historical replay): CoinGlass https://www.coinglass.com/currencies/BULLA at 04:12 UTC reports BULLA 24h price -23.02%, aggregate USD OI -29.50% to $28.90M, volume $79.95M, liquidations $152.68K; different units, venues and window from Binance quantity. Blockmetric https://blockmetric.io/markets?cat=crypto&cols=all&sort=change24h at 05:56 UTC shows IDOL +17.78% and USD OI +26.5% 24h, PARTI +17.28%; https://blockmetric.io/markets?all=1&cat=crypto&minMove=5&sort=change24h at 05:01 UTC BULLA -24.07%, OI change -25.2%. CryptoLovers https://cryptolovers.me/best-gainers-today aggregates Binance/Bybit/OKX/Bitget/MEXC and confirms LAB/O/PARTI/IDOL among gainers, not independent raw feeds. Coinlytica https://coinlytica.com/daily Nov28 report corroborates O/IDOL/PARTI movers. CMC AI https://coinmarketcap.com/cmc-ai/lab/price-analysis/ at Nov28 15:05 UTC reports no verified fresh LAB catalyst; article https://www.24crypto.news/lab-token-jumps-30-toward-0-042-as-buying-volume-spikes-111123 discusses trading competitions but no causal proof. Some external page opens failed cache miss; use search snippets only, not claim full inspection. No verified contemporaneous on-chain transfer, funding or per-venue historical liquidation inference.
 Next: R12.3 flow deceleration/price progress and matched exit policies, R12.1 actual reclaim/confirmation, P15 depth/OFI and R12.4 incremental spot/OI quantity/lead-lag tests, no same-direction venue gate promotion. Branch-only docs, no main or code change; avoid START-AUTO restart while user off-PC.
+
+
+## 29 Nov 2026 — R12 target-area replay, revised user objective (EXPLORATORY; same 20-coin cohort)
+
+USER-CHAT 22:19 WIB: replace 1% primary movement benchmark with 3% and preferably >=5%; remove fixed minimum RVOL from research, KER supplementary, discontinue term/concept TP Warning in new research (preserve historical evidence), assess likelihood of reaching target area, not certainty or exit commands. Include all R12 formula families and volume/flow/price response/OI/MACD/RSI etc in research, separate features and joint tests rather than mandatory all-AND. RVOL>=3x with flow deceleration worth continuing. No further other exchange comparisons except MEXC if accessible; user plans migration. Developer provisional name Market Target Probability / Target Reachability, 3/5/8/10% raw price, 15/30/60m horizons, adverse 3% comparison (not user-mandated stop or trading recommendation). No live rule or dashboard change.
+
+Same retrospective ranking cohort as above (O,THE,TAG,PARTI,IDOL,LAB,ELSA,LISTA,ARIA,NIGHT,BULLA,BLUR,MET,SLX,SONIC,ME,MOVE,MMT,AGT,SAPIEN), Nov28 22:00 to Nov29 13:00 WIB. Binance 280 contiguous 5m bars per coin (100 warmup, 180 study) and 281 historical OI timestamps per coin retrieved; 5,600 candle bars + 5,620 OI rows, repeated retrievals not counted twice. 169 common cutoffs/coin from 22:00 through 12:00 inclusive; 3,380 cutoffs, 6,760 hypothetical direction scenarios per horizon, paired LONG/SHORT, not independent signals/trades. Entry next 5m open, no actual quote/decision latency; target touched by favorable high/low (not confirmed fills), adverse comparison 3% by opposite extreme, same-bar ambiguous not counted as target first. All windows overlap, outcome selection retrospective; hit counts count directional scenarios not distinct events. OI feature used for rules is lagged one 5m timestamp, quantity sumOpenInterest, 15m delta; actual receipt delay unknown. No book/tape/actual spread/liq/spot/funding features in this replay; no synthesized unavailable data.
+
+| Horizon | N | Hit 3/5/8/10% | Target before adverse 3%, for 3/5/8/10% |
+|---|---:|---|---|
+| 15m | 6760 | 380/130/37/13 | 362/122/35/11 |
+| 30m | 6760 | 712/271/83/39 | 667/248/74/33 |
+| 60m | 6760 | 1235/509/167/86 | 1120/452/145/67 |
+
+60m two-direction baseline 5% hit 7.53%, before adverse 3% 6.69%. Five focus coins alone 304/1690 (17.99%), first 252/1690 (14.91%), other15 205/5070 (4.04%), first 200/5070 (3.94%); major volatility concentration. Per coin 5% hit of 338 scenarios: O114, LAB74, PARTI91, IDOL4, BULLA21, THE27, TAG22, ELSA22, LISTA38, ARIA22, NIGHT0, BLUR6, MET0, SLX6, SONIC0, ME0, MOVE0, MMT54, AGT0, SAPIEN8. O/PARTI/LAB account for 279/509 hits; MMT54. No generalization or accuracy claim.
+
+| RVOL5 (current quote / median prior20 closed 5m quote) | N | Hit5 | First5 |
+|---|---:|---:|---:|
+| <.5 | 892 | 52 | 47 |
+| .5–<.85 | 1980 | 137 | 124 |
+| .85–<1 | 740 | 53 | 48 |
+| 1–<1.5 | 1412 | 97 | 85 |
+| 1.5–<2 | 616 | 41 | 37 |
+| 2–<3 | 534 | 48 | 41 |
+| >=3 | 586 | 81 | 70 |
+
+RVOL>=3 has 13.82% 5%-touch vs baseline 7.53%; includes both directions and is activity/volatility clue, not directional predictor. Low RVOL not excluded. The earlier focus-five 31.33% at >=3 falls materially after expanding.
+
+Features: quote weighted TFI15=sum(2*taker buy quote-quote)/sum quote of three 5m bars, previous nonoverlapping TFI15, signed CVD increments, price response and RVOL, prior3 high/low break/sweep reclaim (lower side precedence if both), RSI14 Wilder-style smoothing from warmup and change vs 15m earlier, MACD12/26/9 histogram normalized as %close and 15m change, KER20 (100m) path efficiency, CHOP14, simple TR14 mean/price ATR%, GK20 sqrt mean log OHLC variance, rolling100m quote/base VWAP stretch, trade count ratio prior20 median, compression mean latest3 TR / preceding12 TR, effort=RVOL/(abs body/ATR+.05). Some descriptive features profiled on five focus coins only; not a fitted full multivariate model, not exact native R12 production formulas. On focus five, exclusive future60 up5/down5/both5/neither5 n113/151/20/561: median ATR%1.783/2.848/2.975/1.373; GK%1.489/2.178/2.381/1.031; RVOL1.132/.843/1.457/.903; KER .189/.179/.207/.194; RSI48.091/50.661/54.083/47.823; TFI15 -.020/.014/.007/.007; lagged OI15 .074/.110/-.056/-.001; MACD hist% -.082/-.028/-.031/.007; VWAP stretch% -.935/.435/-.818/-.231. Volatility looks more informative for reach than directional indicators; no causal/independent result.
+
+| Provisional 60m directional rule | n | Hit5 | First5 |
+|---|---:|---:|---:|
+| TFI abs>=.10, follow | 1688 | 63 | 61 |
+| TFI abs>=.10 and RVOL>=3, follow | 179 | 17 | 16 |
+| Break prior3 + aligned TFI>=.10 | 505 | 27 | 27 |
+| Sweep reclaim | 856 | 69 | 63 |
+| Sign MACD histogram change | 3380 | 240 | 214 |
+| Sign RSI change | 3380 | 243 | 219 |
+| KER>=.30 and abs(TFI)>=.10 follow | 496 | 20 | 20 |
+| TFI abs>=.10 + aligned RSI/MACD change + lagged OI15>0 | 598 | 36 | 36 |
+| abs(past15)>=1% and lagged OI15<=-1%, inverse | 69 | 16 | 11 |
+| RVOL>=3 + prior TFI aligned>=.10 + current aligned TFI<=.05, inverse past15 direction | 21 | 5 | 3 |
+
+Last deceleration variant intentionally does not require abs(past15)>=1%; research past-move threshold is distinct from target label. Five focus n5, hit5=3, first=1; other15 n16 hit5=2 first=2. Overall 23.81% touch and 14.29% first, n21 sparse and same discovery cohort; not confirmed formula, not TP warning. OI inverse 23.19% touch and 15.94% first, n69, previous study concentration failure remains relevant; no matched volatility control/exclusion yet. Full TFI+RSI+MACD+OI combination 6.02% first; adding everything as hard AND not supported. Actual calibrated probability/entry expectancy not computed. No direct comparison of these directional selected cohorts with same-time matched control, no costs/funding/fill at barriers; endpoint net summaries are not target-strategy P&L.
+
+MEXC docs: https://www.mexc.io/api-docs/futures/integration-guide (public market REST and WS, api.mexc.com), https://www.mexc.fm/api-docs/futures/market-endpoints/get-candlestick-data, https://www.mexc.io/api-docs/futures/market-endpoints/get-ticker-contract-market-data (holdVol contracts), https://www.mexc.io/api-docs/futures/market-endpoints/get-funding-rate-history, https://www.mexc.io/api-docs/futures/market-endpoints/get-contract-order-book-depth. Direct PARTI_USDT historical kline URL through web failed inaccessible; no MEXC actual candles verified. Need validate pair mapping, contract multiplier, time units, historical aggressor-side availability and timestamped OI, fees/account region, local collector. Do not replace Binance taker volume with guessed MEXC buy/sell. No other exchanges checked in this follow-up.
+
+Next design: estimate P(target touched by H | causal feature set,direction) and P(target before adverse threshold), separate volatility/reachability from direction and update as market state changes; target zones with range and horizon not certainty. Preserve P14/P15 data contract, full R12 registry including funding, depth/thinning, event OFI, true CVD divergence, liquidation, AVWAP, BTC beta/residual, volume rotation, extra indicators; not all evaluated in this replay. Test nested ablations and non-linear interactions on full eligible universe with matched controls, clustered/non-overlap results, leave-top-coins-out and chronological holdout; calibrate with reliability/Brier only after independent evidence, no arbitrary probability score. Keep raw 3%/5%+ targets separate from leverage and actual costs. Branch-only docs to avoid unexpected START-AUTO restart; no source code modifications.
