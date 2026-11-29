@@ -192,3 +192,48 @@ Compression 531 windows, 118 abs future endpoint>=1% (22.2%), mean abs return .8
 | Inverse | 1627 | 20 | 309 | .093 | -.107 |
 
 TP proxy: abs(ret15)>=1% defines past direction; warn if TFI5 opposite and KER20 lower than 15m earlier. Warn 93 windows/15 coins; adverse endpoint 44 (47.3%), adverse>=1% 16, mean signed hold +.380%, MFE +1.795%, MAE -1.321%. No warn among eligible 798/20 coins, adverse 436 (54.6%), adverse>=1% 200, mean signed hold -.147%, MFE +1.508%, MAE -1.642%. Not matched actual entry episodes; premature exit risk, no causal TP utility. All entries net negative; no promotion. Need full-universe point-in-time controls, clustered/chronological holdout, concentration exclusions, predefined onset and lead, matched exit policies and costs. Native VCS, sweep/reclaim, actual depth/flow absorption, R12.2 chase, R12.4 derivatives, GK, beta residual, true CVD divergence and AVWAP not tested. No production code changes. Research branch only to avoid triggering START-AUTO restart on main while user cannot access PC.
+
+
+## 29 Nov 2026 — five-coin R12 derivative and cross-venue deep dive (same cohort, not independent validation)
+
+Follow-up to preceding selected 20-coin replay; O/LAB/PARTI/IDOL/BULLA, same 22:00–13:00 WIB window. Binance USD-M 200 5m bars per coin (20 warmup, 180 study), 201 5m OI timestamp records per coin, sumOpenInterest quantity not USD valuation. Bybit linear 180 matching 5m study bars for four coins; BULLA returned invalid symbol, no synthetic fill. Pearson correlation of matched candle open-close returns. 885 evaluable five-minute cutoffs, 177/coin from 22:05 to 12:45, future 15m next-open to third future close; zero assumed decision latency. OI uses timestamp <= cutoff (exact grid), actual publication/receipt delay unverified. Same selected hindsight cohort, overlapping observations, no live full-universe recall, book, spot-flow, liquidation timeline or verified news catalyst.
+
+| Coin | Binance 15h % | Bybit 15h % | 5m correlation | Binance OI quantity 15h % | High/low relative start % |
+|---|---:|---:|---:|---:|---:|
+| O | -25.205 | -25.087 | .999 | +10.807 | +10.418/-29.431 |
+| LAB | -9.410 | -9.320 | .999 | +6.829 | +9.046/-16.558 |
+| PARTI | +18.981 | +19.050 | .999 | +35.320 | +30.422/-.233 |
+| IDOL | +15.310 | +15.065 | .991 | +1.764 | +19.108/-.225 |
+| BULLA | -17.928 | unavailable | unavailable | -1.168 | +2.017/-20.117 |
+
+Retrospectively selected extreme future15 windows, not detected onset/lead. Time WIB (Nov28 unless Nov29 noted). Features computed at cutoff: past15 return, RVOL5 current 5m quote / median prior20 5m quotes, TFI15 quote-weighted (2*buyQuote-quote)/quote over 3 bars, OI15 quantity change, next15 return.
+
+| Coin/cutoff | Past15 % | RVOL | TFI15 | OI15 % | Next15 % |
+|---|---:|---:|---:|---:|---:|
+| O 23:30 | -6.645 | 1.187 | -.042 | .620 | +8.061 |
+| O 23:10 | +3.080 | 1.003 | .015 | 2.808 | -8.425 |
+| LAB 22:05 | +1.555 | .830 | .031 | 1.549 | +4.417 |
+| LAB Nov29 12:35 | -1.194 | .534 | -.012 | -.064 | -11.721 |
+| PARTI 22:35 | +2.171 | 5.714 | .340 | .405 | +17.332 |
+| PARTI 22:50 | +17.365 | 71.436 | .033 | 13.473 | -13.348 |
+| IDOL 22:05 | .441 | 1.403 | -.017 | -.969 | +4.858 |
+| IDOL Nov29 02:25 | .638 | 1.347 | -.053 | .075 | -2.127 |
+| BULLA Nov29 07:00 | .210 | 2.264 | .014 | .159 | +4.650 |
+| BULLA 22:20 | +1.909 | 1.834 | .051 | -.324 | -8.548 |
+
+O 23:30 swept prior 3 lows and closed back above; PARTI 22:35/22:50 and BULLA 22:20 broke prior3 highs. No inferred whale identity, stop hunt or causal short covering. PARTI flow deceleration despite volume/OI spike is TP hypothesis; LAB negative example for volume prerequisites.
+
+| Candidate | n | coins | Gross % | Net % .20pp |
+|---|---:|---:|---:|---:|
+| Momentum abs(past15)>=1%, follow | 377 | 5 | -.166 | -.366 |
+| Momentum + OI15>=1%, follow | 62 | 3 | -.262 | -.462 |
+| Momentum + OI15<=-1%, inverse | 27 | 3 | .719 | .519 |
+| Sweep reclaim prior3 levels + aligned TFI15>=.10 | 15 | 3 | .010 | -.190 |
+| Sweep + RVOL>=1.5 + effort>=2 | 42 | 5 | -.120 | -.320 |
+| Break prior3 highs/lows + RVOL>=1.5 + aligned TFI15>=.10 | 41 | 5 | .185 | -.015 |
+
+Sweep lower side tested first if both sides swept; effort=RVOL/(abs(5m body %)+.05), not ATR-normalized encyclopedia formula. Provisional variants, not production R12. OI unwind inverse net at .10/.20/.35 cost = .619/.519/.369%; O n12 net -.910%, LAB n4 +.606%, PARTI n11 +2.046%, IDOL/BULLA zero. Exclude PARTI n16 net -.531%; greedy 15m nonoverlap within coin n15 net +1.144%, still concentrated. No promotion.
+On identical Bybit-covered 708 cutoffs (four coins), momentum n312 net -.354%, adding Bybit same-direction prior15 return unchanged n312 and outcome; breakout n29 net +.157%, adding Bybit same-direction prior15 unchanged n29 and outcome. Cross-price sign confirmation adds no incremental discrimination on this cohort, not a venue lead/lag test.
+Exploratory post-hoc TP proxy: abs(past15)>=1%, RVOL>=3, prior nonoverlapping 15m TFI aligned>=.10 and latest aligned TFI<=.05. n3 from one coin, all three future adverse, mean signed hold -7.485%; no warning n374, 210 adverse, mean -.107%. Extremely concentrated, outcome-inspired threshold, overlapping windows; no validated TP effect. Use matched frozen episodes and independent controls next.
+External web search snippets (snapshots not historical replay): CoinGlass https://www.coinglass.com/currencies/BULLA at 04:12 UTC reports BULLA 24h price -23.02%, aggregate USD OI -29.50% to $28.90M, volume $79.95M, liquidations $152.68K; different units, venues and window from Binance quantity. Blockmetric https://blockmetric.io/markets?cat=crypto&cols=all&sort=change24h at 05:56 UTC shows IDOL +17.78% and USD OI +26.5% 24h, PARTI +17.28%; https://blockmetric.io/markets?all=1&cat=crypto&minMove=5&sort=change24h at 05:01 UTC BULLA -24.07%, OI change -25.2%. CryptoLovers https://cryptolovers.me/best-gainers-today aggregates Binance/Bybit/OKX/Bitget/MEXC and confirms LAB/O/PARTI/IDOL among gainers, not independent raw feeds. Coinlytica https://coinlytica.com/daily Nov28 report corroborates O/IDOL/PARTI movers. CMC AI https://coinmarketcap.com/cmc-ai/lab/price-analysis/ at Nov28 15:05 UTC reports no verified fresh LAB catalyst; article https://www.24crypto.news/lab-token-jumps-30-toward-0-042-as-buying-volume-spikes-111123 discusses trading competitions but no causal proof. Some external page opens failed cache miss; use search snippets only, not claim full inspection. No verified contemporaneous on-chain transfer, funding or per-venue historical liquidation inference.
+Next: R12.3 flow deceleration/price progress and matched exit policies, R12.1 actual reclaim/confirmation, P15 depth/OFI and R12.4 incremental spot/OI quantity/lead-lag tests, no same-direction venue gate promotion. Branch-only docs, no main or code change; avoid START-AUTO restart while user off-PC.
