@@ -285,3 +285,53 @@ Last deceleration variant intentionally does not require abs(past15)>=1%; resear
 MEXC docs: https://www.mexc.io/api-docs/futures/integration-guide (public market REST and WS, api.mexc.com), https://www.mexc.fm/api-docs/futures/market-endpoints/get-candlestick-data, https://www.mexc.io/api-docs/futures/market-endpoints/get-ticker-contract-market-data (holdVol contracts), https://www.mexc.io/api-docs/futures/market-endpoints/get-funding-rate-history, https://www.mexc.io/api-docs/futures/market-endpoints/get-contract-order-book-depth. Direct PARTI_USDT historical kline URL through web failed inaccessible; no MEXC actual candles verified. Need validate pair mapping, contract multiplier, time units, historical aggressor-side availability and timestamped OI, fees/account region, local collector. Do not replace Binance taker volume with guessed MEXC buy/sell. No other exchanges checked in this follow-up.
 
 Next design: estimate P(target touched by H | causal feature set,direction) and P(target before adverse threshold), separate volatility/reachability from direction and update as market state changes; target zones with range and horizon not certainty. Preserve P14/P15 data contract, full R12 registry including funding, depth/thinning, event OFI, true CVD divergence, liquidation, AVWAP, BTC beta/residual, volume rotation, extra indicators; not all evaluated in this replay. Test nested ablations and non-linear interactions on full eligible universe with matched controls, clustered/non-overlap results, leave-top-coins-out and chronological holdout; calibrate with reliability/Brier only after independent evidence, no arbitrary probability score. Keep raw 3%/5%+ targets separate from leverage and actual costs. Branch-only docs to avoid unexpected START-AUTO restart; no source code modifications.
+
+
+## 29 Nov 2026 — R12 broad feature-model chronological replay and spot/basis ablation (EXPLORATORY)
+
+User requests continuing all formula research here. Same previously selected 20-coin discovery cohort, subset six O/PARTI/LAB (A), IDOL/BULLA/MMT (B). Train 28 Nov 22:00 through 29 Nov 12:00 cutoff WIB, outcomes complete by 13:00; discard 12:05–12:55. Test cutoffs 29 Nov 13:00 through 20:00, future60 outcomes through 21:00. Per group 1,014 paired directional training scenarios (169 cutoffs/coin) and 510 test (85 cutoffs/coin); 102 top-ranked test scenarios for each model (20% retrospective quota, NOT live alert threshold). Binance 516 consecutive 5m futures candles per coin incl 240 warmup, 301 OI rows per coin from 2h before training start, 11 realized funding records per coin; BTC same grid, reused per group. OI feature lag one 5m timestamp; funding latest strictly prior realized record, not estimate. Future60 target by high/low relative next candle open, adverse 3% comparator, same-bar target/adverse ambiguous not first. No executable prices, fee/funding P&L, actual receipt timestamps, independent universe or nonoverlapping events. Later chronological test not independent prospective holdout because coins selected retrospectively, prior experiments inspect training period. Model per group fitted separately, no cross-coin group transfer tested; no pooled performance claim. Group B adds features/fixes after A, not identical model.
+
+Regularized logistic classification separately for 3/5/8/10% touch, standardized using train mean/SD, clip standardized values +/-5, absent -> train mean, intercept, 220 full-batch gradient steps learning rate .15, L2 .025 (except intercept). Target ranking top 20% test ex post by score, no outcome in ranking. Separate target models not monotonic calibrated probabilities; no live recommendation.
+
+Feature families: ATR14 Wilder, GK20, BB width20, CHOP20, KER20, VCS ATR5m*sqrt12 / simple mean TR14 of trailing rolling 60m blocks (not native aligned 1h Wilder), RVOL median prior20, count ratio, subset-three volume share relative prior20 mean (not full universe), mean abs bar TFI (VPIN-like, not real VPIN), abs log return/quote impact proxy (not Kyle), Corwin-Schultz 2-bar spread proxy clipped nonnegative (not measured spread), effort RVOL/(body/ATR+.05), abs OI15; quote weighted TFI15/z vs prior20 values/flow change, normalized CVD increment change, price return/(abs TFI+.05), CLV/wick imbalance, prior3 breakout and sweep (lower precedence), 15m/60m returns, rolling100m VWAP stretch, causal AVWAP latest RVOL>=3 and abs ret15>=1 anchor (else study start), BTC beta residual with intercept over 60 prior 5m returns (A regression overlaps first 2 of residual window, B excludes all residual window), normalized MACD12/26/9 hist and delta15, RSI14 and delta15 (A log-return smoothing, B price-delta smoothing), DI, MFI14, CCI20, normalized OBV20, raw StochRSI14 (not K3), ROC5, realized funding, lagged OI15/60 and price sign interactions, flow-delta*log1p(RVOL), OI unwind, flow deceleration*log1p(RVOL). Directional features multiplied by candidate sign; unsigned features shared. Group A 47 columns but ADX mistakenly entire array rather than scalar, all missing/imputed constant; 46 numerically active, not full corrected result. Group B correct scalar Wilder ADX, adds YZ20 approximation (population variances, .145/.855 weights; not exact textbook coefficient) and trade-count acceleration proxy; 49 finite columns, no missing. True Hawkes, equal-volume VPIN, event OFI, actual weighted order book, side thinning, historical liquidation, actual bid/ask chase/spread, full-universe rotation and exact synthetic liquidation zones unavailable/not identifiable; no fabricated replacements.
+
+| Group/model | 5% test baseline or top n | Hit5 | First5 | AUC | Brier |
+|---|---:|---:|---:|---:|---:|
+| A baseline | 510 | 76 | 64 | — | — |
+| A volatility/activity (includes abs OI) | 102 | 22 | 20 | .6397 | .1300 |
+| A +flow/response | 102 | 23 | 21 | .6161 | .1295 |
+| A +technical | 102 | 30 | 26 | .6304 | .1306 |
+| A all 47 nominal | 102 | 29 | 23 | .6164 | .1303 |
+| A all minus OI/funding | 102 | 29 | 25 | .6292 | .1312 |
+| B baseline | 510 | 98 | 79 | — | — |
+| B volatility/activity | 102 | 37 | 26 | .6680 | .1559 |
+| B +flow/response | 102 | 34 | 23 | .6220 | .1579 |
+| B +technical | 102 | 34 | 23 | .6836 | .1508 |
+| B all 49 | 102 | 21 | 14 | .5091 | .1670 |
+| B all minus OI/funding | 102 | 31 | 19 | .6406 | .1530 |
+
+Concentration: A technical top102 O64 scenarios/22 hits, PARTI6/0, LAB32/8; B volatility top102 IDOL32/0, BULLA70/37, MMT0/0. A all top hits O21/LAB8; B all top hits BULLA20/IDOL1. No reliable edge across coins. A train baseline hit5 279/1014, B 79/1014; test rates reverse order (regime shift). B all AUC near chance. Adding all features doesn't establish benefit; separate reach and direction, ablation and independent controls needed. Group A individual median-split (train medians, test counts) examples: VCS high37/160 vs low39/350; RVOL45/260 vs31/250; trade count47/264 vs29/246; abs OI36/156 vs40/354; KER34/222 vs42/288; funding oriented59/255 vs17/255; strong confounding by direction/symbol, no standalone gate. ADX missing in A noted.
+
+| Target | A test baseline hits/510 | A all top hits/102 | A AUC | B test baseline hits/510 | B all top hits/102 | B AUC |
+|---|---:|---:|---:|---:|---:|---:|
+| 3% | 156 | 59 | .6604 | 164 | 49 | .5976 |
+| 5% | 76 | 29 | .6164 | 98 | 21 | .5091 |
+| 8% | 32 | 7 | .5146 | 48 | 30 | .8082 |
+| 10% | 14 | 4 | .5657 | 38 | 22 | .7840 |
+
+All B 8% and 10% top hits from BULLA only; not proof of robust higher-target prediction.
+
+### Binance spot/perp and mark/index tests
+Spot historical 5m request successful for PARTI/MMT, invalid symbol for O/LAB/IDOL/BULLA. Separate matched PARTI/MMT dataset 376 bars each futures, spot, mark, index (100 warmup, 276 study, all aligned); same cutoffs/horizon/purge. Train baseline 145/676 5% touches, test 10/340 (all first) dramatic regime change. Fixed provisional thresholds:
+| Directional candidate | Train hits/n | Test hits/n |
+|---|---:|---:|
+| Futures abs TFI15>=.1 | 25/116 | 2/84 |
+| Spot abs TFI15>=.1 | 44/217 | 2/121 |
+| Both abs>=.1 same sign | 14/75 | 2/47 |
+| Spot minus perp TFI abs>=.2, sign difference | 21/107 | 2/75 |
+| Futures/spot basis abs>=.2%, inverse | 43/210 | 2/98 |
+| Mark/index premium abs>=.1%, inverse | 59/255 | 2/122 |
+| Basis 15m change abs>=.1%, same sign | 45/192 | 2/83 |
+| Spot RVOL>=2 and abs spot TFI>=.1 | 10/45 | 2/23 |
+
+All test hits PARTI; none MMT. Spot activity result sparse, no independent evidence of incremental value. Spot/perp difference is normalized flow proxy, not full event CVD divergence. No other exchange tested per user; previous MEXC access limitation unchanged. No measured historical depth/liq or actual trade sequence simulation; all formulas cannot truthfully be considered tested. No production code/threshold changes. Research branch only.
