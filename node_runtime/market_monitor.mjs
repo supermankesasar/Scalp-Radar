@@ -1,5 +1,6 @@
 // Native public market monitor. No keys, private APIs, orders or production DB.
 import {binanceUniverse,mexcUniverse,instrumentKey} from './instruments.mjs';
+import {MexcTickerSocket} from './mexc_ticker_ws.mjs';
 import {routeDecision} from './primary_venue.mjs';
 const URL={BINANCE:'https://fapi.binance.com',MEXC:'https://api.mexc.com'};
 const num=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x))?Number(x):null;
@@ -31,7 +32,7 @@ export function tickerRows(exchange,body,receivedAt){
   if(!(p>0)||!Number.isSafeInteger(t)||t<1e12||t>receivedAt+2000)continue;
   const key=instrumentKey(exchange,x.symbol);
   const change=num(exchange==='MEXC'?x.riseFallRate:x.priceChangePercent);
-  result.set(key,{price:p,sourceTs:t,receivedAt,turnover24h:num(exchange==='MEXC'?x.amount24:x.quoteVolume),change24h:change===null?null:change*(exchange==='MEXC'?100:1),bid:num(x.bid1),ask:num(x.ask1),fundingRate:num(x.fundingRate)});
+  result.set(key,{transport:'REST',price:p,sourceTs:t,receivedAt,turnover24h:num(exchange==='MEXC'?x.amount24:x.quoteVolume),change24h:change===null?null:change*(exchange==='MEXC'?100:1),bid:num(x.bid1),ask:num(x.ask1),fundingRate:num(x.fundingRate)});
  }
  return result;
 }
@@ -50,13 +51,13 @@ export function verifiedMappings(instruments,extra=[]){
 export function selectMarket(instruments,mappings,tickers,health,now){
  const by=new Map(instruments.map(x=>[x.key,x])),mapped=new Map(mappings.map(x=>[x.mexc,x.binance])),secondary=new Set(mappings.map(x=>x.binance)),mexcBases=new Set(instruments.filter(x=>x.exchange==='MEXC').map(x=>x.base)),ready=new Map();
  for(const x of instruments){
-  const t=tickers.get(x.key),ok=health[x.exchange]?.tickerOk===true&&t&&t.sourceTs<=now&&now-t.sourceTs<=15000&&now-t.receivedAt<=15000;
+  const t=tickers.get(x.key),ok=t&&(t.transport==='WS'?health[x.exchange]?.ws?.connected===true:health[x.exchange]?.tickerOk===true)&&t.sourceTs<=now&&now-t.sourceTs<=15000&&now-t.receivedAt<=15000;
   ready.set(x.key,{ready:!!ok,observedAt:t?.receivedAt});
  }
  const rows=[];
  const add=(primary,chosen,status)=>{
   const t=chosen?tickers.get(chosen.key):null;
-  rows.push({key:primary.key,symbol:chosen?.symbol??primary.symbol,base:primary.base,exchange:chosen?.exchange??primary.exchange,primaryExchange:primary.exchange,assetClass:primary.assetClass==='UNKNOWN'?(chosen?.assetClass??'UNKNOWN'):primary.assetClass,status,price:t?.price??null,turnover24h:t?.turnover24h??null,change24h:t?.change24h??null,sourceTs:t?.sourceTs??null,receivedAt:t?.receivedAt??null,signalStatus:'PREVIEW_NO_SIGNALS'});
+  rows.push({key:primary.key,symbol:chosen?.symbol??primary.symbol,base:primary.base,exchange:chosen?.exchange??primary.exchange,primaryExchange:primary.exchange,assetClass:primary.assetClass==='UNKNOWN'?(by.get(mapped.get(primary.key))?.assetClass??chosen?.assetClass??'UNKNOWN'):primary.assetClass,status,price:t?.price??null,turnover24h:t?.turnover24h??null,change24h:t?.change24h??null,sourceTs:t?.sourceTs??null,receivedAt:t?.receivedAt??null,transport:t?.transport??null,signalStatus:'PREVIEW_NO_SIGNALS'});
  };
  for(const x of instruments){
   if(x.exchange==='MEXC'){
@@ -73,7 +74,8 @@ export function selectMarket(instruments,mappings,tickers,health,now){
  return rows.sort((a,b)=>(b.turnover24h??-1)-(a.turnover24h??-1)||a.key.localeCompare(b.key));
 }
 export class MarketMonitor {
- constructor(rest=new PublicRest()){this.rest=rest;this.universe=new Map();this.tickers=new Map();this.health={BINANCE:{},MEXC:{}};this.refreshing=false;this.lastDiscovery=0;this.lastPoll=0;}
+ constructor(rest=new PublicRest(),{websocket=false}={}){this.rest=rest;this.universe=new Map();this.tickers=new Map();this.health={BINANCE:{},MEXC:{}};this.refreshing=false;this.lastDiscovery=0;this.lastPoll=0;this.ws=websocket?new MexcTickerSocket(t=>{const key='MEXC:'+t.symbol;if(this.universe.has(key)&&t.sourceTs>=(this.tickers.get(key)?.sourceTs??0))this.tickers.set(key,{...t,transport:'WS'});}):null;this.wsSymbols='';if(this.ws)this.health.MEXC.ws=this.ws.status;}
+ stop(){this.ws?.stop();}
  async refreshUniverse(){
   await Promise.all(['MEXC','BINANCE'].map(async e=>{
    try{const b=await this.rest.get(e,e==='MEXC'?'/api/v1/contract/detail':'/fapi/v1/exchangeInfo');
@@ -85,6 +87,7 @@ export class MarketMonitor {
     this.health[e].universeOk=true;this.health[e].universeAt=Date.now();this.health[e].universeError=null;
    }catch(err){this.health[e].universeOk=false;this.health[e].universeError=String(err.message).slice(0,200);}
   }));this.lastDiscovery=Date.now();
+  if(this.ws&&this.health.MEXC.universeOk){const symbols=[...this.universe.values()].filter(x=>x.exchange==='MEXC'&&COMMON.includes(x.base)).map(x=>x.symbol).sort().slice(0,20);if(symbols.join(',')!==this.wsSymbols){this.wsSymbols=symbols.join(',');this.ws.start(symbols);}}
  }
  async poll(){
   if(this.refreshing)return;this.refreshing=true;
