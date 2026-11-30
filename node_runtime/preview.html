@@ -18,9 +18,25 @@ function render(){
   const td=node('td',''),btn=node('button','Detail 5m');btn.disabled=r.price==null;btn.onclick=()=>detail(r.exchange+':'+r.symbol);td.append(btn);tr.append(td);body.append(tr);
  }
 }
+function snapshotText(key,d){
+ const time=Number.isFinite(d.cutoff)?new Date(d.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',dateStyle:'medium',timeStyle:'medium'})+' WIB':'Tidak tersedia';
+ const lines=['SCALP RADAR | MARKET PREVIEW',key+' · '+d.interval,'Candle terakhir: '+time,'Status: '+(d.ready?'Indikator tersedia':(d.reason||'Data belum siap'))];
+ if(d.ready)lines.push('Close: '+fmt(d.close),'EMA21 / EMA200: '+fmt(d.ema21)+' / '+fmt(d.ema200),'RSI14: '+fmt(d.rsi14),'ATR: '+fmt(d.atrPct)+'%','MACD: '+fmt(d.macd),'Return 1 bar: '+fmt(d.ret1),'Flow: '+(d.flowAvailable?'tersedia':'tidak tersedia'));
+ lines.push('Data candle tertutup, bukan sinyal produksi atau rekomendasi entry.');
+ return lines.join('\n');
+}
+function sharePanel(key,d){
+ const text=snapshotText(key,d),panel=node('div',''),actions=node('div',''),box=node('textarea',''),status=node('p','');
+ actions.className='toolbar';box.value=text;box.readOnly=true;box.rows=10;box.setAttribute('aria-label','Teks ringkasan untuk dibagikan');box.style.cssText='width:100%;box-sizing:border-box;resize:vertical;background:#101826;color:#e7eef6;border:1px solid #33475f;border-radius:7px;padding:9px;font:inherit';
+ status.className='small';status.setAttribute('role','status');
+ const copy=node('button','Salin ke Chat');copy.type='button';copy.onclick=async()=>{try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');await navigator.clipboard.writeText(text);status.textContent='Disalin. Tempel ke chat pilihan kamu.';}catch(e){box.focus();box.select();status.textContent='Salin teks yang terpilih secara manual (Ctrl+C).';}};
+ actions.append(copy);
+ if(typeof navigator.share==='function'){const share=node('button','Bagikan');share.type='button';share.onclick=async()=>{try{await navigator.share({text});status.textContent='Dialog berbagi selesai.';}catch(e){if(e.name!=='AbortError')status.textContent='Bagikan tidak tersedia; gunakan Salin ke Chat.';}};actions.append(share);}
+ panel.append(actions,box,status);return panel;
+}
 async function detail(key){
  const id=++token;$('detail').textContent='Mengambil candle '+key+'…';
- try{const res=await fetch('/api/candles?tf=5m&key='+encodeURIComponent(key)),d=await res.json();if(id!==token)return;if(!res.ok)throw Error(d.error||'API error');$('detail').replaceChildren(node('pre',JSON.stringify(d,null,2)));}catch(e){if(id===token)$('detail').textContent=e.message;}
+ try{const res=await fetch('/api/candles?tf=5m&key='+encodeURIComponent(key)),d=await res.json();if(id!==token)return;if(!res.ok)throw Error(d.error||'API error');$('detail').replaceChildren(sharePanel(key,d),node('pre',JSON.stringify(d,null,2)));}catch(e){if(id===token)$('detail').textContent=e.message;}
 }
 async function poll(){
  if(busy)return;busy=true;
