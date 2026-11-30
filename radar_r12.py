@@ -5,7 +5,7 @@ import json,time,sqlite3,threading,math,os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from filters import r12
+from filters import r12, r12_micro
 from stream_engine import close_at
 STEP=60000
 HORIZONS=(5,15,30,60)
@@ -150,6 +150,23 @@ class RadarR12:
             db.execute("INSERT OR IGNORE INTO r12_cycles VALUES(?,?,?,?,?,?)",(cut,ms(),len(self.symbols),len(rows),pack(dict(coverage)),pack(dict(reasons))))
         self.settle(cut)
         with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values())}
+        # Rank observed aggressive quote flow independently of the production signal ranking.
+        def money_rows(source):
+            values=[]
+            for s,(f,_,_) in rows.items():
+                flow=(f.get(source) or {}).get('15')
+                if not flow:continue
+                values.append({'symbol':s,'cutoff':cut,'decisionAt':f['decisionAt'],
+                    **flow,'oiDelta15':f.get('oiDelta15'),'rvol':f.get('rvol'),
+                    'rotationRatio':f.get('rotationRatio')})
+            return {'covered':len(values),'universe':len(self.symbols),
+                'buyPressure':sorted((x for x in values if x['netAggressiveQuote']>0),key=lambda x:-x['netAggressiveQuote'])[:10],
+                'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
+        with self.lock:
+            self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
+            self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
+                ('vpin','weightedObiQuote','bidLtrQuote','askLtrQuote','ofiNormalized','hawkesRatioFixed',
+                 'liqShortRatio','liqLongRatio','adaptiveChaseUp','adaptiveChaseDown')}
         self.finished=True
         if ms()-self.context_at>=5*STEP:self.refresh_context(ms())
     def settle(self,cut):
@@ -193,4 +210,20 @@ class RadarR12:
             AVG(o.gross) gross,AVG(o.gross)-.10 net010,AVG(o.gross)-.20 net020,AVG(o.gross)-.35 net035,AVG(o.mfe) mfe,AVG(o.mae) mae
             FROM r12_entries e JOIN r12_outcomes o ON e.id=o.entry_id GROUP BY 1,2,3""")]
             events=[dict(r) for r in db.execute("SELECT rule,state,direction,COUNT(*) n FROM r12_events GROUP BY 1,2,3")]
-        return dict(self.status(),outcomes=out,events=events,note='Fixed-horizon directional return from next whole minute open; overlapping observations, no simulated fill or win-rate claim.')
+            targets=[dict(r) for r in db.execute("""SELECT v.version,e.rule,e.direction,o.horizon,COUNT(*) n,
+                COUNT(o.mfe) observed,SUM(CASE WHEN o.mfe>=3 THEN 1 ELSE 0 END) hit3,
+                SUM(CASE WHEN o.mfe>=5 THEN 1 ELSE 0 END) hit5,
+                SUM(CASE WHEN o.mfe>=8 THEN 1 ELSE 0 END) hit8,
+                SUM(CASE WHEN o.mfe>=10 THEN 1 ELSE 0 END) hit10
+                FROM r12_entries e JOIN r12_outcomes o ON e.id=o.entry_id
+                JOIN r12_events v ON v.symbol=e.symbol AND v.cutoff=e.cutoff AND v.rule=e.rule AND v.direction=e.direction
+                GROUP BY 1,2,3,4""")]
+            liquidation=[]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_minute_snapshots'").fetchone():
+                cutoff=close_at(ms(),STEP)
+                liquidation=[dict(r) for r in db.execute("""SELECT symbol,COUNT(*) observedMinutes,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN 1 ELSE 0 END) coveredMinutes,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN json_extract(payload,'$.micro.liqBuy') END) sampledBuyQuote,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN json_extract(payload,'$.micro.liqSell') END) sampledSellQuote
+                  FROM ws_minute_snapshots WHERE candle_time>? AND candle_time<=? GROUP BY symbol""",(cutoff-60*STEP,cutoff))]
+        return dict(self.status(),outcomes=out,events=events,targetTouches=targets,sampledLiquidation60m=liquidation,liquidationExpectedMinutes=60,note='Fixed-horizon directional return from next whole minute open; overlapping observations, no simulated fill or win-rate claim.')
