@@ -579,7 +579,7 @@ def scan_job(generation, mode, min_turnover):
 
         # In WS mode the live pass never waits on per-symbol REST history.
         cache_only=STREAM is not None
-        scan_now=int(time.time()*1000)
+        scan_now=int(time.time()*1000)-(15000 if cache_only else 0)
         if cache_only:
             scan_cached_universe(generation,tickers,tracked,scan_now)
             return
@@ -688,7 +688,7 @@ def scan_job(generation, mode, min_turnover):
                 SCAN_STATE['completedAt'] = int(time.time()*1000)
                 stopped = SCAN_STATE['processed'] < SCAN_STATE['total']
                 SCAN_STATE['message'] = ('Scan terhenti sebelum selesai' if stopped else
-                    'Scan selesai (sebagian menunggu cache)' if SCAN_STATE.get('cacheSkipped') else
+                    ('Pemulihan cache: belum ada pair siap dianalisis' if not SCAN_STATE['rows'] else 'Scan selesai (sebagian menunggu cache)') if SCAN_STATE.get('cacheSkipped') else
                     'Scan selesai' if SCAN_STATE['rows'] else 'Tidak ada data berhasil dianalisis')
                 audit={k:SCAN_STATE.get(k) for k in ('startedAt','completedAt','universe','total','processed','cacheSkipped','cacheSkippedSymbols','mode','errors')}
                 audit['successful']=len(SCAN_STATE['rows'])
@@ -735,7 +735,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             SCAN_STATE['mode'], SCAN_STATE['minTurnover'] if SCAN_STATE['mode'] == 'liquid' else None)
         elapsed = now_ms - (SCAN_STATE['completedAt'] or 0)
         started_age = now_ms - (SCAN_STATE['startedAt'] or 0)
-        new_ws_bar=STREAM is not None and close_at(now_ms-7000,300000) > (SCAN_STATE['startedAt'] or 0)
+        new_ws_bar=STREAM is not None and close_at(now_ms-15000,300000) > (SCAN_STATE['startedAt'] or 0)
         need_start = (not running and (SCAN_STATE['completedAt'] is None or new_filters or new_ws_bar
                                       or elapsed >= SCAN_REFRESH_MS or (STREAM is not None and SCAN_STATE.get('cacheSkipped',0)>0 and elapsed>=30000) or (force and started_age >= 60000)))
         if need_start and not DRAIN_REQUEST.is_set():
@@ -1002,26 +1002,32 @@ def local_seed_loop():
         if symbols:
             try:
                 count,errors=local_seed_pass(symbols,int(time.time()*1000))
-                LOCAL_CACHE_READY.set()
                 if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=count,errors=errors[:10],errorCount=len(errors))
             except Exception as exc:
                 print('Local cache restore:',str(exc)[:150],flush=True)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',error=str(exc)[:150])
+            finally:LOCAL_CACHE_READY.set()
         STREAM.stop.wait(30 if symbols else 1)
 
 
 def minute_seed_loop():
     """Network recovery stays paced and independent of local all-timeframe restore."""
     if ARCHIVE is not None:
+        # Bound the initial wait; a failed/slow local restore must not block REST recovery.
+        deadline=time.monotonic()+30
         while not LOCAL_CACHE_READY.wait(1):
             if STREAM.stop.is_set():return
+            if time.monotonic()>=deadline:break
     archived={}
     while not STREAM.stop.is_set():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
-        # R11 gets 1m first; higher context is warmed separately from live ranking.
-        for tf in ('1m','5m','15m','1h','4h'):
-            step=WS_TF[tf];limit=WS_LIMIT[tf]
-            for symbol in symbols:
+        # Recover complete pairs rather than filling a single timeframe for the entire market.
+        # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
+        majors=set(MAJOR_SYMBOLS)
+        symbols.sort(key=lambda s:(s not in majors,s))
+        for symbol in symbols:
+            for tf in ('5m','15m','1h','4h','1m'):
+                step=WS_TF[tf];limit=WS_LIMIT[tf]
                 if STREAM.stop.is_set():return
                 now=int(time.time()*1000);asof=now-15000
                 if asof<step:continue
