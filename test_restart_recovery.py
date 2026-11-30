@@ -28,7 +28,7 @@ class RecoveryTests(unittest.TestCase):
             calls.append((params['symbol'],params['interval']))
             if len(calls)==10: stream.stop.done=True
             return []
-        with patch.object(app,'STREAM',stream),patch.object(app,'ARCHIVE',None),patch.object(app,'RUNTIME',None),patch.object(app,'request_market',side_effect=fetch):
+        with patch.object(app,'STREAM',stream),patch.object(app,'ARCHIVE',None),patch.object(app,'RUNTIME',None),patch.object(app,'request_market',side_effect=fetch),patch.object(app.STORE,'active_symbols',return_value=set()):
             app.minute_seed_loop()
         expected=['5m','15m','1h','4h','1m']
         self.assertEqual(calls,[('BTCUSDT',tf) for tf in expected]+[('ETHUSDT',tf) for tf in expected])
