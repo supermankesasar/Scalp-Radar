@@ -711,8 +711,8 @@ def scan_job(generation, mode, min_turnover):
                 audit['universeVersion']='USDT_PERP_ALL_V2'
                 SCAN_STATE['phase']='DONE'
                 audit['cpuWorkers']=SCAN_CPU_WORKERS if CPU_POOL is not None else 0
-                audit['cpuCalcMs']=sum(r.get('cpuCalcMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=audit['startedAt'])
-                audit['cpuElapsedMs']=sum(r.get('cpuElapsedMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=audit['startedAt'])
+                audit['cpuCalcMs']=sum(r.get('cpuCalcMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=(audit['startedAt'] or 0))
+                audit['cpuElapsedMs']=sum(r.get('cpuElapsedMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=(audit['startedAt'] or 0))
                 audit['cpuFallbacks']=sum(bool(r.get('cpuFallback')) for r in SCAN_STATE['rows'])
                 audit['failed']=max(0,audit['processed']-audit['successful']-(audit['cacheSkipped'] or 0))
         if audit and audit['startedAt']:
