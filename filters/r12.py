@@ -113,8 +113,9 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
     if oi is not None:
         f['oiRegime']=('PRICE_UP_' if f['ret15']>0 else 'PRICE_DOWN_')+('OI_UP' if oi>0 else 'OI_DOWN' if oi<0 else 'OI_FLAT')
     f['spotPerpCvdZ']=spot.get('divergenceZ') if spot else None
-    f['liqShortRatio']=div(micro.get('liqBuy3m',micro.get('liqBuy')),micro.get('tradeQuote3m',micro.get('tradeQuote')))
-    f['liqLongRatio']=div(micro.get('liqSell3m',micro.get('liqSell')),micro.get('tradeQuote3m',micro.get('tradeQuote')))
+    f['spotCvdZ']=spot.get('spotZ') if spot else None
+    f['liqShortRatio']=div(micro.get('liqBuy3m'),micro.get('tradeQuote3m'))
+    f['liqLongRatio']=div(micro.get('liqSell3m'),micro.get('tradeQuote3m'))
     f['liquidationScenario']=liquidation_scenario(p,oi)
     f['vwap'],f['vwapZ']=vwap(m[-60:])
     # Anchor only at an already observable prior breakout; never choose future extrema.
@@ -163,6 +164,10 @@ def candidates(f):
             add('R12_4_OI_FLOW','READY' if gate else 'WAIT')
         if aligned('ret5',.1) and gt('liqShortRatio' if up else 'liqLongRatio',.08):
             add('R12_4_LIQ_FLOW','READY' if gate else 'WAIT')
+        if aligned('ret5',.1) and aligned('spotCvdZ',1.) and aligned('tfi',.10):
+            add('R12_4_SPOT_CONFIRM','READY' if gate else 'WAIT')
+        if trigger and flow and gt('hawkesRatio',2.5):
+            add('R12_1_ARRIVAL_BURST','READY' if gate else 'WAIT')
         if aligned('btcResidualZ',2) and aligned('tfi',.10):
             add('R12_0_BTC_RESIDUAL','READY' if gate else 'WAIT')
     return out
