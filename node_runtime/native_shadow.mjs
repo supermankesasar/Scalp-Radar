@@ -46,8 +46,8 @@ export function wsClosedBar(event,receivedAt){
  return {key:'BINANCE:'+e.s,tf:k.i,row};
 }
 export class NativeShadow{
- constructor(monitor,{enabled=false}={}){
-  this.monitor=monitor;this.enabled=enabled;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0};
+ constructor(monitor,{enabled=false,journal=null}={}){
+  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0};
  }
  cacheKey(key,tf){return key+':'+tf;}
  rows(key,tf){return this.cache.get(this.cacheKey(key,tf))||[];}
@@ -122,23 +122,28 @@ export class NativeShadow{
   const cutoff=cut(now,'5m'),lag=now-cutoff;
   if(lag<10000||lag>15000||this.lastCut===cutoff)return;
   this.lastCut=cutoff;
-  const reasons={},candidates=[];let evaluated=0;
+  const reasons={},candidates=[],observations=[];let evaluated=0;
   for(const key of this.symbols){
    const sets=Object.fromEntries(Object.keys(TF).map(tf=>[tf,this.rows(key,tf)]));
-   const d=scoreSnapshot(key,sets,Date.now());
+   const decision=Date.now();let d;
+   try{d=scoreSnapshot(key,sets,decision);}catch(e){d={key,cutoff,decisionAt:decision,reason:'CALC_ERROR',error:String(e.message).slice(0,120)};}
    // Never mix decisions from a subsequent interval into this cycle.
    const reason=d.cutoff===cutoff?d.reason:'DECISION_LATE';reasons[reason]=(reasons[reason]||0)+1;
+   observations.push(d.cutoff===cutoff?d:{key,cutoff,decisionAt:decision,reason});
    if(reason==='EVALUATED'){evaluated++;for(const side of ['up','down'])if(d[side].potential)candidates.push({key,side:side==='up'?'UP':'DOWN',score:d[side].score,tags:d[side].tags,price:d.price,cutoff:d.cutoff,decisionAt:d.decisionAt});}
   }
   candidates.sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key)||a.side.localeCompare(b.side));
   this.cycle={cutoff,completedAt:Date.now(),universe:this.symbols.length,evaluated,reasons,candidateDirections:candidates.length,top10:candidates.slice(0,10)};
+  this.persisted=false;this.journalError=null;
+  if(this.journal){try{this.persisted=this.journal.append(this.cycle,observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
  }
  tick(now=Date.now()){
   if(!this.enabled||this.stopped)return;
   this.sync();this.scan(now);void this.warmup(now);
  }
  snapshot(now=Date.now()){
-  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:false};
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
- stop(){this.stopped=true;this.resetSockets();}
+ history(){return this.journal?this.journal.history():[];}
+ stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();this.journal?.close();}
 }
