@@ -24,3 +24,20 @@ export function primaryUniverse(instruments,verifiedPairs,coverage){
  }
  return {primary,secondary,mexcCoverageOk:mexcOk};
 }
+
+// Routing is per decision, not an existing signal's price source.
+// Caller supplies validated point-in-time readiness (all required features/candles).
+// Unknown readiness never means healthy. Only an explicit verified mapping can fail over.
+export function routeDecision(mexc,binance,verifiedPairs,readiness,now,maxAgeMs=15000){
+ if(!Number.isFinite(now)||!Number.isFinite(maxAgeMs)||maxAgeMs<=0)throw Error('Invalid decision time');
+ if(mexc?.exchange!=='MEXC'||(binance&&binance.exchange!=='BINANCE'))throw Error('Invalid venue');
+ const ready=row=>{
+  if(!row)return false;
+  const s=readiness.get(row.key);
+  return s?.ready===true&&Number.isFinite(s.observedAt)&&s.observedAt<=now&&now-s.observedAt<=maxAgeMs;
+ };
+ if(ready(mexc))return {instrument:mexc,source:'MEXC',status:'PRIMARY',decisionAt:now};
+ const match=binance&&verifiedPairs.some(p=>p.mexc===mexc.key&&p.binance===binance.key);
+ if(match&&ready(binance))return {instrument:binance,source:'BINANCE',status:'FAILOVER_MEXC',primaryKey:mexc.key,decisionAt:now};
+ return {instrument:null,source:null,status:'UNAVAILABLE',primaryKey:mexc.key,decisionAt:now};
+}
