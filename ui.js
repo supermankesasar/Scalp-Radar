@@ -13,7 +13,7 @@ const modeLabel=m=>({all:'ALL PAIRS',liquid:'LIQUID',top80:'TOP 80'}[m]||m);
 const visibleRows=rows=>rows.filter(r=>(r.turnover24h||0)>=Number($('minDisplay').value));
 // View selection only. Do not change scanner mode, filters, or polling.
 function selectProfile(profile,focus=false){
- const tabs=[['profileScalping','scalpingPanel','scalping'],['profileSwing','swingPanel','swing'],['profileMajors','majorsPanel','majors']];
+ const tabs=[['profileScalping','scalpingPanel','scalping'],['profileSwing','swingPanel','swing'],['profileMajors','majorsPanel','majors'],['profileMoney','moneyPanel','money']];
  $('refresh').hidden=profile!=='scalping';
  for(const [id,panel,value] of tabs){
   const tab=$(id),box=$(panel);if(!tab||!box)continue;
@@ -22,9 +22,10 @@ function selectProfile(profile,focus=false){
   if(selected&&focus)tab.focus();
  }
  if(profile==='majors'&&typeof pollMajors==='function')pollMajors();
+ if(profile==='money')pollMoney();
 }
 function initProfiles(){
- const tabs=[['profileScalping','scalping'],['profileSwing','swing'],['profileMajors','majors']].filter(([id])=>$(id));
+ const tabs=[['profileScalping','scalping'],['profileSwing','swing'],['profileMajors','majors'],['profileMoney','money']].filter(([id])=>$(id));
  if(!tabs.length)return;
  for(const [i,[id,profile]] of tabs.entries()){
   $(id).addEventListener('click',()=>selectProfile(profile));
@@ -61,6 +62,35 @@ async function pollMovement(){
    chip.role='button';chip.tabIndex=0;chip.addEventListener('click',()=>openDetail(m.symbol));chip.addEventListener('keydown',e=>{if(e.key==='Enter')openDetail(m.symbol)});node.append(chip)
   }
  }catch(e){node.replaceChildren(el('span','Data ticker live tidak tersedia','tiny'))}finally{clearTimeout(timer);moveBusy=false}
+}
+let moneyBusy=false;
+async function pollMoney(){
+ const box=$('moneyRows'),status=$('moneyStatus'),source=$('moneySource');
+ if(!box||!status||!source||$('moneyPanel').hidden||moneyBusy)return;
+ moneyBusy=true;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),4500);
+ try{
+  const r=await fetch('/api/radar/r12',{cache:'no-store',signal:ctl.signal});if(!r.ok)throw Error('R12');
+  const d=await r.json(),cycle=d.latestCycle||{},rows=cycle.moneyFlow15m?.[source.value];
+  if(!d.enabled||!rows||!Number.isFinite(cycle.cutoff)||Date.now()-cycle.cutoff>180000||Date.now()<cycle.cutoff){
+   status.textContent=!d.enabled?'R12 tidak aktif':'Data belum tersedia atau kedaluwarsa';box.replaceChildren();return;
+  }
+  status.textContent=tm(cycle.cutoff)+' WIB · coverage '+rows.covered+'/'+rows.universe;
+  box.replaceChildren();
+  for(const [key,label] of [['buyPressure','Buy Pressure'],['sellPressure','Sell Pressure']]){
+   const card=el('article',undefined,'major-card');card.append(el('h3',label));
+   const list=Array.isArray(rows[key])?rows[key]:[];
+   if(!list.length)card.append(el('p','Belum ada observasi','tiny'));
+   for(const v of list){
+    const line=el('div',undefined,'major-metric');line.style.marginTop='8px';
+    const head=el('div',undefined,'major-head');
+    head.append(el('strong',v.symbol),el('strong',nm(v.netAggressiveQuote,0)+' USDT',dir(v.netAggressiveQuote)));line.append(head);
+    line.append(el('span','TFI '+nm(v.tfi,3)+' · OI 15m '+pc(v.oiDelta15)+' · RVOL '+nm(v.rvol)));
+    card.append(line);
+   }
+   box.append(card);
+  }
+ }catch(e){status.textContent='Money Flow tidak tersedia';box.replaceChildren()}
+ finally{clearTimeout(timer);moneyBusy=false}
 }
 let majorBusy=false;
 async function pollMajors(){
@@ -136,5 +166,5 @@ async function openDetail(symbol){detailId=symbol;const token=++detailToken;$('d
 async function loadHistory(){const box=$('historyRows');if(!box)return;box.textContent='Mengambil riwayat…';try{const resp=await fetch('/api/events',{cache:'no-store'});if(!resp.ok)throw Error('API error');const data=await resp.json();const events=(data.events||[]).slice(0,30);box.replaceChildren();if(!events.length){box.textContent='Belum ada event tersimpan.';return}for(const e of events){const reason=e.status==='REACHED'?'Target tercapai':e.endReason==='STOP_HIT'?'Stop indikatif tersentuh':e.endReason==='RANK_REPLACED'?'Tergeser skor lain':e.endReason?.startsWith('TIMEOUT')?'Waktu habis':e.status==='PENDING'?'Sedang dipantau':e.endReason||'Selesai';const d=el('div',undefined,'history-item');d.append(el('strong',e.symbol+' · '+(e.direction==='UP'?'NAIK':'TURUN')),el('span',e.status+' · '+reason+' · '+relTime(e.startedAt)));box.append(d)}}catch(e){box.textContent='Gagal memuat riwayat: '+e.message}}
 $('historyToggle')?.addEventListener('click',()=>{const box=$('historyRows');const open=box.hidden;box.hidden=!open;if(open)loadHistory()});
 document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('click',()=>categorySwitch(b.dataset.category)));
-$('allBtn').addEventListener('click',()=>categorySwitch('ALL'));$('search').addEventListener('input',renderRows);$('sort').addEventListener('change',renderRows);$('refresh').addEventListener('click',()=>poll(true));$('mode').addEventListener('change',()=>{updateModeUI();poll()});$('turnover').addEventListener('change',()=>poll());$('minDisplay').addEventListener('change',()=>{if(state){const rows=visibleRows(state.rows||[]);countPanels(rows);hotMovers(rows);renderRows()}});initProfiles();updateModeUI();$('closeDetail').addEventListener('click',()=>{$('detail').classList.remove('open');detailToken++;detailId=null});poll();setInterval(()=>poll(),5000);pollMovement();setInterval(pollMovement,5000);setInterval(pollMajors,5000);
+$('allBtn').addEventListener('click',()=>categorySwitch('ALL'));$('search').addEventListener('input',renderRows);$('sort').addEventListener('change',renderRows);$('refresh').addEventListener('click',()=>poll(true));$('mode').addEventListener('change',()=>{updateModeUI();poll()});$('turnover').addEventListener('change',()=>poll());$('minDisplay').addEventListener('change',()=>{if(state){const rows=visibleRows(state.rows||[]);countPanels(rows);hotMovers(rows);renderRows()}});initProfiles();updateModeUI();$('closeDetail').addEventListener('click',()=>{$('detail').classList.remove('open');detailToken++;detailId=null});poll();setInterval(()=>poll(),5000);pollMovement();setInterval(pollMovement,5000);setInterval(pollMajors,5000);$('moneySource')?.addEventListener('change',pollMoney);setInterval(pollMoney,5000);
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('/sw.js').catch(()=>{});
