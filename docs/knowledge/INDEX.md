@@ -81,3 +81,7 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 
 ## R12 microstructure and money flow
 [R12 microstructure v2](R12_MICROSTRUCTURE.md) — implementation and limitations, provisional thresholds, data sources and shadow-only status. [Nov29 target reachability research and revised objective](https://github.com/supermankesasar/Scalp-Radar/blob/research/r12-candle-replay-20261129/docs/knowledge/EXPERIMENT_RESULTS.md) (separate research branch, not production).
+
+
+## MEXC migration and architecture review
+[MEXC Protobuf adapter and Gemini architecture assessment](MEXC_PROTOBUF.md) — optional public probe, not production feed; Money Flow module, feature dataset and worker/SSE roadmap.
