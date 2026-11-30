@@ -519,10 +519,6 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
             for key,n in db_metrics['promotion'].items():metrics['promotion'][key]=metrics['promotion'].get(key,0)+n
             metrics['publishBatches']+=1
             published.extend(rows)
-            # Retry candidates rejected only for missing live quote, and incomplete minute/context data.
-            for row in rows:
-                if not row.get('minuteError') and not row.get('contextError') and 'NO_FRESH_QUOTE' not in row.get('promotionReasons',{}).values():
-                    SCAN_REUSE[row['symbol']]=row
             with SCAN_LOCK:SCAN_STATE['rows']=list(published)
         except Exception as exc:
             metrics['publicationErrors']=metrics.get('publicationErrors',0)+1
@@ -561,7 +557,12 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
         SCAN_STATE.update(phase='STAGE_RESEARCH',message='Simpan antrean penelitian',progressAt=int(time.time()*1000))
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='STAGE_RESEARCH',**metrics)
     stage_started=time.perf_counter()
-    try:HISTORY.stage_scan(results)
+    try:
+        HISTORY.stage_scan(results)
+        # Only deduplicate after both publication and durable research staging succeed.
+        for row in published:
+            if row.get('lastClosed5m')==cut and row.get('turnover24h',0)>0 and not row.get('minuteError') and not row.get('contextError') and 'NO_FRESH_QUOTE' not in row.get('promotionReasons',{}).values():
+                SCAN_REUSE[row['symbol']]=row
     except Exception as exc:
         with SCAN_LOCK:SCAN_STATE['errors'].append('Research queue: '+str(exc)[:150])
     metrics['researchStageMs']=1000*(time.perf_counter()-stage_started)
@@ -747,7 +748,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             SCAN_STATE['mode'], SCAN_STATE['minTurnover'] if SCAN_STATE['mode'] == 'liquid' else None)
         elapsed = now_ms - (SCAN_STATE['completedAt'] or 0)
         started_age = now_ms - (SCAN_STATE['startedAt'] or 0)
-        new_ws_bar=STREAM is not None and close_at(now_ms-15000,300000) > (SCAN_STATE['startedAt'] or 0)
+        new_ws_bar=STREAM is not None and close_at(now_ms-15000,300000) > close_at((SCAN_STATE['startedAt'] or 0)-15000,300000)
         need_start = (not running and (SCAN_STATE['completedAt'] is None or new_filters or new_ws_bar
                                       or elapsed >= SCAN_REFRESH_MS or (STREAM is not None and SCAN_STATE.get('cacheSkipped',0)>0 and elapsed>=30000) or (force and started_age >= 60000)))
         if need_start and not DRAIN_REQUEST.is_set():
@@ -1033,7 +1034,7 @@ def local_seed_loop():
                 print('Local cache restore:',str(exc)[:150],flush=True)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',error=str(exc)[:150])
             finally:LOCAL_CACHE_READY.set()
-        STREAM.stop.wait(30 if symbols else 1)
+        STREAM.stop.wait(300 if symbols else 1)
 
 
 def minute_seed_loop():
@@ -1045,7 +1046,7 @@ def minute_seed_loop():
             if STREAM.stop.is_set():return
             if time.monotonic()>=deadline:break
     archived={}
-    last_attempt={}
+    last_attempt={};last_served={}
     while not STREAM.stop.is_set():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
         # Recover complete pairs rather than filling a single timeframe for the entire market.
@@ -1053,8 +1054,16 @@ def minute_seed_loop():
         majors=set(MAJOR_SYMBOLS)
         tracked=STORE.active_symbols()
         recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
-        symbols.sort(key=lambda s:(s not in tracked,s not in majors,s not in recovery,s))
-        for symbol in symbols:
+        # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
+        universe=set(symbols)
+        for key in list(last_served):
+            if key not in universe:last_served.pop(key,None)
+        for key in list(last_attempt):
+            if key[0] not in universe:last_attempt.pop(key,None)
+        urgent=sorted(universe&(tracked|majors|recovery),key=lambda s:(last_served.get(s,-1e12),s not in tracked,s not in majors,s))[:4]
+        regular=sorted(universe-set(urgent),key=lambda s:(last_served.get(s,-1e12),s))[:8]
+        for symbol in urgent+regular:
+            last_served[symbol]=time.monotonic()
             for tf in ('5m','15m','1h','4h','1m'):
                 step=WS_TF[tf];limit=WS_LIMIT[tf]
                 if STREAM.stop.is_set():return
@@ -1095,7 +1104,7 @@ def minute_seed_loop():
                         except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
                 if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
             if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
-        STREAM.stop.wait(10)
+        STREAM.stop.wait(2 if symbols else 1)
 
 
 def serve():
