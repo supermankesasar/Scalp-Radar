@@ -4,7 +4,7 @@ All windows are trailing closed bars; missing values remain None. Thresholds exp
 import math
 from statistics import mean,median,pstdev,variance
 from filters import r12_micro
-VERSION='r12-quant-v2-micro'
+VERSION='r12-quant-v3-dataset'
 STEP=60000
 FORMULAS={
  1:'tfiZ',2:'cvdSlope',3:'vpinTimeProxy',4:'hawkesIntensity',5:'weightedObi',6:'askLtr',
