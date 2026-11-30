@@ -20,6 +20,12 @@ def comparisons(f,a,di):
     sp=f.get('spreadPct')
     yield pair('spread_cap',None if sp is None else sp<=.10,
                None if a['execution'] in ('UNKNOWN','WARMUP') or p.get('spreadPct') is None else a['execution']=='ELIGIBLE')
+    if 'executionDual' in a:
+        def eligible(k):
+            value=a.get(k)
+            return None if value in (None,'UNKNOWN','WARMUP') else value=='ELIGIBLE'
+        yield pair('spread_floor',eligible('executionLegacy'),eligible('execution'))
+        yield pair('spread_dual_vs_floor',eligible('execution'),eligible('executionDual'))
 
 def evaluate(paths):
     results=defaultdict(Counter);coverage=Counter();last={}
@@ -27,8 +33,9 @@ def evaluate(paths):
         with gzip.open(path,'rt',encoding='utf-8') as stream:
             for line in stream:
                 row=json.loads(line)
-                if not row['version'].endswith('+r12-adaptive-v1'):continue
-                s=(row['exchange'],row['symbol']);cut=row['cutoff']
+                if not row['version'].endswith(('+r12-adaptive-v1','+r12-adaptive-v2')):continue
+                version=row['version']
+                s=(row['exchange'],row['symbol'],version);cut=row['cutoff']
                 if cut<=last.get(s,-1):raise ValueError('overlapping or unordered exports for '+str(s))
                 last[s]=cut
                 f=(row.get('sample') or {}).get('features') or {};a=f.get('adaptive')
@@ -42,7 +49,7 @@ def evaluate(paths):
                         for name,old,new in comparisons(f,a,di):
                             if old is None or new is None:continue
                             for target,outcome in d['targets'].items():
-                                counts=results[(a['group'],di,horizon,target,name)]
+                                counts=results[(version,a['group'],di,horizon,target,name)]
                                 counts['matched']+=1
                                 counts['matched_first']+=int(outcome['first'])
                                 for arm,passed in (('fixed',old),('adaptive',new)):
@@ -51,7 +58,7 @@ def evaluate(paths):
                                         counts[arm+'_touch']+=int(outcome['touch'])
                                         counts[arm+'_first']+=int(outcome['first'])
                                         counts[arm+'_ambiguous']+=int(outcome['ambiguous'])
-    return {'coverage':dict(coverage),'comparisons':[dict(zip(('group','direction','horizon','target','comparison'),key),**value) for key,value in sorted(results.items())],
+    return {'coverage':dict(coverage),'comparisons':[dict(zip(('version','group','direction','horizon','target','comparison'),key),**value) for key,value in sorted(results.items())],
             'note':'Matched feature availability, NOT equal alert budget or independent trades. No calibration, cost, holdout, or edge claim.'}
 
 if __name__=='__main__':
