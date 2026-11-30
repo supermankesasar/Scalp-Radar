@@ -1,6 +1,6 @@
 """Scalp Radar v0.5 signal journey engine.
 
-Ten active opportunities maximum, across both directions. A result is confirmed only
+Ten displayed opportunities across both directions; admitted events are tracked independently. A result is confirmed only
 by a subsequent CLOSED 5m candle. Live price is for freshness, not target execution.
 Existing v0.4 SQLite files are migrated in place without losing events.
 """
@@ -17,6 +17,7 @@ RECENT_COOLDOWN_MS = 60 * 60_000
 MAX_ARCHIVE_MS = 30 * 24 * 3_600_000
 MAX_ROWS_AGE_MS = 36 * 3_600_000
 ACTIVE_LIMIT = 10
+TRACKING_LIMIT = 100
 ROTATION_MARGIN = 1
 
 
@@ -66,16 +67,7 @@ class SignalStore:
             ):
                 if name not in fields:
                     db.execute('ALTER TABLE events ADD COLUMN %s %s' % (name, definition))
-            # An existing v0.4 DB may contain more than ten pending events.
-            # Preserve all as audit, retain only ten active by ranking.
-            now = int(time.time()*1000)
-            live = db.execute('''SELECT id FROM events WHERE status='PENDING'
-                     AND started_at>=? ORDER BY last_score DESC,started_at DESC''',
-                     (now-PENDING_MS,)).fetchall()
-            for old in live[ACTIVE_LIMIT:]:
-                db.execute('''UPDATE events SET status='EXPIRED', ended_at=?,
-                            end_reason='MIGRATION_TOP10' WHERE id=?''',
-                           (now,old['id']))
+            # Do not expire pending events merely because they are outside the display ranking.
 
     @contextmanager
     def _conn(self):
@@ -148,7 +140,7 @@ class SignalStore:
                (now-PENDING_MS, now-REACHED_MS))}
 
     def watch_symbols(self, max_symbols=20, now_ms=None):
-        """Prioritize active (max 10) plus recently reached for light quote monitoring."""
+        """Prioritize all admitted pending events before recently reached events."""
         now = int(time.time()*1000) if now_ms is None else now_ms
         with self.lock, self._conn() as db:
             self._expire_unobserved(db, now)
@@ -183,7 +175,13 @@ class SignalStore:
             peak_wick = max([e['peak_wick_pct']]+[change(c['high'] if e['direction']=='UP' else c['low']) for c in future])
             confirmed_at, ended_at, end_reason = e['confirmed_at'], e['ended_at'], e['end_reason']
             if status == 'PENDING':
-                for c in future:
+                # Do not infer a first target/stop across an unobserved closed-candle gap.
+                expected=e['baseline_time']+300000
+                contiguous=[]
+                for c in sorted(future,key=lambda c:c['closeTime']):
+                    if c['closeTime']!=expected:break
+                    contiguous.append(c);expected+=300000
+                for c in contiguous:
                     if c['closeTime'] > e['started_at'] + PENDING_MS:
                         break
                     delta = change(c['close'])
@@ -194,7 +192,8 @@ class SignalStore:
                         status, ended_at, end_reason = 'EXPIRED', c['closeTime'], 'STOP_HIT'
                         break
                 if status == 'PENDING' and now >= e['started_at'] + PENDING_MS:
-                    status, ended_at, end_reason = 'EXPIRED', now, 'TIMEOUT'
+                    final_close=(e['started_at']+PENDING_MS+1)//300000*300000-1
+                    status, ended_at, end_reason = 'EXPIRED', now, ('TIMEOUT' if expected>final_close else 'TIMEOUT_UNOBSERVED')
             if current and current.get('liveFilter','BASELINE') != e['filter_id']:
                 technical = None
             else:
@@ -270,14 +269,18 @@ class SignalStore:
                         diagnostics['COOLDOWN']=diagnostics.get('COOLDOWN',0)+1
                         row['promotionReasons'][direction]='COOLDOWN'
                         continue
+                    if len(active)>=TRACKING_LIMIT:
+                        diagnostics['TRACKING_LIMIT']=diagnostics.get('TRACKING_LIMIT',0)+1
+                        row['promotionReasons'][direction]='TRACKING_LIMIT'
+                        continue
                     if len(active)>=ACTIVE_LIMIT:
-                        weakest=min(active,key=lambda e:(e['last_score'],e['started_at'],e['id']))
+                        weakest=sorted(active,key=lambda e:(-e['last_score'],e['started_at'],e['id']))[ACTIVE_LIMIT-1]
                         if score<weakest['last_score']+ROTATION_MARGIN:
                             diagnostics['RANK_LIMIT']=diagnostics.get('RANK_LIMIT',0)+1
                             row['promotionReasons'][direction]='RANK_LIMIT'
                             continue
-                        db.execute("UPDATE events SET status='EXPIRED',ended_at=?,end_reason='RANK_REPLACED' WHERE id=? AND status='PENDING'",(decision,weakest['id']))
-                        active.remove(weakest)
+                        # Ranking admission is independent from event expiry.
+                        diagnostics['RANK_DISPLACED']=diagnostics.get('RANK_DISPLACED',0)+1
                     a=row['atr5mPct']
                     cur=db.execute("""INSERT INTO events(symbol,direction,status,started_at,baseline_time,baseline_price,
                            trigger_pct,stop_pct,initial_score,last_price,last_seen,last_score,setup_active,filter_id)
@@ -318,7 +321,7 @@ class SignalStore:
     def _create_events(self, db, row, now):
         pending = db.execute("SELECT COUNT(*) FROM events WHERE status='PENDING' AND started_at>=?", (now-PENDING_MS,)).fetchone()[0]
         for direction, valid in (('UP',row.get('potentialUp')),('DOWN',row.get('potentialDown'))):
-            if not valid or pending >= ACTIVE_LIMIT:
+            if not valid or pending >= TRACKING_LIMIT:
                 continue
             prior = db.execute('''SELECT id FROM events WHERE symbol=? AND direction=? AND started_at>=?
                                   LIMIT 1''',(row['symbol'],direction,now-RECENT_COOLDOWN_MS)).fetchone()
@@ -335,7 +338,7 @@ class SignalStore:
             pending += 1
 
     def activate_top_candidate(self, row, candles, direction, now_ms=None):
-        """Promote one pre-ranked fresh potential; replace old weakest if 8-point better.
+        """Promote one pre-ranked fresh potential; retain displaced events for tracking.
 
         The caller is responsible for freshness, liquidity, and chase safeguards.
         """
@@ -351,13 +354,13 @@ class SignalStore:
                                     (row['symbol'],direction,now-RECENT_COOLDOWN_MS)).fetchone()
                 if recent:
                     return False
-                active = db.execute("SELECT id,last_score FROM events WHERE status='PENDING' ORDER BY last_score ASC,started_at ASC").fetchall()
+                active = db.execute("SELECT id,last_score FROM events WHERE status='PENDING' ORDER BY last_score DESC,started_at ASC,id ASC").fetchall()
+                if len(active)>=TRACKING_LIMIT:return False
                 if len(active) >= ACTIVE_LIMIT:
-                    weakest = active[0]
+                    weakest = active[ACTIVE_LIMIT-1]
                     if score < weakest['last_score'] + ROTATION_MARGIN:
                         return False
-                    db.execute('''UPDATE events SET status='EXPIRED', ended_at=?, end_reason='RANK_REPLACED'
-                                  WHERE id=? AND status='PENDING' ''',(now, weakest['id']))
+                    # Keep displaced event pending until an actual outcome or timeout.
             # refresh runs under the same re-entrant lock; creates one new event.
             row_copy = dict(row)
             row_copy['potentialUp'] = is_up
@@ -371,18 +374,19 @@ class SignalStore:
         Live quotes update drift; TARGET/STOP is only evaluated on closed 5m bars.
         """
         now = int(time.time()*1000) if now_ms is None else now_ms
-        if not candles or not (live_price > 0):
-            return None
+        if not candles:return None
+        has_quote=live_price is not None and live_price>0
         with self.lock, self._conn() as db:
-            self._progress(db, symbol, candles, live_price, now)
+            self._progress(db, symbol, candles, live_price if has_quote else candles[-1]['close'], now)
             self._expire_unobserved(db, now)
             record = db.execute('SELECT data FROM last_rows WHERE symbol=?',(symbol,)).fetchone()
             if record is None:
                 return None
             row = json.loads(record[0])
-            row['livePrice'] = live_price
-            row['quoteAt'] = now
-            row['liveDriftPct'] = 100*(live_price/row['price']-1) if row.get('price') else None
+            if has_quote:
+                row['livePrice'] = live_price
+                row['quoteAt'] = now
+                row['liveDriftPct'] = 100*(live_price/row['price']-1) if row.get('price') else None
             row['fastClosed5m'] = candles[-1]['closeTime']
             return self._refresh_payload(db,row,now,preserve_technical=True)
 
