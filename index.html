@@ -120,13 +120,13 @@
 <body>
 <main>
 <header>
-  <div class="brand"><div class="logo">↗</div><div><h1>Scalp Radar <span style="color:#8498ad;font-size:12px;font-weight:500">v0.5 · P13</span></h1><p class="tagline">Futures market radar · USDT perpetual</p></div></div>
+  <div class="brand"><div class="logo">↗</div><div><h1>Scalp Radar <span style="color:#8498ad;font-size:12px;font-weight:500">v0.5 · Recovery 1</span></h1><p class="tagline">Futures market radar · USDT perpetual</p></div></div>
   <div class="live-line"><span class="dot busy" id="dot"></span><span class="tiny" id="live">Menghubungkan…</span><button class="pill-btn" id="refresh">↻ Scan</button></div>
 </header>
 <nav class="profile-tabs" role="tablist" aria-label="Profil trading">
   <button type="button" class="profile-tab" id="profileScalping" role="tab" aria-selected="true" aria-controls="scalpingPanel" tabindex="0">Scalping</button>
   <button type="button" class="profile-tab" id="profileSwing" role="tab" aria-selected="false" aria-controls="swingPanel" tabindex="-1">Swing <small>Preview</small></button>
-  <button type="button" class="profile-tab" id="profileMajors" role="tab" aria-selected="false" aria-controls="majorsPanel" tabindex="-1">Major Coins</button>
+  <button type="button" class="profile-tab" id="profileMajors" role="tab" aria-selected="false" aria-controls="majorsPanel" tabindex="-1">Koin Induk</button>
 </nav>
 <div id="scalpingPanel" class="profile-panel" role="tabpanel" aria-labelledby="profileScalping">
 <section class="status"><div><strong id="message">Mengambil daftar market</strong><p class="status-note" id="scanDetails">Sinyal disimpan di server — tab Sudah berasal dari Potensi</p></div><div style="display:flex;align-items:center;gap:10px"><div class="track"><span id="progress"></span></div><span class="tiny" id="time">—</span></div></section>
@@ -159,8 +159,8 @@
   </div>
 </section>
 <section id="majorsPanel" class="profile-panel" role="tabpanel" aria-labelledby="profileMajors" hidden>
-  <div class="headline"><h2 class="section-title" style="margin:0">Major coins &amp; metals</h2><span class="tiny" id="majorStatus">Menunggu data live…</span></div>
-  <p class="tiny" style="margin-top:8px">Watchlist tetap, tanpa syarat masuk Top 10. Perubahan per candle tertutup; harga live hanya jika quote masih segar. Bukan sinyal entry.</p>
+  <div class="headline"><h2 class="section-title" style="margin:0">Koin Induk &amp; logam</h2><span class="tiny" id="majorStatus">Menunggu data live…</span></div>
+  <p class="tiny" style="margin-top:8px">Watchlist tetap, tanpa syarat masuk Top 10. Sinyal dan skor berasal dari scanner Scalping yang sama; Swing belum aktif. Data lama ditandai, harga live hanya jika quote segar.</p>
   <div id="majorRows" class="major-grid"></div>
 </section>
 </main>
