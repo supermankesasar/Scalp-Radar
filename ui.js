@@ -26,9 +26,12 @@ function assetType(row){
  return ['TIPE ?',''];
 }
 function assetTag(row){
- const known=row?.underlyingType||row?.contractType?row:(state?.rows||[]).find(r=>r.symbol===row?.symbol);
+ const exchange=row?.exchange||'BINANCE'; // Existing Python dashboard endpoints are Binance-only.
+ const known=row?.underlyingType||row?.contractType?row:(state?.rows||[]).find(r=>r.symbol===row?.symbol&&(r.exchange||'BINANCE')===exchange);
  const [label,cls]=assetType(known);const tag=el('span',label,'asset-tag '+cls);
- tag.title='Jenis underlying kontrak futures Binance; bukan kepemilikan aset spot';return tag;
+ tag.title='Jenis underlying kontrak futures; bukan kepemilikan aset spot';
+ const source=el('span',exchange==='BINANCE'||exchange==='MEXC'?exchange:'EXCHANGE ?', 'asset-tag venue '+(exchange==='BINANCE'?'binance':exchange==='MEXC'?'mexc':''));
+ const out=document.createDocumentFragment();out.append(tag,source);return out;
 }
 function err(id,msg){const x=$(id);x.style.display=msg?'block':'none';x.textContent=msg||''}
 function selectedEvent(row){const e=row.journeys||[];if(keys.includes(active))return e.find(j=>j.direction===(active.includes('NAIK')?'UP':'DOWN')&&j.status===(active.startsWith('SUDAH')?'REACHED':'PENDING'))||null;return e.find(j=>j.status==='PENDING')||e.find(j=>j.status==='REACHED')||e[0]||null}
