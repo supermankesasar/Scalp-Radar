@@ -1,0 +1,25 @@
+name: MEXC protobuf offline
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mexc_proto.py'
+      - 'mexc_probe.py'
+      - 'requirements-mexc.txt'
+      - 'tests/test_mexc_proto.py'
+      - '.github/workflows/mexc-offline.yml'
+  workflow_dispatch:
+jobs:
+  fixtures:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-mexc.txt
+      - run: python -m py_compile mexc_proto.py mexc_probe.py
+      - run: python -m unittest discover -s tests -p "test_mexc_proto.py" -v
