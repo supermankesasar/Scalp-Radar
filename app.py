@@ -275,6 +275,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     metadata=usdt_perpetual_metadata(request_market('/fapi/v1/exchangeInfo',{},ttl=3600))
     available=set(metadata)
     if STREAM is not None:STREAM.set_symbols(available)
+    if R12 is not None:R12.set_contract_metadata(metadata)
     tickers = request_market('/fapi/v1/ticker/24hr', {}, ttl=120)
     by_symbol = {}
     if not isinstance(tickers, list):
