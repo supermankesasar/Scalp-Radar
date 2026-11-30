@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {primaryUniverse} from './primary_venue.mjs';
+import {primaryUniverse,routeDecision} from './primary_venue.mjs';
 const b={key:'BINANCE:BTCUSDT',exchange:'BINANCE'},m={key:'MEXC:BTC_USDT',exchange:'MEXC'},x={key:'BINANCE:TSLAUSDT',exchange:'BINANCE'},y={key:'MEXC:EXAMPLE_USDT',exchange:'MEXC'};
 const pairs=[{binance:b.key,mexc:m.key},{binance:x.key,mexc:'MEXC:TSLA_USDT'}],ok=[{exchange:'MEXC',ok:true}];
 let r=primaryUniverse([b,m,x,y],pairs,ok);
@@ -11,3 +11,17 @@ assert.equal(r.primary.length,0);assert.equal(r.secondary.length,2);
 r=primaryUniverse([b,m],[],ok);assert.equal(r.primary[0].venueRole,'SECONDARY_UNVERIFIED');
 assert.throws(()=>primaryUniverse([b,m],[...pairs,pairs[0]],ok));
 console.log('PASS: MEXC priority, verified overlap suppression, exclusive and unknown coverage handling.');
+
+const now=100000, ready=new Map([[m.key,{ready:true,observedAt:now-1000}],[b.key,{ready:true,observedAt:now-1000}]]);
+assert.equal(routeDecision(m,b,pairs,ready,now).status,'PRIMARY');
+ready.set(m.key,{ready:false,observedAt:now-1000});
+let f=routeDecision(m,b,pairs,ready,now);
+assert.equal(f.status,'FAILOVER_MEXC');assert.equal(f.instrument.key,b.key);assert.equal(f.primaryKey,m.key);
+assert.equal(routeDecision(m,b,[],ready,now).status,'UNAVAILABLE');
+ready.set(b.key,{ready:true,observedAt:now-16000});
+assert.equal(routeDecision(m,b,pairs,ready,now).status,'UNAVAILABLE');
+ready.set(b.key,{ready:true,observedAt:now+1});
+assert.equal(routeDecision(m,b,pairs,ready,now).status,'UNAVAILABLE');
+ready.set(m.key,{ready:true,observedAt:now});
+assert.equal(routeDecision(m,b,pairs,ready,now).status,'PRIMARY');
+console.log('PASS: MEXC failover, no stale/future/unverified fallback, return to primary.');
