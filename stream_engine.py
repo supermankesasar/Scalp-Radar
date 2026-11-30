@@ -8,6 +8,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from statistics import median
+from filters import r12_micro
 
 BASE='wss://fstream.binance.com'
 TF={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}
@@ -40,6 +41,8 @@ class StreamEngine:
         self.quotes={}
         self.best_book={}  # independent current bid/ask snapshot, not a last-trade quote
         self.r12_book={}  # last sampled top-of-book quantities for OFI proxy
+        self.r12_vpin={}
+        self.r12_vpin_attempt={}
         self.r12_hawkes={}  # fixed-kernel aggregated trade-arrival intensity, not fitted branching
         self.buckets={}
         self.last_trade={}
@@ -69,7 +72,7 @@ class StreamEngine:
             for mapping in (self.bars,self.buckets,self.connected,self.candle_received):
                 for k in list(mapping):
                     if k[0] not in self.symbols: del mapping[k]
-            for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq,self.r12_book,self.r12_hawkes):
+            for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq,self.r12_book,self.r12_hawkes,self.r12_vpin,self.r12_vpin_attempt):
                 for k in list(mapping):
                     if k not in self.symbols: del mapping[k]
     def seed(self,symbol,tf,rows,now):
@@ -164,10 +167,28 @@ class StreamEngine:
             q=float(e['p'])*float(e['q'])
             if q<=0 or not finite(q):return
             b=self.bucket(s,t)
-            if old is not None and aid!=old+1:b['tradeGap']=True;self.gaps+=1
+            if old is not None and aid!=old+1:
+                b['tradeGap']=True;self.gaps+=1
+                self.r12_vpin.pop(s,None);self.r12_hawkes.pop(s,None)
             self.last_trade[s]=aid
             side='sell' if e['m'] else 'buy';big='maxSell' if e['m'] else 'maxBuy'
             b[side]+=q;b['count']+=1;b[big]=max(b[big],q)
+            # Freeze bucket size using only candles already closed at event time.
+            epoch=t//86400000
+            state=self.r12_vpin.get(s)
+            if state is not None and t<state[1]:
+                self.r12_vpin.pop(s,None);b['tradeGap']=True;state=None
+            if state is not None and state[0].epoch!=epoch:
+                self.r12_vpin.pop(s,None);state=None
+            if state is None and self.r12_vpin_attempt.get(s)!=t//60000:
+                self.r12_vpin_attempt[s]=t//60000
+                size=r12_micro.bucket_size(self.candles(s,'1m',20,t) or [])
+                state=(r12_micro.VolumeBuckets(size,epoch),t) if size else None
+            if state is not None:
+                state[0].add(float(e['q']),not e['m'])
+                self.r12_vpin[s]=(state[0],t)
+                if b.get('vpinCompleted')!=state[0].completed or b.get('vpinEpoch')!=epoch:
+                    b.update(state[0].snapshot())
             prior=self.r12_hawkes.get(s)
             if prior is None or t>=prior[0]:
                 # beta=1/sec, alpha=.5/sec; descriptive fixed kernel, not estimated Hawkes parameters.
@@ -196,12 +217,19 @@ class StreamEngine:
                 if wb+wa>0:
                     b['weightedObiSum']=b.get('weightedObiSum',0.)+(wb-wa)/(wb+wa);b['weightedObiCount']=b.get('weightedObiCount',0)+1
                 b['bidSideSum']=b.get('bidSideSum',0.)+sum(q for _,q in bs);b['askSideSum']=b.get('askSideSum',0.)+sum(q for _,q in az);b['sideCount']=b.get('sideCount',0)+1
+                book=r12_micro.book_features(bs,az)
+                if book:
+                    for k,v in book.items():b[k+'Sum']=b.get(k+'Sum',0.)+v
+                    b['quoteSideCount']=b.get('quoteSideCount',0)+1
                 prev=self.r12_book.get(s)
                 if prev and t>=prev[4] and t-prev[4]<=2000:
                     bp,bsize,ap,asize,_=prev
                     # Sampled BBO changes, not a complete exchange order-event tape.
                     ef=(bs[0][1] if bid>=bp else 0)-(bsize if bid<=bp else 0)-(az[0][1] if ask<=ap else 0)+(asize if ask>=ap else 0)
                     b['eventOfiProxy']=b.get('eventOfiProxy',0.)+ef
+                    b['ofiQuoteSum']=b.get('ofiQuoteSum',0.)+ef*(bid+ask)/2
+                    b['ofiScaleSum']=b.get('ofiScaleSum',0.)+(bs[0][1]+az[0][1])*(bid+ask)/2
+                    b['ofiPairs']=b.get('ofiPairs',0)+1
                 if prev is None or t>=prev[4]:self.r12_book[s]=(bid,bs[0][1],ask,az[0][1],t)
             if b['depthTs'] is None or t>=b['depthTs']:
                 b['depthLast']=total;b['spreadLast']=100*(ask-bid)/((ask+bid)/2);b['depthTs']=t
@@ -219,7 +247,7 @@ class StreamEngine:
                 if online:self.connected[(s,kind)]=now
                 else:self.connected.pop((s,kind),None)
                 if kind=='trades':
-                    self.last_trade.pop(s,None);self.r12_hawkes.pop(s,None)
+                    self.last_trade.pop(s,None);self.r12_hawkes.pop(s,None);self.r12_vpin.pop(s,None);self.r12_vpin_attempt.pop(s,None)
                 if kind=='depth':
                     self.last_depth.pop(s,None)
                     self.best_book.pop(s,None);self.r12_book.pop(s,None)
@@ -255,9 +283,37 @@ class StreamEngine:
         base_rate=median(x['count']/60 for x in trade_past) if len(trade_past)>=10 else None
         kernel=b.get('hawkesLast',0.)*math.exp(-(cutoff-b.get('hawkesTs',cutoff))/1000) if trade and b.get('hawkesTs') else None
         intensity=base_rate+kernel if base_rate is not None and kernel is not None else None
-        return {'weightedObi':b.get('weightedObiSum',0.)/b['weightedObiCount'] if depth and b.get('weightedObiCount') else None,
+        stationary_intensity=base_rate*(1-r12_micro.HAWKES_ALPHA/r12_micro.HAWKES_BETA)+kernel if intensity is not None else None
+        def side_ratio(k):
+            if not depth or b.get('quoteSideCount',0)<3:return None
+            valid=[x for x in depth_past if x.get('quoteSideCount',0)>=3]
+            if len(valid)!=20:return None
+            base=median(x[k]/x['quoteSideCount'] for x in valid)
+            return b[k]/b['quoteSideCount']/base if base>0 else None
+        # Source-specific observations, no inference of deposits or positions.
+        cash={}
+        for n in (1,5,15):
+            seq=[b]+past[:n-1]
+            if trade and connected['trades']<=start-(n-1)*60000 and all(x.get('count',0)>0 and not x.get('tradeGap') for x in seq):
+                cash[str(n)]=r12_micro.cash_flow(sum(x['buy'] for x in seq),sum(x['sell'] for x in seq))
+        nside=b.get('quoteSideCount',0)
+        return {'microVersion':'r12-micro-v2','moneyFlow':cash,
+          'vpin':b.get('vpin') if trade else None,'vpinBucketBase':b.get('vpinBucketBase') if trade else None,
+          'vpinCompleted':b.get('vpinCompleted') if trade else None,'vpinEpoch':b.get('vpinEpoch') if trade else None,
+          'vpinMethod':b.get('vpinMethod') if trade else None,
+          'weightedObiQuote':b.get('weightedObiQuoteSum',0.)/nside if depth and nside>=3 else None,
+          'bidDepthQuote5':b.get('bidQuoteSum',0.)/nside if depth and nside>=3 else None,
+          'askDepthQuote5':b.get('askQuoteSum',0.)/nside if depth and nside>=3 else None,
+          'bidLtrQuote':side_ratio('bidQuoteSum'),'askLtrQuote':side_ratio('askQuoteSum'),
+          'ofiSamplePairs':b.get('ofiPairs',0) if depth else None,
+          'ofiQuote':b.get('ofiQuoteSum') if depth else None,
+          'ofiNormalized':b['ofiQuoteSum']/b['ofiScaleSum'] if depth and b.get('ofiScaleSum',0)>0 else None,
+          'liquidationSource':'BINANCE_FORCE_ORDER_SAMPLED',
+          'weightedObi':b.get('weightedObiSum',0.)/b['weightedObiCount'] if depth and b.get('weightedObiCount') else None,
           'askLtr':ltr('askSideSum'),'bidLtr':ltr('bidSideSum'),'eventOfiProxy':b.get('eventOfiProxy') if depth else None,
           'hawkesIntensity':intensity,'hawkesRatio':intensity/base_rate if intensity is not None and base_rate else None,
+          'hawkesIntensityFixed':stationary_intensity,'hawkesRatioFixed':stationary_intensity/base_rate if stationary_intensity is not None and base_rate else None,
+          'hawkesAlpha':r12_micro.HAWKES_ALPHA,'hawkesBeta':r12_micro.HAWKES_BETA,
           'tradeQuote3m':sum(x.get('buy',0)+x.get('sell',0) for x in [b]+past[:2]) if full3 else None,
           'liqBuy3m':sum(x.get('liqBuy',0) for x in [b]+past[:2]) if full3 else None,'liqSell3m':sum(x.get('liqSell',0) for x in [b]+past[:2]) if full3 else None,
           'coverage':{'trades':bool(trade),'depth':bool(depth),'liquidations':bool(liq)},

@@ -29,6 +29,8 @@ from radar_r11 import RadarR11
 from radar_r111 import RadarR111, restore_minutes
 from radar_r12 import RadarR12
 from spot_flow import SpotFlow
+from live_publish import Publisher
+from adaptive_depth import AdaptiveDepth
 from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
 from urllib.error import HTTPError, URLError
@@ -55,6 +57,9 @@ if __name__!='__mp_main__':
 else:
     STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=None
 RUNTIME = None
+PUBLISHER = None
+ADAPTIVE_DEPTH = None
+PUBLISH_PORT = None
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
 MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','XAGUSDT','PAXGUSDT','XAUTUSDT')
@@ -849,6 +854,9 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, (ROOT/'sw.js').read_bytes(), 'text/javascript; charset=utf-8')
         elif route.path == '/icon.png':
             self._reply(200, (ROOT/'icon.png').read_bytes(), 'image/png')
+        elif route.path == '/api/live-config':
+            self._reply(200,json.dumps({'enabled':bool(PUBLISHER and PUBLISHER.process.is_alive()),'port':PUBLISH_PORT,
+                'adaptiveDepth':ADAPTIVE_DEPTH.status() if ADAPTIVE_DEPTH else {'enabled':False}}).encode(),'application/json')
         elif route.path == '/api/health':
             self._reply(200, json.dumps({'ok':True,'version':'0.5','storage':'SQLite','activeTracked':len(STORE.active_symbols())}).encode(), 'application/json')
         elif route.path == '/api/runtime':
@@ -1123,7 +1131,7 @@ def minute_seed_loop():
 
 
 def serve():
-    global RUNTIME, CPU_POOL
+    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT
     DRAIN_REQUEST.clear();APP_STOP.clear()
     host = os.getenv('HOST', '0.0.0.0')
     port = int(os.getenv('PORT', '8765'))
@@ -1145,6 +1153,10 @@ def serve():
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
     if STREAM is not None:
+        if os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
+            ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
+            if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
+            worker('adaptive-depth-shadow',ADAPTIVE_DEPTH.run)
         for lane in ('minute','ticker','other'):
             worker('ws-'+lane,lambda lane=lane:STREAM.run_forever(lane))
         worker('ws-research',minute_research_loop)
@@ -1159,6 +1171,22 @@ def serve():
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
         worker('r10-minute-seed',minute_seed_loop)
         print('R09 WebSocket enabled; status /api/websocket; research /api/research/1m',flush=True)
+    if os.getenv('SCANNER_LOCAL_SSE','1')=='1' and host=='127.0.0.1':
+        try:
+            PUBLISH_PORT=port+1
+            if PUBLISH_PORT>65535:raise ValueError('SSE port')
+            PUBLISHER=Publisher(PUBLISH_PORT,'http://127.0.0.1:'+str(port))
+            def publish_loop():
+                while not APP_STOP.is_set():
+                    try:
+                        now=int(time.time()*1000)
+                        _,active=STORE.dashboard_snapshot(now,include_rows=False)
+                        active=sorted(active,key=lambda e:(-e['lastScore'],e['startedAt'],e['id']))[:ACTIVE_LIMIT]
+                        PUBLISHER.publish({'at':now,'signals':active,'r12':R12.status() if R12 else {'enabled':False}})
+                    except Exception as exc:print('Local SSE:',str(exc)[:120],flush=True)
+                    APP_STOP.wait(5)
+            worker('ui-publish',publish_loop)
+        except Exception as exc:print('SSE unavailable; HTTP polling retained:',str(exc)[:120],flush=True)
     if os.getenv('SCANNER_BACKGROUND', '1') == '1':
         worker('scan-scheduler',scheduler_loop)
         worker('fast-watch',fast_watch_loop)
@@ -1210,6 +1238,7 @@ def serve():
         if STREAM is not None:STREAM.stop.set()
         if ARCHIVE is not None:
             ARCHIVE.stop.set()
+        if PUBLISHER is not None:PUBLISHER.close()
         if CPU_POOL is not None:CPU_POOL.shutdown(wait=True,cancel_futures=True)
         server.server_close()
 

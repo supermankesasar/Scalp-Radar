@@ -95,7 +95,7 @@
   td::before{color:var(--dim)}
 }
 /* Trading profile navigation is independent from scalp signal category tabs. */
-.profile-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;max-width:660px;padding:5px;margin:0 0 18px;background:var(--soft);border:1px solid var(--stroke);border-radius:12px}
+.profile-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;max-width:660px;padding:5px;margin:0 0 18px;background:var(--soft);border:1px solid var(--stroke);border-radius:12px}
 .profile-tab{display:flex;align-items:center;justify-content:center;gap:9px;padding:12px 16px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dim);font-size:14px;font-weight:750;min-height:44px}
 .profile-tab[aria-selected="true"]{color:var(--text);background:var(--surface);border-color:var(--cyan)}
 .profile-tab:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
@@ -115,6 +115,13 @@
 .major-metric span{display:block;font-size:11px;color:var(--dim)}
 .major-metric strong{display:block;font-variant-numeric:tabular-nums;font-size:13px}
 @media(max-width:700px){.profile-tab{gap:4px;font-size:12px;padding:10px 5px}.profile-tab small{display:none}.major-grid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}}
+.live-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 18px}
+.live-card{border:1px solid var(--stroke);background:var(--surface);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:9px;cursor:pointer}
+.live-card.rise{border-color:#27866b}.live-card.fall{border-color:#ad5963}
+.live-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.live-score{width:57px;height:57px;border:3px solid currentColor;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:850;font-size:23px;flex-shrink:0}
+.live-card-body{display:flex;align-items:center;gap:12px}.live-card-body p{margin:4px 0}
+@media(max-width:700px){.live-cards{grid-template-columns:1fr}.live-card{padding:12px}}
 </style>
 </head>
 <body>
@@ -127,11 +134,17 @@
   <button type="button" class="profile-tab" id="profileScalping" role="tab" aria-selected="true" aria-controls="scalpingPanel" tabindex="0">Scalping</button>
   <button type="button" class="profile-tab" id="profileSwing" role="tab" aria-selected="false" aria-controls="swingPanel" tabindex="-1">Swing <small>Preview</small></button>
   <button type="button" class="profile-tab" id="profileMajors" role="tab" aria-selected="false" aria-controls="majorsPanel" tabindex="-1">Koin Induk</button>
+  <button type="button" class="profile-tab" id="profileMoney" role="tab" aria-selected="false" aria-controls="moneyPanel" tabindex="-1">Money Flow</button>
 </nav>
 <div id="scalpingPanel" class="profile-panel" role="tabpanel" aria-labelledby="profileScalping">
 <section class="status"><div><strong id="message">Mengambil daftar market</strong><p class="status-note" id="scanDetails">Sinyal disimpan di server — tab Sudah berasal dari Potensi</p></div><div style="display:flex;align-items:center;gap:10px"><div class="track"><span id="progress"></span></div><span class="tiny" id="time">—</span></div></section>
 <div class="scan-stats" id="scanStats" aria-label="Ringkasan cakupan scanner"></div><p class="tiny" id="promotionStats" style="margin:0 0 12px" aria-live="polite"></p>
 <div class="error" id="error" role="alert"></div>
+<section aria-label="Top 3 sinyal aktif">
+<div class="headline"><h2 class="section-title" style="margin:0">Top 3 sinyal aktif</h2><span id="topLiveStatus" class="tiny" role="status">Menunggu data</span></div>
+<div id="topLiveCards" class="live-cards"><p class="tiny">Belum ada sinyal aktif yang terverifikasi.</p></div>
+<p class="tiny">Skor R08 adalah skor heuristik, bukan probabilitas. Harga sinyal dan harga terakhir dibedakan.</p>
+</section>
 <div class="headline"><div class="section-title" style="margin:0">Top 10 watchlist</div><span class="tiny">Top 10 Potensi tampil; tracking terpisah · Sudah ditampilkan 6 jam · detail & arsip tetap ada</span></div>
 <div class="tabs" id="tabs">
  <button class="tab up" data-category="POTENSI_NAIK"><div class="top"><span class="name">↗ Potensi Naik</span><span class="tiny">WATCH</span></div><div class="number" id="countPN">0</div><div class="bottom" id="topPN">Menunggu sinyal</div></button>
@@ -144,7 +157,7 @@
 <section>
  <div class="tools"><button class="ghost active" id="allBtn">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari coin… contoh SOL"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Tampilkan: Semua Volume</option><option value="10000000">Tampilkan: ≥ $10M</option><option value="30000000">Tampilkan: ≥ $30M</option><option value="100000000">Tampilkan: ≥ $100M</option></select></div>
  <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th>Sejak sinyal</th><th>Terbaik sejak sinyal</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span id="countNote">—</span><span>Waktu WIB · candle 5m tertutup</span></div></div>
-<div class="history-panel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
+<div class="history-panel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><label for="historyFilter" class="tiny">Filter hasil</label> <select id="historyFilter" aria-label="Filter riwayat"><option value="ALL">Semua</option><option value="UP">Sudah Naik</option><option value="DOWN">Sudah Turun</option><option value="PENDING">Sedang dipantau</option><option value="OTHER">Selesai lainnya</option></select><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
 </section>
 <section id="detail" class="detail"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Coin deep dive</div><h2 id="detailSymbol">—</h2><p class="tiny" id="detailTime">—</p></div><button class="pill-btn" id="closeDetail">Tutup ×</button></div><div id="detailError" class="error"></div><div class="detail-grid"><div class="panel"><div class="headline" style="margin-bottom:12px"><div><div class="section-title" style="margin:0">Chart 5m</div><strong id="priceDetail">—</strong></div><span class="tiny">80 candle terakhir</span></div><svg id="chart" class="chart" viewBox="0 0 740 255" role="img" aria-label="Grafik harga penutupan 5 menit"></svg><div class="analysis"><h3 id="statusDetail">—</h3><ul id="reasons"></ul><p id="levels" class="risk"></p><p id="issues" class="risk"></p></div></div><div class="panel"><div class="section-title">Indicators & Futures flow</div><div class="detail-data" id="detailData"></div></div></div></section>
 <div class="footer"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div>
@@ -162,6 +175,13 @@
   <div class="headline"><h2 class="section-title" style="margin:0">Koin Induk &amp; logam</h2><span class="tiny" id="majorStatus">Menunggu data live…</span></div>
   <p class="tiny" style="margin-top:8px">Watchlist tetap, tanpa syarat masuk Top 10. Sinyal dan skor berasal dari scanner Scalping yang sama; Swing belum aktif. Data lama ditandai, harga live hanya jika quote segar.</p>
   <div id="majorRows" class="major-grid"></div>
+</section>
+<section id="moneyPanel" class="profile-panel" role="tabpanel" aria-labelledby="profileMoney" hidden>
+  <div class="headline"><h2 class="section-title" style="margin:0">Money Flow · 15m</h2><span class="tiny" id="moneyStatus" role="status">Menunggu data R12…</span></div>
+  <div class="tools" style="margin-top:12px"><label for="moneySource">Sumber:</label>
+  <select id="moneySource"><option value="moneyFlow">Futures WebSocket</option><option value="candleMoneyFlow">Futures candle</option><option value="spotMoneyFlow">Spot candle</option></select></div>
+  <p class="status-note">Selisih transaksi beli/jual agresif (USDT), bukan dana deposit atau rekomendasi posisi. Data shadow, hanya observasi dengan coverage.</p>
+  <div class="major-grid" id="moneyRows"></div>
 </section>
 </main>
 <script src="/ui.js" defer></script>

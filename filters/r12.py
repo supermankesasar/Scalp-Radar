@@ -3,7 +3,8 @@ All windows are trailing closed bars; missing values remain None. Thresholds exp
 """
 import math
 from statistics import mean,median,pstdev,variance
-VERSION='r12-quant-v1'
+from filters import r12_micro
+VERSION='r12-quant-v3-dataset'
 STEP=60000
 FORMULAS={
  1:'tfiZ',2:'cvdSlope',3:'vpinTimeProxy',4:'hawkesIntensity',5:'weightedObi',6:'askLtr',
@@ -91,6 +92,16 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
     f['tradeAcceleration']=div(r[8],mean(x[8] for x in m[-21:-1]))
     f['hawkesIntensity']=micro.get('hawkesIntensity');f['hawkesRatio']=micro.get('hawkesRatio')
     f['weightedObi']=micro.get('weightedObi');f['askLtr']=micro.get('askLtr');f['bidLtr']=micro.get('bidLtr');f['eventOfiProxy']=micro.get('eventOfiProxy')
+    for key in ('microVersion','vpin','vpinBucketBase','vpinCompleted','vpinEpoch','vpinMethod','weightedObiQuote',
+                'bidDepthQuote5','askDepthQuote5','bidLtrQuote','askLtrQuote','ofiSamplePairs','ofiQuote','ofiNormalized',
+                'liquidationSource','liqBuy','liqSell','liqCount','liqBuy3m','liqSell3m','tradeQuote3m','moneyFlow','coverage',
+                'hawkesIntensityFixed','hawkesRatioFixed','hawkesAlpha','hawkesBeta'):
+        f[key]=micro.get(key)
+    # Closed candle taker quote amounts remain a separate source from the observed WS tape.
+    f['candleMoneyFlow']={}
+    for n in (1,5,15):
+        seq=m[-n:];buy=sum(x[7] for x in seq);total=sum(x[6] for x in seq)
+        f['candleMoneyFlow'][str(n)]=r12_micro.cash_flow(buy,max(0.,total-buy))
     impacts=[div(abs(math.log(b[4]/a0[4])),b[6]) for a0,b in zip(m[-21:],m[-20:])]
     body=[div(abs(math.log(x[4]/x[1])),x[6]) for x in m[-20:]]
     if all(x is not None for x in impacts):f['amihud']=mean(impacts)
@@ -114,6 +125,7 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
         f['oiRegime']=('PRICE_UP_' if f['ret15']>0 else 'PRICE_DOWN_')+('OI_UP' if oi>0 else 'OI_DOWN' if oi<0 else 'OI_FLAT')
     f['spotPerpCvdZ']=spot.get('divergenceZ') if spot else None
     f['spotCvdZ']=spot.get('spotZ') if spot else None
+    f['spotMoneyFlow']=spot.get('moneyFlow') if spot else None
     f['liqShortRatio']=div(micro.get('liqBuy3m'),micro.get('tradeQuote3m'))
     f['liqLongRatio']=div(micro.get('liqSell3m'),micro.get('tradeQuote3m'))
     f['liquidationScenario']=liquidation_scenario(p,oi)
@@ -131,6 +143,8 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
     f['btcBeta'],f['btcResidual'],f['btcResidualZ']=btc_residual(m,parse(btc_raw,cut))
     f['rotationRatio']=rotation
     f['quoteUp']=quote_up;f['quoteDown']=quote_down
+    f['adaptiveChaseUp']=r12_micro.chase(p,a5,quote_up,quote_down,spread,'UP')
+    f['adaptiveChaseDown']=r12_micro.chase(p,a5,quote_up,quote_down,spread,'DOWN')
     f['breakUp']=p>max(x[2] for x in m[-16:-1]);f['breakDown']=p<min(x[3] for x in m[-16:-1])
     f['sweepUp']=r[3]<min(x[3] for x in m[-16:-1]) and p>min(x[3] for x in m[-16:-1])
     f['sweepDown']=r[2]>max(x[2] for x in m[-16:-1]) and p<max(x[2] for x in m[-16:-1])
@@ -143,6 +157,7 @@ def candidates(f):
     out=[]
     compressed=lt('vcs',.65) or lt('squeezeRatio',1.)
     if compressed and gt('chop',61.8):out.append(('R12_0_COMPRESSION','WATCH','NONE'))
+    if gt('vpin',.60):out.append(('R12_VPIN_ACTIVITY','WATCH','NONE'))
     for di,sign in (('UP',1),('DOWN',-1)):
         up=sign==1
         def aligned(k,v):return f.get(k) is not None and sign*f[k]>v
@@ -150,7 +165,11 @@ def candidates(f):
         trigger=f['breakUp' if up else 'breakDown']
         flow=aligned('tfiZ',2)
         chase=f.get('longChaseAtr' if up else 'shortChaseAtr')
-        gate=chase is not None and -.25<=chase<=.4 and f.get('spreadPct') is not None and f['spreadPct']<=.10
+        gate=chase is not None and -r12_micro.ADVERSE_ATR_CAP<=chase<=r12_micro.CHASE_ATR_CAP and f.get('spreadPct') is not None and f['spreadPct']<=r12_micro.SPREAD_CAP_PCT
+        if aligned('weightedObiQuote',r12_micro.OBI_LEVEL):add('R12_WEIGHTED_OBI','READY' if gate else 'WAIT')
+        if aligned('ofiNormalized',.15) and gt('ofiSamplePairs',2):add('R12_SAMPLED_OFI','READY' if gate else 'WAIT')
+        if lt('askLtrQuote' if up else 'bidLtrQuote',r12_micro.THINNING_CAP) and aligned('tfi',.10):
+            add('R12_QUOTE_THINNING','READY' if gate else 'WAIT')
         if trigger and flow:
             add('R12_1_IGNITION','READY' if gate else 'WAIT')
             if lt('askLtr' if up else 'bidLtr',.65):add('R12_1_THINNING','READY' if gate else 'WAIT')
@@ -159,7 +178,7 @@ def candidates(f):
         if aligned('ret5',.15) and gt('ker',.55) and lt('chop',38.2) and aligned('tfi',.15):
             add('R12_2_CONTINUATION','READY' if gate else 'WAIT')
         if aligned('ret15',.2) and ((gt('rvol',1.5) and gt('effortResult',3) and gt('upperWick' if up else 'lowerWick',.45)) or (aligned('vwapZ',2.5) and lt('ker',.45))):
-            add('R12_3_EXHAUSTION','TP_WATCH')
+            add('R12_3_MARKET_TRANSITION','WATCH')
         if aligned('ret5',.1) and gt('oiDelta15',1) and aligned('tfi',.15):
             add('R12_4_OI_FLOW','READY' if gate else 'WAIT')
         if aligned('ret5',.1) and gt('liqShortRatio' if up else 'liqLongRatio',.08):
@@ -168,6 +187,8 @@ def candidates(f):
             add('R12_4_SPOT_CONFIRM','READY' if gate else 'WAIT')
         if trigger and flow and gt('hawkesRatio',2.5):
             add('R12_1_ARRIVAL_BURST','READY' if gate else 'WAIT')
+        if trigger and flow and gt('hawkesRatioFixed',2.5):
+            add('R12_HAWKES_FIXED','READY' if gate else 'WAIT')
         if aligned('btcResidualZ',2) and aligned('tfi',.10):
             add('R12_0_BTC_RESIDUAL','READY' if gate else 'WAIT')
     return out
