@@ -12,8 +12,9 @@ HORIZONS=(5,15,30,60)
 def ms():return int(time.time()*1000)
 def pack(v):return json.dumps(v,allow_nan=False,separators=(',',':'))
 class RadarR12:
-    def __init__(self,path,lock,engine):
+    def __init__(self,path,lock,engine,spot=None):
         self.path,self.db_lock,self.engine=str(path),lock,engine
+        self.spot=spot
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
         self.rows={};self.reasons={};self.symbols=[];self.finished=False
@@ -116,7 +117,8 @@ class RadarR12:
             micro=self.engine.minute(s,cut,now)
             d=self.context.get(s,{}) if self.context_at<=cut else {}
             d={k:v for k,v in d.items() if (not k.startswith('oi') or 0<=cut-d.get('oiSourceTs',0)<=20*STEP) and (k not in ('fundingSnapshot','basisPct','fundingSourceTs') or 0<=cut-d.get('fundingSourceTs',0)<=40*STEP)}
-            f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread)
+            spot=self.spot.divergence(s,cut,now,bars) if self.spot is not None else None
+            f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread,spot=spot)
             decision=ms()
             if decision-cut>15000:self.reasons[s]='PROCESSING_DEADLINE';break
             if f is None:self.reasons[s]='INVALID_FEATURE';continue
@@ -184,7 +186,7 @@ class RadarR12:
             heartbeat();self.engine.stop.wait(.5)
     def status(self):
         with self.lock:latest=dict(self.latest)
-        return {'enabled':True,'shadow':True,'version':r12.VERSION,'latestCycle':latest,'lastError':self.last_error,'formulas':r12.FORMULAS}
+        return {'enabled':True,'shadow':True,'version':r12.VERSION,'latestCycle':latest,'lastError':self.last_error,'formulas':r12.FORMULAS,'spot':self.spot.status() if self.spot is not None else {'enabled':False}}
     def report(self):
         with self.db(read=True) as db:
             out=[dict(r) for r in db.execute("""SELECT e.rule,e.direction,o.horizon,COUNT(*) n,COUNT(o.gross) observed,
