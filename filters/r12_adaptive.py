@@ -8,6 +8,8 @@ VERSION='r12-adaptive-v1'
 STEP=60000
 WINDOW=240
 MIN=60
+BASIS_WINDOW=7*1440
+BASIS_MIN=20
 KEYS=('vpin','weightedObiQuote','ofiNormalized','rvol','tradeAcceleration','spreadPct','amihud','bbWidth','basisPct')
 SIGNED={'weightedObiQuote','ofiNormalized'}
 
@@ -80,22 +82,26 @@ class Adaptive:
         if not extra:return None
         last=self.last.get(s)
         prev=self.previous.get(s) if last==cut-STEP else None
-        hist=self.history.setdefault(s,{k:deque(maxlen=WINDOW) for k in KEYS})
+        hist=self.history.setdefault(s,{k:deque(maxlen=BASIS_WINDOW if k=='basisPct' else WINDOW) for k in KEYS})
         epoch=f.get('vpinEpoch')
         # VPIN bucket definitions can change; invalidate its history on epoch changes.
-        if epoch!=self.epoch.get(s):hist['vpin'].clear()
+        if epoch!=self.epoch.get(s) or last!=cut-STEP or not valid(f.get('vpin')):hist['vpin'].clear()
         self.epoch[s]=epoch
         vals={k:f.get(k) for k in KEYS};vals['bbWidth']=extra['bbWidth']
         if epoch is None:vals['vpin']=None
         ranks={};counts={};zs={}
         for k,h in hist.items():
             # Calendar time lookback, rather than bridging gaps using stale observations.
-            while h and h[0][0]<cut-WINDOW*STEP:h.popleft()
+            window=BASIS_WINDOW if k=='basisPct' else WINDOW
+            minimum=BASIS_MIN if k=='basisPct' else MIN
+            while h and h[0][0]<cut-window*STEP:h.popleft()
             x=vals[k];v=[p[1] for p in h]
-            ranks[k]=percentile(x,v);counts[k]=len(v)
-            zs[k]=robust_z(x,v) if k in ('basisPct','amihud') else None
-            # Basis snapshots repeat; use each actual source timestamp once.
             t=(f.get('derivativeSource') or {}).get('fundingSourceTs') if k=='basisPct' else cut
+            # Exclude the current source observation even if repeated on later minutes.
+            if k=='basisPct':v=[value for ts,value in h if valid(t) and ts<t]
+            ranks[k]=percentile(x,v,minimum);counts[k]=len(v)
+            zs[k]=robust_z(x,v,minimum) if k in ('basisPct','amihud') else None
+            # Basis snapshots repeat; use each actual source timestamp once.
             if k=='basisPct':
                 if not valid(t) or t>cut or (h and t<=h[-1][0]):continue
             if valid(x):h.append((t,float(x)))
@@ -123,6 +129,9 @@ def rankings(rows,limit=10):
         for key in ('vpin','rvol','tradeAcceleration','bbWidth','weightedObiQuote','ofiNormalized'):
             vals=[(s,a['percentile'][key]) for s,a in subset if a['percentile'][key] is not None]
             result[key]={'n':len(vals),'high':sorted(vals,key=lambda x:(-x[1],x[0]))[:limit]}
-            if key in SIGNED:result[key]['low']=sorted(vals,key=lambda x:(x[1],x[0]))[:limit]
+            if key in SIGNED:
+                result[key]['upAnomalies']=[s for s,a in subset if a['direction'][key]=='UP'][:limit]
+                result[key]['downAnomalies']=[s for s,a in subset if a['direction'][key]=='DOWN'][:limit]
+                result[key]['low']=sorted(vals,key=lambda x:(x[1],x[0]))[:limit]
         out[group]=result
     return out
