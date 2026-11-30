@@ -27,6 +27,8 @@ from stream_research import StreamResearch
 from research_r10 import ResearchR10
 from radar_r11 import RadarR11
 from radar_r111 import RadarR111, restore_minutes
+from radar_r12 import RadarR12
+from spot_flow import SpotFlow
 from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
 from urllib.error import HTTPError, URLError
@@ -48,8 +50,10 @@ if __name__!='__mp_main__':
     R10 = ResearchR10(STORE.path, STORE.lock) if os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
     R11 = RadarR11(STORE.path, STORE.lock, STREAM) if STREAM is not None and os.getenv('SCANNER_R11','0')=='1' else None
     R111 = RadarR111(STORE.path, STORE.lock, STREAM) if R11 is not None and os.getenv('SCANNER_R111','0')=='1' else None
+    SPOT_FLOW=SpotFlow(STREAM) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
+    R12=RadarR12(STORE.path,STORE.lock,STREAM,SPOT_FLOW) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' else None
 else:
-    STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=None
+    STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=None
 RUNTIME = None
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
@@ -859,6 +863,10 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200,json.dumps(R111.impulse_status() if R111 else {'enabled':False},allow_nan=False).encode(),'application/json')
         elif route.path == '/api/research/r112':
             self._reply(200,json.dumps(R111.impulse_report() if R111 else {'enabled':False},allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/radar/r12':
+            self._reply(200,json.dumps(R12.status() if R12 else {'enabled':False},allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/research/r12':
+            self._reply(200,json.dumps(R12.report() if R12 else {'enabled':False},allow_nan=False).encode(),'application/json')
         elif route.path == '/api/rest-budget':
             self._reply(200,json.dumps(REST_GUARD.status()).encode(),'application/json')
         elif route.path == '/api/research/r10':
@@ -1145,6 +1153,9 @@ def serve():
             worker('r11-radar',lambda:R11.run(lambda:RUNTIME.beat('r11-radar') if RUNTIME else None))
         if R111 is not None:
             worker('r111-radar',lambda:R111.run(lambda:RUNTIME.beat('r111-radar') if RUNTIME else None))
+        if R12 is not None:
+            worker('r12-radar',lambda:R12.run(lambda:RUNTIME.beat('r12-radar') if RUNTIME else None))
+        if SPOT_FLOW is not None:worker('r12-spot-flow',SPOT_FLOW.run)
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
         worker('r10-minute-seed',minute_seed_loop)
         print('R09 WebSocket enabled; status /api/websocket; research /api/research/1m',flush=True)

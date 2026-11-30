@@ -105,6 +105,8 @@ def main():
                      SCANNER_BACKGROUND='1',SCANNER_WEBSOCKET='1',SCANNER_R10='1',
                      SCANNER_R11='1',SCANNER_R111='1',SCANNER_R112='1',
                      HOST='127.0.0.1',PORT='8765',SCANNER_OPEN_BROWSER='1')
+            env.setdefault('SCANNER_R12','1')
+            env.setdefault('SCANNER_R12_SPOT','1')
             env.setdefault('SCANNER_LIVE_FILTER','R08_MULTI_CORE')
             while True:
                 check=subprocess.run([sys.executable,'-c',
