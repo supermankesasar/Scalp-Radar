@@ -15,6 +15,7 @@ export function buildServer(monitor,cache,shadow=null){
    if(url.pathname==='/'){reply(200,html,'text/html; charset=utf-8');return;}
    if(url.pathname==='/api/market'){reply(200,monitor.snapshot());return;}
    if(url.pathname==='/api/shadow'){reply(200,shadow?.snapshot()??{enabled:false,mode:'PREVIEW_ONLY',promotion:false,persisted:false});return;}
+   if(url.pathname==='/api/shadow/history'){reply(200,{enabled:!!shadow?.journal,cycles:shadow?.history()??[]});return;}
    if(url.pathname==='/api/candles'){
     const key=url.searchParams.get('key'),tf=url.searchParams.get('tf')||'5m',instrument=monitor.universe.get(key);
     if(!instrument||!['1m','5m','15m','1h','4h'].includes(tf)){reply(400,{error:'Unknown instrument or interval'});return;}
@@ -28,7 +29,10 @@ export function buildServer(monitor,cache,shadow=null){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const port=Number(process.env.SCANNER_NODE_PORT||8799);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
  const monitor=new MarketMonitor(undefined,{websocket:true}),cache=new CandleCache(monitor.rest);
- const shadow=new NativeShadow(monitor,{enabled:process.env.SCANNER_NODE_SHADOW==='1'});
+ const enabled=process.env.SCANNER_NODE_SHADOW==='1';
+ let journal=null;
+ if(enabled&&process.env.SCANNER_NODE_SHADOW_DB){const {ShadowJournal}=await import('./shadow_journal.mjs');journal=new ShadowJournal(process.env.SCANNER_NODE_SHADOW_DB);}
+ const shadow=new NativeShadow(monitor,{enabled,journal});
  const server=buildServer(monitor,cache,shadow);
  const tick=()=>monitor.poll().catch(e=>console.error(String(e.message).slice(0,200)));
  let timer,shadowTimer;
