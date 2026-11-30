@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'research/node_collector/**'
+      - 'node_runtime/**'
+      - 'scan_math.py'
+      - 'filters/multifactor.py'
       - '.github/workflows/node-collector.yml'
       - 'stream_engine.py'
       - 'filters/r12_micro.py'
@@ -25,3 +28,6 @@ jobs:
       - run: python research/node_collector/bridge_bench.py --count 10000
       - run: python research/node_collector/math_bench.py
       - run: node research/node_collector/math_bench.mjs
+
+      - run: python node_runtime/parity_test.py
+      - run: node node_runtime/db_inspect.test.mjs
