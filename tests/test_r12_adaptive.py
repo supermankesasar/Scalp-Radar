@@ -1,10 +1,10 @@
 import unittest, math
 from filters import r12_adaptive as a
 
-def bars(cut):
+def bars(cut,n=61):
     result=[]
-    for i in range(61):
-        t=cut-(60-i)*60000
+    for i in range(n):
+        t=cut-(n-1-i)*60000
         p=100+i*.1+math.sin(i)*.1
         result.append([t-59999,p,p+.2,p-.2,p+.01,1,t,1000,10,.5,500])
     return result
@@ -22,6 +22,14 @@ class TestAdaptive(unittest.TestCase):
         self.assertEqual(a.execution(None,.1),'UNKNOWN')
         self.assertIsNone(a.annual_funding(.01,None))
         self.assertAlmostEqual(a.annual_funding(.01,8),10.95)
+    def test_spread_floor_and_dual_cap(self):
+        self.assertEqual(a.execution(.0008,.99),'ELIGIBLE')
+        self.assertEqual(a.execution(.0008,.99,floor=0),'RELATIVE_WIDE')
+        self.assertIsNone(a.dual_spread_cap([.001]*59))
+        self.assertEqual(a.dual_spread_cap([.001]*60),.02)
+        self.assertEqual(a.dual_spread_cap([.1]*60),.08)
+        self.assertEqual(a.dual_execution(.03,.02),'RELATIVE_WIDE')
+        self.assertEqual(a.dual_execution(.09,.08),'CAP_008_FAIL')
     def test_prior_only_and_reset(self):
         state=a.Adaptive()
         for i in range(61):
@@ -53,6 +61,12 @@ class TestAdaptive(unittest.TestCase):
         self.assertAlmostEqual(x['btcResidual']['15']['logResidual'],0)
         self.assertIsNone(a.candle_features(bars(cut),[],cut)['btcResidual']['15'])
         self.assertEqual(a.candle_features(bars(cut)[:-1],[],cut),{})
+    def test_long_residual_comparator(self):
+        cut=200*60000-1
+        x=a.candle_features(bars(cut,91),bars(cut,91),cut)
+        self.assertAlmostEqual(x['btcResidualFit60']['30']['logResidual'],0)
+        self.assertIsNone(a.candle_features(bars(cut),bars(cut),cut)['btcResidualFit60']['30'])
+        self.assertIsNone(a.candle_features(bars(cut,91),bars(cut,91)[:-1],cut)['btcResidualFit60']['30'])
     def test_groups(self):
         self.assertEqual(a.asset_group('TRADIFI_PERPETUAL'),'TRADIFI')
         self.assertEqual(a.asset_group('PERPETUAL'),'CRYPTO')
