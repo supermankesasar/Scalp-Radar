@@ -81,3 +81,6 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 
 ## R12 microstructure and money flow
 [R12 microstructure v2](R12_MICROSTRUCTURE.md) — implementation and limitations, provisional thresholds, data sources and shadow-only status. [Nov29 target reachability research and revised objective](https://github.com/supermankesasar/Scalp-Radar/blob/research/r12-candle-replay-20261129/docs/knowledge/EXPERIMENT_RESULTS.md) (separate research branch, not production).
+
+## R12 Adaptive (research challenger)
+[R12 Adaptive P1–P8](R12_ADAPTIVE.md) — approved independent Gemini counter-review priorities, opt-in implementation, causal feature definitions and validation limits. Not WhatsApp P8 or live ranking.
