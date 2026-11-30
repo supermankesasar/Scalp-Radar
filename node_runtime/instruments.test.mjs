@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {assetClass,binanceUniverse,mexcUniverse,mergeUniverses,mexcQuoteNotional,discover} from './instruments.mjs';
+const b={symbols:[{symbol:'BTCUSDT',baseAsset:'BTC',quoteAsset:'USDT',marginAsset:'USDT',status:'TRADING',contractType:'PERPETUAL',underlyingType:'COIN'},{symbol:'TSLAUSDT',baseAsset:'TSLA',quoteAsset:'USDT',marginAsset:'USDT',status:'TRADING',contractType:'TRADIFI_PERPETUAL',underlyingType:'EQUITY'}]};
+const m={success:true,data:[{symbol:'BTC_USDT',baseCoin:'BTC',quoteCoin:'USDT',settleCoin:'USDT',state:0,contractSize:.001},{symbol:'EXAMPLE_USDT',baseCoin:'EXAMPLE',quoteCoin:'USDT',settleCoin:'USDT',state:0,contractSize:1},{symbol:'DELISTED_USDT',state:3,quoteCoin:'USDT',settleCoin:'USDT',contractSize:1}]};
+const rows=mergeUniverses(binanceUniverse(b,1),mexcUniverse(m,1));
+assert.equal(rows.length,4);assert.equal(rows.filter(x=>x.base==='BTC').length,2);
+assert.equal(rows.find(x=>x.symbol==='TSLAUSDT').assetClass,'EQUITY');
+assert.equal(rows.find(x=>x.symbol==='BTC_USDT').assetClass,'UNKNOWN');
+assert.equal(mexcQuoteNotional(100,5,.01),5);assert.equal(mexcQuoteNotional(100,5,0),null);
+assert.throws(()=>mergeUniverses(rows,rows));
+assert.equal(assetClass('COMMODITY','TRADIFI_PERPETUAL'),'COMMODITY');
+const d=await discover(async url=>url.includes('mexc')?{ok:false,status:429}:{ok:true,json:async()=>b});
+assert.equal(d.instruments.length,2);assert.equal(d.coverage[1].ok,false);
+console.log('PASS: distinct venue identity, exclusive pairs, type metadata, contract units, partial failure.');
