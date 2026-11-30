@@ -43,3 +43,4 @@ jobs:
 
       - run: node node_runtime/market_monitor.test.mjs
       - run: node node_runtime/native_shadow.test.mjs
+      - run: node node_runtime/shadow_journal.test.mjs
