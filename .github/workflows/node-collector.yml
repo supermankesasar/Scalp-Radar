@@ -39,3 +39,5 @@ jobs:
       - run: node --check ui.js
 
       - run: node node_runtime/primary_venue.test.mjs
+
+      - run: node node_runtime/market_monitor.test.mjs
