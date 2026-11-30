@@ -17,7 +17,12 @@ def schema(db):
     """)
 
 def encode(f,tags):
-    return zlib.compress(json.dumps({'features':f,'tags':tags},allow_nan=False,separators=(',',':')).encode(),1)
+    # Rotation is calculated after all decisions for a cycle, so keep it out of the causal feature vector.
+    features=dict(f);diagnostics={}
+    if features.get('rotationDiagnosticOnly'):
+        for key in ('rotationRatio','rotationSample','rotationDiagnosticOnly'):
+            diagnostics[key]=features.pop(key,None)
+    return zlib.compress(json.dumps({'features':features,'tags':tags,'postDecisionDiagnostics':diagnostics},allow_nan=False,separators=(',',':')).encode(),1)
 
 def records(symbols,rows,reasons,cut,version):
     for s in symbols:
