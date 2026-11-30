@@ -40,4 +40,35 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(app.promotion_candidates([row],now,{'BTCUSDT':100.},diag),[])
         self.assertEqual(row['promotionReasons']['UP'],'STALE_CANDLE')
 
+    def test_gap_range_and_no_fabricated_receipt(self):
+        from stream_engine import StreamEngine,close_at
+        engine=StreamEngine();engine.set_symbols({'BTCUSDT'})
+        now=1_800_000_015_000
+        end=close_at(now,300000)
+        def raw(t):return [t-299999,'100','100','100','100','1',t,'100',1,'1','100','0']
+        engine.seed('BTCUSDT','5m',[raw(end-600000),raw(end)],now)
+        self.assertEqual(engine.missing_span('BTCUSDT','5m',3,now),(end-300000,end-300000,1))
+        engine.seed('BTCUSDT','5m',[raw(end-300000)],now)
+        self.assertIsNone(engine.missing_span('BTCUSDT','5m',3,now))
+        self.assertIsNone(engine.receipt('BTCUSDT','5m',end-300000))
+
+    def test_displaced_event_keeps_tracking_and_no_gap_confirmation(self):
+        from signals import SignalStore
+        from test_v05 import event_row,candle
+        import tempfile
+        from pathlib import Path
+        now=1_800_000_000_000
+        cut=now-1
+        with tempfile.TemporaryDirectory() as td:
+            store=SignalStore(Path(td)/'db.sqlite')
+            for i in range(10):
+                self.assertTrue(store.activate_top_candidate(event_row('C%d'%i,70+i,bar=cut),[candle(when=cut)],'UP',now))
+            self.assertTrue(store.activate_top_candidate(event_row('NEW',95,bar=cut),[candle(when=cut)],'UP',now))
+            self.assertEqual(len(store.active_pending(now)),11)
+            self.assertIn('C0',store.watch_symbols(120,now))
+            store.fast_update('C0',[candle(100,cut),candle(101,cut+600000)],None,now+600000)
+            self.assertEqual(next(e for e in store.active_pending(now+600000) if e['symbol']=='C0')['status'],'PENDING')
+            store.fast_update('C0',[candle(100,cut),candle(100.1,cut+300000),candle(101,cut+600000)],None,now+600001)
+            self.assertEqual(next(e for e in store.audit_events() if e['symbol']=='C0')['status'],'REACHED')
+
 if __name__=='__main__': unittest.main()
