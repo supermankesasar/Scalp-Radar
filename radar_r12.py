@@ -5,7 +5,7 @@ import json,time,sqlite3,threading,math,os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from filters import r12, r12_micro
+from filters import r12, r12_micro, r12_adaptive
 import r12_dataset
 from scan_math import parse_klines, rsi, macd_hist, extra_indicators
 from stream_engine import close_at
@@ -18,6 +18,8 @@ class RadarR12:
         self.path,self.db_lock,self.engine=str(path),lock,engine
         self.spot=spot
         self.adaptive_depth=None
+        self.adaptive=r12_adaptive.Adaptive() if os.getenv('SCANNER_R12_ADAPTIVE','0')=='1' else None
+        self.contract_metadata=({},0)
         self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
@@ -31,6 +33,8 @@ class RadarR12:
             CREATE TABLE IF NOT EXISTS r12_outcomes(entry_id INTEGER,horizon INTEGER,state TEXT,gross REAL,mfe REAL,mae REAL,evaluated INTEGER,PRIMARY KEY(entry_id,horizon));
             """)
             if self.dataset_enabled:r12_dataset.schema(db)
+    def set_contract_metadata(self,metadata):
+        if self.adaptive is not None:self.contract_metadata=(dict(metadata),ms())
     @contextmanager
     def db(self,read=False):
         if read:
@@ -47,7 +51,7 @@ class RadarR12:
         """Bulk historical context from existing archive, outside fresh decision window."""
         from collections import defaultdict
         from statistics import pstdev,mean
-        groups=defaultdict(list);funding={};volume={}
+        groups=defaultdict(list);funding={};volume={};intervals={}
         try:
             with self.db(read=True) as db:
                 for row in db.execute("SELECT symbol,source_ts,payload FROM market_observations WHERE kind='oi' AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",(now-130*STEP,now,now)):
@@ -55,12 +59,12 @@ class RadarR12:
                         x=float(json.loads(row['payload'])['sumOpenInterest'])
                         if math.isfinite(x) and x>0:groups[row['symbol']].append((row['source_ts'],x))
                     except (ValueError,TypeError,KeyError):continue
-                for kind,target in (('mark_funding',funding),('ticker24h',volume)):
+                for kind,target in (('mark_funding',funding),('ticker24h',volume))+((('funding_interval',intervals),) if self.adaptive is not None else ()):
                     for row in db.execute("SELECT symbol,source_ts,payload FROM market_observations WHERE kind=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",(kind,now-40*STEP,now,now)):
                         try:target[row['symbol']]=(row['source_ts'],json.loads(row['payload']))
                         except (ValueError,TypeError):continue
             context={}
-            for s in set(groups)|set(funding):
+            for s in set(groups)|set(funding)|set(intervals):
                 d={};series=groups.get(s,[]);by=dict(series)
                 if series:
                     t,x=series[-1];old=by.get(t-15*STEP)
@@ -75,6 +79,9 @@ class RadarR12:
                         if math.isfinite(fr) and math.isfinite(mark) and math.isfinite(idx) and idx>0:
                             d.update(fundingSnapshot=fr,basisPct=100*(mark/idx-1),fundingSourceTs=t)
                     except (ValueError,TypeError,KeyError):pass
+                if s in intervals:
+                    t,v=intervals[s];h=v.get('fundingIntervalHours')
+                    if r12_adaptive.valid(h) and 0<h<=24:d.update(fundingIntervalHours=h,intervalSourceTs=t)
                 context[s]=d
             vols={}
             for s,(t,v) in volume.items():
@@ -95,6 +102,7 @@ class RadarR12:
         self.cut=cut;self.rows={};self.reasons={};self.finished=False
         with self.engine.lock:self.symbols=sorted(self.engine.symbols)
         # Rotate first-processed symbols fairly across time; no alphabetical starvation.
+        if self.adaptive is not None:self.adaptive.prune(set(self.symbols))
         if self.symbols:
             i=(cut//STEP*53)%len(self.symbols);self.symbols=self.symbols[i:]+self.symbols[:i]
     def tick(self):
@@ -138,7 +146,25 @@ class RadarR12:
             if f is None:self.reasons[s]='INVALID_FEATURE';continue
             # Missing fresh order book remains WAIT. Record decision and contemporaneous quote.
             f['decisionAt']=decision;f['receiptAt']=receipt
-            self.rows[s]=(f,r12.candidates(f),sum(float(r[7]) for r in bars[-15:]))
+            tags=r12.candidates(f)
+            if self.adaptive is not None:
+                try:
+                    metadata,meta_at=self.contract_metadata
+                    contract=metadata.get(s,{}).get('contractType') if meta_at<=decision else None
+                    interval=d.get('fundingIntervalHours') if 0<=cut-d.get('intervalSourceTs',0)<=40*STEP else None
+                    a=self.adaptive.observe(s,cut,f,bars,btc,contract,interval)
+                    at=ms()
+                    if a is not None and at-cut<=15000:
+                        a.update(adaptiveDecisionAt=at,metadataObservedAt=meta_at if contract else None,intervalSourceTs=d.get('intervalSourceTs') if interval is not None else None)
+                        f['adaptive']=a
+                    else:
+                        # Do not retain unrecorded adaptive history after a missed deadline.
+                        for store in (self.adaptive.history,self.adaptive.last,self.adaptive.previous,self.adaptive.epoch):store.pop(s,None)
+                        f['adaptiveError']='DEADLINE_OR_INVALID'
+                except Exception as exc:
+                    for store in (self.adaptive.history,self.adaptive.last,self.adaptive.previous,self.adaptive.epoch):store.pop(s,None)
+                    f['adaptiveError']=str(exc)[:120]
+            self.rows[s]=(f,tags,sum(float(r[7]) for r in bars[-15:]))
             self.reasons[s]='OK'
     def finish(self):
         cut=self.cut;coverage=Counter();reasons=Counter(self.reasons.get(s,'PROCESSING_DEADLINE') for s in self.symbols)
@@ -149,7 +175,7 @@ class RadarR12:
         q15=sum(v[2] for v in sample.values());q24=sum(self.market24[s][1] for s in sample)
         for s,(f,tags,vol) in sample.items():
             if q15>0 and q24>0:f['rotationRatio']=(vol/q15)/(self.market24[s][1]/q24);f['rotationSample']=len(sample);f['rotationDiagnosticOnly']=True
-        dataset_rows=list(r12_dataset.records(self.symbols,rows,self.reasons,cut,r12.VERSION)) if self.dataset_enabled else []
+        dataset_rows=list(r12_dataset.records(self.symbols,rows,self.reasons,cut,r12.VERSION+('+'+r12_adaptive.VERSION if self.adaptive is not None else ''))) if self.dataset_enabled else []
         with self.db() as db:
             if dataset_rows:db.executemany("INSERT OR IGNORE INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)",dataset_rows)
             for s,(f,tags,_) in rows.items():
@@ -180,6 +206,9 @@ class RadarR12:
                 'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
         with self.lock:
             self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
+            if self.adaptive is not None:
+                self.latest['adaptiveRankings']=r12_adaptive.rankings([(s,v[0].get('adaptive')) for s,v in rows.items()])
+                self.latest['adaptiveErrors']=sum('adaptiveError' in v[0] for v in rows.values())
             self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
                 ('vpin','weightedObiQuote','bidLtrQuote','askLtrQuote','ofiNormalized','hawkesRatioFixed',
                  'liqShortRatio','liqLongRatio','adaptiveChaseUp','adaptiveChaseDown')}
