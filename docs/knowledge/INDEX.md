@@ -73,3 +73,7 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 [R11.2 Impulse Exhaustion Radar](R112.md) — prospective paired momentum controls and recovery challenger.
 
 [P0 safety, backup and rollback](P0_SAFETY.md) — staged recovery implementation and outstanding release gates.
+
+
+## MEXC migration and architecture review
+[MEXC Protobuf adapter and Gemini architecture assessment](MEXC_PROTOBUF.md) — optional public probe, not production feed; Money Flow module, feature dataset and worker/SSE roadmap.
