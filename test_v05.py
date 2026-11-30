@@ -33,7 +33,7 @@ class Top10Tests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_top10_replaces_weakest_but_preserves_audit(self):
+    def test_top10_displacement_preserves_pending_tracking(self):
         for n,score in enumerate([70,74,75,76,77,78,79,81,82,83]):
             self.assertTrue(self.store.activate_top_candidate(event_row(f'COIN{n}USDT',score),[candle()], 'UP', T))
         self.assertEqual(len(self.store.active_pending(T)),10)
