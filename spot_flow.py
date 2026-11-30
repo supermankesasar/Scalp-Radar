@@ -4,6 +4,7 @@ Exact base/quote mapping only, no guessing multiplier contracts. No account/API 
 import asyncio,json,time,math,threading,urllib.request
 from statistics import mean,pstdev
 from collections import Counter
+from filters.r12_micro import cash_flow
 STEP=60000
 class SpotFlow:
     def __init__(self,engine):
@@ -22,7 +23,7 @@ class SpotFlow:
         with self.lock:
             if s not in self.mapped:return
             rows=self.rows.setdefault(s,{})
-            rows.setdefault(cut,(2*b-q,received))
+            rows.setdefault(cut,(2*b-q,received,q,b))
             if len(rows)>30:
                 for t in sorted(rows)[:-30]:rows.pop(t,None)
     def divergence(self,s,cut,decision,perp):
@@ -37,7 +38,14 @@ class SpotFlow:
                 sd=pstdev(seq[:-1])
                 return (seq[-1]-mean(seq[:-1]))/sd if sd>1e-12 else None
             a=z([by[t][0] for t in times]);b=z([p[t] for t in times])
-            if a is not None and b is not None:return {'divergenceZ':a-b,'spotZ':a,'perpZ':b,'source':'BINANCE_SPOT_EXACT_SYMBOL'}
+            if a is not None and b is not None:
+                flow={}
+                for n in (1,5,15):
+                    seq=[by[t] for t in times[-n:]]
+                    if all(len(v)>=4 for v in seq):
+                        buy=sum(v[3] for v in seq);total=sum(v[2] for v in seq)
+                        flow[str(n)]=cash_flow(buy,max(0.,total-buy))
+                return {'divergenceZ':a-b,'spotZ':a,'perpZ':b,'moneyFlow':flow,'source':'BINANCE_SPOT_EXACT_SYMBOL'}
         except (ValueError,TypeError,IndexError):return None
     async def session(self,group):
         from websockets.asyncio.client import connect

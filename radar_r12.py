@@ -5,7 +5,9 @@ import json,time,sqlite3,threading,math,os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from filters import r12
+from filters import r12, r12_micro
+import r12_dataset
+from scan_math import parse_klines, rsi, macd_hist, extra_indicators
 from stream_engine import close_at
 STEP=60000
 HORIZONS=(5,15,30,60)
@@ -15,6 +17,8 @@ class RadarR12:
     def __init__(self,path,lock,engine,spot=None):
         self.path,self.db_lock,self.engine=str(path),lock,engine
         self.spot=spot
+        self.adaptive_depth=None
+        self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
         self.rows={};self.reasons={};self.symbols=[];self.finished=False
@@ -26,6 +30,7 @@ class RadarR12:
             CREATE INDEX IF NOT EXISTS r12_pending ON r12_entries(entry_at) WHERE complete=0;
             CREATE TABLE IF NOT EXISTS r12_outcomes(entry_id INTEGER,horizon INTEGER,state TEXT,gross REAL,mfe REAL,mae REAL,evaluated INTEGER,PRIMARY KEY(entry_id,horizon));
             """)
+            if self.dataset_enabled:r12_dataset.schema(db)
     @contextmanager
     def db(self,read=False):
         if read:
@@ -119,6 +124,15 @@ class RadarR12:
             d={k:v for k,v in d.items() if (not k.startswith('oi') or 0<=cut-d.get('oiSourceTs',0)<=20*STEP) and (k not in ('fundingSnapshot','basisPct','fundingSourceTs') or 0<=cut-d.get('fundingSourceTs',0)<=40*STEP)}
             spot=self.spot.divergence(s,cut,now,bars) if self.spot is not None else None
             f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread,spot=spot)
+            if f is not None:
+                parsed=parse_klines(bars,cut+1);cl=[x['close'] for x in parsed]
+                f['technical1m']={'rsi14':rsi(cl),'macdHistogram':macd_hist(cl),
+                    'rsiDelta5':rsi(cl)-rsi(cl[:-5]),'macdDelta5':macd_hist(cl)-macd_hist(cl[:-5]),
+                    **(extra_indicators(parsed) or {})}
+                f['closedBar1m']=bars[-1]
+                f['adaptiveDepth100ms']=self.adaptive_depth.minute(s,cut) if self.adaptive_depth else None
+                f['derivativeSource']={k:d.get(k) for k in ('oiSourceTs','fundingSourceTs')}
+                f['contextAsOf']=self.context_at if d else None
             decision=ms()
             if decision-cut>15000:self.reasons[s]='PROCESSING_DEADLINE';break
             if f is None:self.reasons[s]='INVALID_FEATURE';continue
@@ -135,7 +149,9 @@ class RadarR12:
         q15=sum(v[2] for v in sample.values());q24=sum(self.market24[s][1] for s in sample)
         for s,(f,tags,vol) in sample.items():
             if q15>0 and q24>0:f['rotationRatio']=(vol/q15)/(self.market24[s][1]/q24);f['rotationSample']=len(sample);f['rotationDiagnosticOnly']=True
+        dataset_rows=list(r12_dataset.records(self.symbols,rows,self.reasons,cut,r12.VERSION)) if self.dataset_enabled else []
         with self.db() as db:
+            if dataset_rows:db.executemany("INSERT OR IGNORE INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)",dataset_rows)
             for s,(f,tags,_) in rows.items():
                 for no,key in r12.FORMULAS.items():
                     if f.get(key) is not None:coverage[str(no)]+=1
@@ -149,7 +165,24 @@ class RadarR12:
                     db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",(s,cut,f['decisionAt'],rule,di,entry,quote,f['atr5m']))
             db.execute("INSERT OR IGNORE INTO r12_cycles VALUES(?,?,?,?,?,?)",(cut,ms(),len(self.symbols),len(rows),pack(dict(coverage)),pack(dict(reasons))))
         self.settle(cut)
-        with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values())}
+        with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values()),'datasetEnabled':self.dataset_enabled,'datasetAttempted':len(dataset_rows),'datasetCompressedBytes':sum(len(x[-1] or b'') for x in dataset_rows)}
+        # Rank observed aggressive quote flow independently of the production signal ranking.
+        def money_rows(source):
+            values=[]
+            for s,(f,_,_) in rows.items():
+                flow=(f.get(source) or {}).get('15')
+                if not flow:continue
+                values.append({'symbol':s,'cutoff':cut,'decisionAt':f['decisionAt'],
+                    **flow,'oiDelta15':f.get('oiDelta15'),'rvol':f.get('rvol'),
+                    'rotationRatio':f.get('rotationRatio')})
+            return {'covered':len(values),'universe':len(self.symbols),
+                'buyPressure':sorted((x for x in values if x['netAggressiveQuote']>0),key=lambda x:-x['netAggressiveQuote'])[:10],
+                'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
+        with self.lock:
+            self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
+            self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
+                ('vpin','weightedObiQuote','bidLtrQuote','askLtrQuote','ofiNormalized','hawkesRatioFixed',
+                 'liqShortRatio','liqLongRatio','adaptiveChaseUp','adaptiveChaseDown')}
         self.finished=True
         if ms()-self.context_at>=5*STEP:self.refresh_context(ms())
     def settle(self,cut):
@@ -193,4 +226,20 @@ class RadarR12:
             AVG(o.gross) gross,AVG(o.gross)-.10 net010,AVG(o.gross)-.20 net020,AVG(o.gross)-.35 net035,AVG(o.mfe) mfe,AVG(o.mae) mae
             FROM r12_entries e JOIN r12_outcomes o ON e.id=o.entry_id GROUP BY 1,2,3""")]
             events=[dict(r) for r in db.execute("SELECT rule,state,direction,COUNT(*) n FROM r12_events GROUP BY 1,2,3")]
-        return dict(self.status(),outcomes=out,events=events,note='Fixed-horizon directional return from next whole minute open; overlapping observations, no simulated fill or win-rate claim.')
+            targets=[dict(r) for r in db.execute("""SELECT v.version,e.rule,e.direction,o.horizon,COUNT(*) n,
+                COUNT(o.mfe) observed,SUM(CASE WHEN o.mfe>=3 THEN 1 ELSE 0 END) hit3,
+                SUM(CASE WHEN o.mfe>=5 THEN 1 ELSE 0 END) hit5,
+                SUM(CASE WHEN o.mfe>=8 THEN 1 ELSE 0 END) hit8,
+                SUM(CASE WHEN o.mfe>=10 THEN 1 ELSE 0 END) hit10
+                FROM r12_entries e JOIN r12_outcomes o ON e.id=o.entry_id
+                JOIN r12_events v ON v.symbol=e.symbol AND v.cutoff=e.cutoff AND v.rule=e.rule AND v.direction=e.direction
+                GROUP BY 1,2,3,4""")]
+            liquidation=[]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ws_minute_snapshots'").fetchone():
+                cutoff=close_at(ms(),STEP)
+                liquidation=[dict(r) for r in db.execute("""SELECT symbol,COUNT(*) observedMinutes,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN 1 ELSE 0 END) coveredMinutes,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN json_extract(payload,'$.micro.liqBuy') END) sampledBuyQuote,
+                  SUM(CASE WHEN json_extract(payload,'$.micro.coverage.liquidations')=1 THEN json_extract(payload,'$.micro.liqSell') END) sampledSellQuote
+                  FROM ws_minute_snapshots WHERE candle_time>? AND candle_time<=? GROUP BY symbol""",(cutoff-60*STEP,cutoff))]
+        return dict(self.status(),outcomes=out,events=events,targetTouches=targets,sampledLiquidation60m=liquidation,liquidationExpectedMinutes=60,note='Fixed-horizon directional return from next whole minute open; overlapping observations, no simulated fill or win-rate claim.')
