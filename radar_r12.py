@@ -6,6 +6,8 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from filters import r12, r12_micro
+import r12_dataset
+from scan_math import parse_klines, rsi, macd_hist, extra_indicators
 from stream_engine import close_at
 STEP=60000
 HORIZONS=(5,15,30,60)
@@ -15,6 +17,7 @@ class RadarR12:
     def __init__(self,path,lock,engine,spot=None):
         self.path,self.db_lock,self.engine=str(path),lock,engine
         self.spot=spot
+        self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
         self.rows={};self.reasons={};self.symbols=[];self.finished=False
@@ -26,6 +29,7 @@ class RadarR12:
             CREATE INDEX IF NOT EXISTS r12_pending ON r12_entries(entry_at) WHERE complete=0;
             CREATE TABLE IF NOT EXISTS r12_outcomes(entry_id INTEGER,horizon INTEGER,state TEXT,gross REAL,mfe REAL,mae REAL,evaluated INTEGER,PRIMARY KEY(entry_id,horizon));
             """)
+            if self.dataset_enabled:r12_dataset.schema(db)
     @contextmanager
     def db(self,read=False):
         if read:
@@ -119,6 +123,14 @@ class RadarR12:
             d={k:v for k,v in d.items() if (not k.startswith('oi') or 0<=cut-d.get('oiSourceTs',0)<=20*STEP) and (k not in ('fundingSnapshot','basisPct','fundingSourceTs') or 0<=cut-d.get('fundingSourceTs',0)<=40*STEP)}
             spot=self.spot.divergence(s,cut,now,bars) if self.spot is not None else None
             f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread,spot=spot)
+            if f is not None:
+                parsed=parse_klines(bars,cut+1);cl=[x['close'] for x in parsed]
+                f['technical1m']={'rsi14':rsi(cl),'macdHistogram':macd_hist(cl),
+                    'rsiDelta5':rsi(cl)-rsi(cl[:-5]),'macdDelta5':macd_hist(cl)-macd_hist(cl[:-5]),
+                    **(extra_indicators(parsed) or {})}
+                f['closedBar1m']=bars[-1]
+                f['derivativeSource']={k:d.get(k) for k in ('oiSourceTs','fundingSourceTs')}
+                f['contextAsOf']=self.context_at if d else None
             decision=ms()
             if decision-cut>15000:self.reasons[s]='PROCESSING_DEADLINE';break
             if f is None:self.reasons[s]='INVALID_FEATURE';continue
@@ -135,7 +147,9 @@ class RadarR12:
         q15=sum(v[2] for v in sample.values());q24=sum(self.market24[s][1] for s in sample)
         for s,(f,tags,vol) in sample.items():
             if q15>0 and q24>0:f['rotationRatio']=(vol/q15)/(self.market24[s][1]/q24);f['rotationSample']=len(sample);f['rotationDiagnosticOnly']=True
+        dataset_rows=list(r12_dataset.records(self.symbols,rows,self.reasons,cut,r12.VERSION)) if self.dataset_enabled else []
         with self.db() as db:
+            if dataset_rows:db.executemany("INSERT OR IGNORE INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)",dataset_rows)
             for s,(f,tags,_) in rows.items():
                 for no,key in r12.FORMULAS.items():
                     if f.get(key) is not None:coverage[str(no)]+=1
@@ -149,7 +163,7 @@ class RadarR12:
                     db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",(s,cut,f['decisionAt'],rule,di,entry,quote,f['atr5m']))
             db.execute("INSERT OR IGNORE INTO r12_cycles VALUES(?,?,?,?,?,?)",(cut,ms(),len(self.symbols),len(rows),pack(dict(coverage)),pack(dict(reasons))))
         self.settle(cut)
-        with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values())}
+        with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values()),'datasetEnabled':self.dataset_enabled,'datasetAttempted':len(dataset_rows),'datasetCompressedBytes':sum(len(x[-1] or b'') for x in dataset_rows)}
         # Rank observed aggressive quote flow independently of the production signal ranking.
         def money_rows(source):
             values=[]
