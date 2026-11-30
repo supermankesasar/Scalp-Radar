@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {primaryUniverse} from './primary_venue.mjs';
+const b={key:'BINANCE:BTCUSDT',exchange:'BINANCE'},m={key:'MEXC:BTC_USDT',exchange:'MEXC'},x={key:'BINANCE:TSLAUSDT',exchange:'BINANCE'},y={key:'MEXC:EXAMPLE_USDT',exchange:'MEXC'};
+const pairs=[{binance:b.key,mexc:m.key},{binance:x.key,mexc:'MEXC:TSLA_USDT'}],ok=[{exchange:'MEXC',ok:true}];
+let r=primaryUniverse([b,m,x,y],pairs,ok);
+assert.deepEqual(r.primary.map(v=>v.key),[m.key,x.key,y.key]);
+assert.equal(r.secondary[0].key,b.key);
+assert.equal(r.primary[1].venueRole,'SECONDARY_ONLY');
+r=primaryUniverse([b,x],pairs,[{exchange:'MEXC',ok:false}]);
+assert.equal(r.primary.length,0);assert.equal(r.secondary.length,2);
+r=primaryUniverse([b,m],[],ok);assert.equal(r.primary[0].venueRole,'SECONDARY_UNVERIFIED');
+assert.throws(()=>primaryUniverse([b,m],[...pairs,pairs[0]],ok));
+console.log('PASS: MEXC priority, verified overlap suppression, exclusive and unknown coverage handling.');
