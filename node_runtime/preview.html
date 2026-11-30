@@ -1,0 +1,32 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Scalp-Radar Native Preview</title>
+<style>body{margin:0;background:#101826;color:#e7eef6;font:14px system-ui,sans-serif}main{max-width:1150px;margin:auto;padding:22px}h1{margin:0 0 5px;font-size:24px}p{color:#9db0c7}button,input,select{background:#172438;color:#e7eef6;border:1px solid #33475f;border-radius:7px;padding:9px}button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.panel{padding:14px;border:1px solid #33475f;border-radius:10px;background:#141f30;margin:12px 0}.scroll{overflow:auto;max-height:65vh}table{border-collapse:collapse;width:100%;min-width:740px;text-align:left}td,th{padding:9px;border-bottom:1px solid #28374b;font-variant-numeric:tabular-nums}th{position:sticky;top:0;background:#172438}tr:hover{background:#1d2a3e}.mexc{color:#82b5ff}.binance{color:#efc75c}.wait{color:#eaa09a}.small{font-size:12px;color:#9db0c7}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head>
+<body><main><h1>Scalp-Radar · Native Node.js</h1><p>Market preview · MEXC utama, Binance sekunder / failover. Belum mengeluarkan sinyal produksi.</p><div class="panel" id="health">Menghubungkan exchange…</div><div class="toolbar"><input id="search" placeholder="Cari koin" aria-label="Cari koin"><select id="venue"><option value="ALL">Semua exchange</option><option>MEXC</option><option>BINANCE</option></select><select id="asset"><option value="ALL">Semua aset</option><option value="CRYPTO">Crypto</option><option value="EQUITY">Saham / ETF</option><option value="COMMODITY">Komoditas</option><option value="INDEX">Indeks</option><option value="FX">Forex</option><option value="UNKNOWN">Belum terverifikasi</option></select></div><div id="count" class="small"></div><div class="scroll"><table><thead><tr><th>Pair</th><th>Aset</th><th>Exchange</th><th>Harga</th><th>24h</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>Detail candle tertutup</h2><div id="detail">Pilih pair untuk melihat kalkulasi indikator 5m.</div></div><p class="small">Harga failover berasal dari kontrak Binance yang dipetakan. Data historis tiap venue tidak dicampur. Label belum terverifikasi bukan klasifikasi aset.</p></main>
+<script>
+const $=x=>document.getElementById(x);let state=null,busy=false,token=0;
+const fmt=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:8}):'—';
+const asset={CRYPTO:'CRYPTO',EQUITY:'SAHAM/ETF',COMMODITY:'KOMODITAS',INDEX:'INDEKS',FX:'FOREX',UNKNOWN:'TIPE ?'};
+function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
+function render(){
+ if(!state)return;
+ const q=$('search').value.toUpperCase().trim(),v=$('venue').value,a=$('asset').value;
+ const rows=state.rows.filter(x=>x.symbol.includes(q)&&(v==='ALL'||x.exchange===v)&&(a==='ALL'||x.assetClass===a));
+ $('count').textContent=rows.length+' pair ditampilkan · '+state.counts.mapped+' mapping mayor tervalidasi metadata';
+ const body=$('rows');body.replaceChildren();
+ for(const r of rows){
+  const tr=node('tr',''),source=node('td',r.exchange+(r.status==='FAILOVER_MEXC'?' · FAILOVER':'')+(r.transport?' · '+r.transport:''));source.className=r.exchange.toLowerCase();
+  tr.append(node('td',r.symbol),node('td',asset[r.assetClass]||r.assetClass),source,node('td',fmt(r.price)),node('td',r.change24h==null?'—':fmt(r.change24h)+'%'),node('td',r.status));
+  const td=node('td',''),btn=node('button','Detail 5m');btn.disabled=r.price==null;btn.onclick=()=>detail(r.exchange+':'+r.symbol);td.append(btn);tr.append(td);body.append(tr);
+ }
+}
+async function detail(key){
+ const id=++token;$('detail').textContent='Mengambil candle '+key+'…';
+ try{const res=await fetch('/api/candles?tf=5m&key='+encodeURIComponent(key)),d=await res.json();if(id!==token)return;if(!res.ok)throw Error(d.error||'API error');$('detail').replaceChildren(node('pre',JSON.stringify(d,null,2)));}catch(e){if(id===token)$('detail').textContent=e.message;}
+}
+async function poll(){
+ if(busy)return;busy=true;
+ try{const r=await fetch('/api/market',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);state=await r.json();const h=state.health;
+ $('health').textContent='MEXC '+state.counts.MEXC+' · REST '+(h.MEXC.tickerOk?'OK':h.MEXC.tickerError||'warmup')+' · WS '+(h.MEXC.ws?.connected?'connected':'offline')+' / decoded '+(h.MEXC.ws?.decoded||0)+' | Binance '+state.counts.BINANCE+' · '+(h.BINANCE.tickerOk?'OK':h.BINANCE.tickerError||'warmup');render();
+ }catch(e){$('health').textContent='Preview server offline: '+e.message;$('rows').replaceChildren();}finally{busy=false;}
+}
+for(const id of ['search','venue','asset'])$(id).addEventListener('input',render);poll();setInterval(poll,5000);
+</script></body></html>
