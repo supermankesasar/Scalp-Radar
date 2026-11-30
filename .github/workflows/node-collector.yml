@@ -1,0 +1,27 @@
+name: Node collector offline parity
+on:
+  pull_request:
+    paths:
+      - 'research/node_collector/**'
+      - '.github/workflows/node-collector.yml'
+      - 'stream_engine.py'
+      - 'filters/r12_micro.py'
+  workflow_dispatch:
+jobs:
+  parity:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check research/node_collector/collector.mjs
+      - run: python research/node_collector/bridge_bench.py --count 10000
+      - run: python research/node_collector/math_bench.py
+      - run: node research/node_collector/math_bench.mjs
