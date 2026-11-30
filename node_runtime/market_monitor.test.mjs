@@ -46,6 +46,10 @@ try{
  assert.equal((await fetch(url)).status,200);
  const res=await fetch(url+'/api/market');assert.equal((await res.json()).version,'native-market-preview-v1');
  assert.equal((await fetch(url+'/api/candles?key=unknown')).status,400);
+ const detail=await (await fetch(url+'/api/candles?key='+encodeURIComponent(m.key)+'&tf=5m')).json();
+ assert.equal(detail.candles.length,120);assert.equal(detail.candles.at(-1).close,candles.at(-1).close);assert.equal(detail.candles.at(-1).time,candles.at(-1).time);
+ assert.equal((await (await fetch(url+'/api/shadow')).json()).enabled,false);
+ assert.deepEqual(await (await fetch(url+'/api/shadow/history')).json(),{enabled:false,cycles:[]});
  assert.equal((await fetch(url+'/api/market',{method:'POST'})).status,405);
 }finally{await new Promise(resolve=>server.close(resolve));}
 console.log('PASS: dual ticker routing, explicit failover, stale rejection, protobuf ticker, missing flow, candle gap and localhost API.');
