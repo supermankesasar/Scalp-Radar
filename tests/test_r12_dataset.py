@@ -1,3 +1,4 @@
+from contextlib import closing
 import json, tempfile, sqlite3, unittest, zlib
 from pathlib import Path
 from r12_dataset import labels,records,schema,STEP,export
@@ -29,7 +30,7 @@ class DatasetTests(unittest.TestCase):
     def test_export_missing_archive(self):
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/'db.sqlite';out=Path(td)/'export.jsonl.gz'
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 schema(db);db.executemany('INSERT INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)',
                     records(['A'],{'A':({'decisionAt':60005},[],0)}, {},59999,'test'))
             self.assertEqual(export(path,out,0,120000,4_000_000),1)
