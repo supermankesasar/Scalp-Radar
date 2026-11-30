@@ -94,7 +94,8 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
     f['weightedObi']=micro.get('weightedObi');f['askLtr']=micro.get('askLtr');f['bidLtr']=micro.get('bidLtr');f['eventOfiProxy']=micro.get('eventOfiProxy')
     for key in ('microVersion','vpin','vpinBucketBase','vpinCompleted','vpinEpoch','vpinMethod','weightedObiQuote',
                 'bidDepthQuote5','askDepthQuote5','bidLtrQuote','askLtrQuote','ofiSamplePairs','ofiQuote','ofiNormalized',
-                'liquidationSource','liqBuy','liqSell','liqCount','liqBuy3m','liqSell3m','tradeQuote3m','moneyFlow','coverage'):
+                'liquidationSource','liqBuy','liqSell','liqCount','liqBuy3m','liqSell3m','tradeQuote3m','moneyFlow','coverage',
+                'hawkesIntensityFixed','hawkesRatioFixed','hawkesAlpha','hawkesBeta'):
         f[key]=micro.get(key)
     # Closed candle taker quote amounts remain a separate source from the observed WS tape.
     f['candleMoneyFlow']={}
@@ -186,6 +187,8 @@ def candidates(f):
             add('R12_4_SPOT_CONFIRM','READY' if gate else 'WAIT')
         if trigger and flow and gt('hawkesRatio',2.5):
             add('R12_1_ARRIVAL_BURST','READY' if gate else 'WAIT')
+        if trigger and flow and gt('hawkesRatioFixed',2.5):
+            add('R12_HAWKES_FIXED','READY' if gate else 'WAIT')
         if aligned('btcResidualZ',2) and aligned('tfi',.10):
             add('R12_0_BTC_RESIDUAL','READY' if gate else 'WAIT')
     return out
