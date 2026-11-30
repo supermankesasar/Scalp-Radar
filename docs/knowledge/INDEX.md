@@ -2,6 +2,10 @@
 
 Updated: 2026-11-26. Scope: consolidated knowledge with research provenance; **not** a trading recommendation or deployment approval.
 
+## Latest handoff — read first
+
+[CURRENT_HANDOFF.md](CURRENT_HANDOFF.md) — consolidated Nov29–30 research, R12/P1–P7 implementation, user instructions, tests, limitations, and next steps. Then follow reading order; verify main and linked PRs rather than treating branch work as released.
+
 ## Reading order
 
 1. [MASTER_PROJECT.md](MASTER_PROJECT.md) — user goals, constraints, scope.
