@@ -4,6 +4,9 @@ on:
     paths:
       - 'research/node_collector/**'
       - 'node_runtime/**'
+      - 'index.html'
+      - 'ui.js'
+      - 'sw.js'
       - 'scan_math.py'
       - 'filters/multifactor.py'
       - '.github/workflows/node-collector.yml'
@@ -34,3 +37,5 @@ jobs:
 
       - run: node node_runtime/instruments.test.mjs
       - run: node --check ui.js
+
+      - run: node node_runtime/primary_venue.test.mjs
