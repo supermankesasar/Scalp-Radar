@@ -22,11 +22,13 @@ class StreamTests(unittest.TestCase):
         cut=1800000059999
         self.assertFalse(e.minute_shard_check('g',syms,cut,cut+14999))
         e.candle_received[('AUSDT','1m')]={cut:cut+100}
-        self.assertTrue(e.minute_shard_check('g',syms,cut,cut+15000))
+        self.assertFalse(e.minute_shard_check('g',syms,cut,cut+15000))
         self.assertEqual(e.coverage_status(cut+15000)['fresh'],1)
         self.assertFalse(e.minute_shard_check('g',syms,cut,cut+16000))
-        self.assertFalse(e.minute_shard_check('g',syms,cut+60000,cut+75000))
-        self.assertTrue(e.minute_shard_check('g',syms,cut+120000,cut+135000))
+        self.assertTrue(e.minute_shard_check('g',syms,cut+60000,cut+75000))
+        self.assertFalse(e.minute_shard_check('g',syms,cut+120000,cut+135000))
+        self.assertFalse(e.minute_shard_check('g',syms,cut+300000,cut+315000))
+        self.assertTrue(e.minute_shard_check('g',syms,cut+360000,cut+375000))
         self.assertIsNone(e.receipt('BUSDT','1m',cut))
     def test_ticker_movement_independent_of_closed_candles(self):
         e=StreamEngine();e.set_symbols({'PORTALUSDT','BOTHUSDT'})
