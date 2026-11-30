@@ -31,3 +31,6 @@ jobs:
 
       - run: python node_runtime/parity_test.py
       - run: node node_runtime/db_inspect.test.mjs
+
+      - run: node node_runtime/instruments.test.mjs
+      - run: node --check ui.js
