@@ -39,6 +39,8 @@ class StreamEngine:
         self.bars={}
         self.quotes={}
         self.best_book={}  # independent current bid/ask snapshot, not a last-trade quote
+        self.r12_book={}  # last sampled top-of-book quantities for OFI proxy
+        self.r12_hawkes={}  # fixed-kernel aggregated trade-arrival intensity, not fitted branching
         self.buckets={}
         self.last_trade={}
         self.last_depth={}
@@ -67,7 +69,7 @@ class StreamEngine:
             for mapping in (self.bars,self.buckets,self.connected,self.candle_received):
                 for k in list(mapping):
                     if k[0] not in self.symbols: del mapping[k]
-            for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq):
+            for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq,self.r12_book,self.r12_hawkes):
                 for k in list(mapping):
                     if k not in self.symbols: del mapping[k]
     def seed(self,symbol,tf,rows,now):
@@ -166,6 +168,12 @@ class StreamEngine:
             self.last_trade[s]=aid
             side='sell' if e['m'] else 'buy';big='maxSell' if e['m'] else 'maxBuy'
             b[side]+=q;b['count']+=1;b[big]=max(b[big],q)
+            prior=self.r12_hawkes.get(s)
+            if prior is None or t>=prior[0]:
+                # beta=1/sec, alpha=.5/sec; descriptive fixed kernel, not estimated Hawkes parameters.
+                intensity=.5+(prior[1]*math.exp(-(t-prior[0])/1000) if prior else 0.)
+                self.r12_hawkes[s]=(t,intensity)
+                b['hawkesLast']=intensity;b['hawkesTs']=t
             p=float(e['p'])
             if t>=self.quotes.get(s,(0,0))[1]:self.quotes[s]=(p,t)
         elif kind=='depthUpdate':
@@ -182,6 +190,19 @@ class StreamEngine:
             old_book=self.best_book.get(s)
             if old_book is None or t>=old_book[2]:self.best_book[s]=(bid,ask,t,received)
             b=self.bucket(s,t);b['depthCount']+=1;b['depthSum']+=total;b['imbSum']+=(bq-aq)/total
+            bs=sorted(bids,reverse=True)[:5];az=sorted(asks)[:5]
+            if len(bs)==5 and len(az)==5:
+                wb=sum(q/(i+1) for i,(_,q) in enumerate(bs));wa=sum(q/(i+1) for i,(_,q) in enumerate(az))
+                if wb+wa>0:
+                    b['weightedObiSum']=b.get('weightedObiSum',0.)+(wb-wa)/(wb+wa);b['weightedObiCount']=b.get('weightedObiCount',0)+1
+                b['bidSideSum']=b.get('bidSideSum',0.)+sum(q for _,q in bs);b['askSideSum']=b.get('askSideSum',0.)+sum(q for _,q in az);b['sideCount']=b.get('sideCount',0)+1
+                prev=self.r12_book.get(s)
+                if prev and t>=prev[4] and t-prev[4]<=2000:
+                    bp,bsize,ap,asize,_=prev
+                    # Sampled BBO changes, not a complete exchange order-event tape.
+                    ef=(bs[0][1] if bid>=bp else 0)-(bsize if bid<=bp else 0)-(az[0][1] if ask<=ap else 0)+(asize if ask>=ap else 0)
+                    b['eventOfiProxy']=b.get('eventOfiProxy',0.)+ef
+                if prev is None or t>=prev[4]:self.r12_book[s]=(bid,bs[0][1],ask,az[0][1],t)
             if b['depthTs'] is None or t>=b['depthTs']:
                 b['depthLast']=total;b['spreadLast']=100*(ask-bid)/((ask+bid)/2);b['depthTs']=t
         elif kind=='forceOrder':
@@ -197,10 +218,11 @@ class StreamEngine:
                 s=s.upper()
                 if online:self.connected[(s,kind)]=now
                 else:self.connected.pop((s,kind),None)
-                if kind=='trades':self.last_trade.pop(s,None)
+                if kind=='trades':
+                    self.last_trade.pop(s,None);self.r12_hawkes.pop(s,None)
                 if kind=='depth':
                     self.last_depth.pop(s,None)
-                    self.best_book.pop(s,None)
+                    self.best_book.pop(s,None);self.r12_book.pop(s,None)
     def minute(self,s,cutoff,now):
         start=cutoff-59999
         with self.lock:
@@ -224,7 +246,21 @@ class StreamEngine:
         if not coverage['trades'] or self.connected_since(s,'trades')>start-10*60000:sizes=[];volumes=[]
         if not coverage['depth'] or self.connected_since(s,'depth')>start-10*60000:depths=[]
         total=b.get('buy',0)+b.get('sell',0)
-        return {'coverage':{'trades':bool(trade),'depth':bool(depth),'liquidations':bool(liq)},
+        sides=[x for x in depth_past if x.get('sideCount',0)>0]
+        def ltr(k):
+            if not depth or len(sides)!=20 or not b.get('sideCount'):return None
+            base=median(x[k]/x['sideCount'] for x in sides)
+            return (b[k]/b['sideCount'])/base if base>0 else None
+        full3=trade and liq and connected['trades']<=start-120000 and connected['liquidations']<=start-120000 and all(x.get('count',0)>0 and not x.get('tradeGap') for x in past[:2])
+        base_rate=median(x['count']/60 for x in trade_past) if len(trade_past)>=10 else None
+        kernel=b.get('hawkesLast',0.)*math.exp(-(cutoff-b.get('hawkesTs',cutoff))/1000) if trade and b.get('hawkesTs') else None
+        intensity=base_rate+kernel if base_rate is not None and kernel is not None else None
+        return {'weightedObi':b.get('weightedObiSum',0.)/b['weightedObiCount'] if depth and b.get('weightedObiCount') else None,
+          'askLtr':ltr('askSideSum'),'bidLtr':ltr('bidSideSum'),'eventOfiProxy':b.get('eventOfiProxy') if depth else None,
+          'hawkesIntensity':intensity,'hawkesRatio':intensity/base_rate if intensity is not None and base_rate else None,
+          'tradeQuote3m':sum(x.get('buy',0)+x.get('sell',0) for x in [b]+past[:2]) if full3 else None,
+          'liqBuy3m':sum(x.get('liqBuy',0) for x in [b]+past[:2]) if full3 else None,'liqSell3m':sum(x.get('liqSell',0) for x in [b]+past[:2]) if full3 else None,
+          'coverage':{'trades':bool(trade),'depth':bool(depth),'liquidations':bool(liq)},
           'tradeQuote':total if trade else None,'tradeCount':b.get('count') if trade else None,
           'cvdQuote':b.get('buy',0)-b.get('sell',0) if trade else None,
           'flow':(b['buy']-b['sell'])/total if trade and total else None,
