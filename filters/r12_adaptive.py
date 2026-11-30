@@ -1,10 +1,12 @@
-"""R12 Adaptive v1: opt-in causal shadow features, not a probability or trade signal."""
+"""R12 Adaptive v2: opt-in causal shadow features, not a probability or trade signal."""
 import math
 from collections import deque
 from statistics import median, pstdev, mean
 from filters import r12
 
-VERSION='r12-adaptive-v1'
+VERSION='r12-adaptive-v2'
+SPREAD_FLOOR=.02
+SPREAD_CAP=.08
 STEP=60000
 WINDOW=240
 MIN=60
@@ -28,21 +30,21 @@ def robust_z(x,history,minimum=MIN):
 def annual_funding(rate,interval):
     return rate*(24/interval)*365 if valid(rate) and valid(interval) and 0<interval<=24 else None
 
-def residual(rows,btc,h):
-    # Fit 20 one-minute log returns before the evaluation window. Sum out-of-fit residuals.
-    n=21+h
+def residual(rows,btc,h,fit=20):
+    # Fit strictly before evaluation window; sum out-of-fit log residuals.
+    n=fit+1+h
     if len(rows)<n:return None
     p=rows[-n:];by={r[0]:r[4] for r in btc}
     if any(r[0] not in by for r in p):return None
     if any(b[0]-a[0]!=STEP for a,b in zip(p,p[1:])):return None
     y=[math.log(b[4]/a[4]) for a,b in zip(p,p[1:])]
     x=[math.log(by[b[0]]/by[a[0]]) for a,b in zip(p,p[1:])]
-    xs,ys=x[:20],y[:20];mx,my=mean(xs),mean(ys)
+    xs,ys=x[:fit],y[:fit];mx,my=mean(xs),mean(ys)
     den=sum((v-mx)**2 for v in xs)
     if den<1e-12:return None
     beta=sum((a-mx)*(b-my) for a,b in zip(xs,ys))/den
     alpha=my-beta*mx
-    return {'beta':beta,'logResidual':sum(b-alpha-beta*a for a,b in zip(x[20:],y[20:]))}
+    return {'beta':beta,'logResidual':sum(b-alpha-beta*a for a,b in zip(x[fit:],y[fit:]))}
 
 def candle_features(raw,btc_raw,cut):
     m=r12.parse(raw,cut);btc=r12.parse(btc_raw,cut)
@@ -54,17 +56,30 @@ def candle_features(raw,btc_raw,cut):
             'bbWidth':400*pstdev(cl)/mean(cl),
             'atrRatio':r12.div(mean(tr[-5:]),mean(tr[-25:-5])),
             'amihud5m':r12.div(abs(math.log(m[-1][4]/m[-6][4])),q),
-            'btcResidual':{str(h):residual(m,btc,h) for h in (1,5,15,30)}}
+            'btcResidual':{str(h):residual(m,btc,h) for h in (1,5,15,30)},
+            'btcResidualFit60':{str(h):residual(m,btc,h,fit=60) for h in (1,5,15,30)}}
 
 def asset_group(contract_type):
     return {'PERPETUAL':'CRYPTO','TRADIFI_PERPETUAL':'TRADIFI'}.get(contract_type,'UNKNOWN')
 
-def execution(spread,rank):
+def execution(spread,rank,floor=SPREAD_FLOOR):
     if not valid(spread) or spread<0:return 'UNKNOWN'
     if spread>.10:return 'WIDE'
     if spread>.08:return 'CAP_008_FAIL'
     if rank is None:return 'WARMUP'
-    return 'RELATIVE_WIDE' if rank>.90 else 'ELIGIBLE'
+    return 'RELATIVE_WIDE' if spread>floor and rank>.90 else 'ELIGIBLE'
+
+def dual_spread_cap(history):
+    if len(history)<MIN:return None
+    m=median(history);mad=median(abs(x-m) for x in history)
+    return min(SPREAD_CAP,max(SPREAD_FLOOR,m+2*mad))
+
+def dual_execution(spread,cap):
+    if not valid(spread) or spread<0:return 'UNKNOWN'
+    if spread>.10:return 'WIDE'
+    if spread>SPREAD_CAP:return 'CAP_008_FAIL'
+    if cap is None:return 'WARMUP'
+    return 'RELATIVE_WIDE' if spread>cap else 'ELIGIBLE'
 
 class Adaptive:
     """Prior-only, bounded observations; no synthetic history after a gap or process restart."""
@@ -91,13 +106,14 @@ class Adaptive:
         self.epoch[s]=epoch
         vals={k:f.get(k) for k in KEYS};vals['bbWidth']=extra['bbWidth']
         if epoch[0] is None or not valid(epoch[1]) or not valid(completed):vals['vpin']=None
-        ranks={};counts={};zs={}
+        ranks={};counts={};zs={};spread_cap=None
         for k,h in hist.items():
             # Calendar time lookback, rather than bridging gaps using stale observations.
             window=BASIS_WINDOW if k=='basisPct' else WINDOW
             minimum=BASIS_MIN if k=='basisPct' else MIN
             while h and h[0][0]<cut-window*STEP:h.popleft()
             x=vals[k];v=[p[1] for p in h]
+            if k=='spreadPct':spread_cap=dual_spread_cap(v)
             t=(f.get('derivativeSource') or {}).get('fundingSourceTs') if k=='basisPct' else cut
             # Exclude the current source observation even if repeated on later minutes.
             if k=='basisPct':v=[value for ts,value in h if valid(t) and ts<t]
@@ -118,6 +134,8 @@ class Adaptive:
              'movement':{'vpinRank':ranks['vpin'],'rvolRank':ranks['rvol'],'tradeRank':ranks['tradeAcceleration'],'compressionExpansion':expanding if prev is not None and prev.get('bbRank') is not None and ranks['bbWidth'] is not None and extra['atrRatio'] is not None else None},
              'direction':direction,'directionContext':{k:f.get(k) for k in ('tfi','cvdSlope','oiRegime','ret5','ret15')},
              'execution':execution(vals['spreadPct'],ranks['spreadPct']),
+             'executionLegacy':execution(vals['spreadPct'],ranks['spreadPct'],floor=0),
+             'executionDual':dual_execution(vals['spreadPct'],spread_cap),'spreadDualCapPct':spread_cap,
              'fundingAnnualizedPct':annual_funding(rate,funding_interval),'fundingIntervalHours':funding_interval,
              **extra}
         self.last[s]=cut;self.previous[s]={'bbRank':ranks['bbWidth'],'vpinCompleted':completed}
