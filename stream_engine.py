@@ -57,9 +57,11 @@ class StreamEngine:
         self.ticker_samples={}
         self.shard_health={}
         self.shard_reconnect_at={}
+        self.recovery_needed=set()
     def set_symbols(self,symbols):
         with self.lock:
             self.symbols=set(symbols)
+            self.recovery_needed.intersection_update(self.symbols)
             for s in list(self.ticker_samples):
                 if s not in self.symbols:del self.ticker_samples[s]
             for mapping in (self.bars,self.buckets,self.connected,self.candle_received):
@@ -88,6 +90,18 @@ class StreamEngine:
             rows=[d[t] for t in range(end-(limit-1)*step,end+1,step) if t in d]
             if require and (len(rows)!=limit or int(rows[-1][6])!=end):return None
             return rows or None
+    def missing_span(self,symbol,tf,limit,now):
+        """Return close-time bounds of missing bars, not invented observations."""
+        with self.lock:
+            step=TF[tf];end=close_at(now,step);d=self.bars.get((symbol,tf),{})
+            missing=[t for t in range(end-(limit-1)*step,end+1,step) if t not in d]
+            if not missing:return None
+            return missing[0],missing[-1],(missing[-1]-missing[0])//step+1
+    def recovery_priorities(self):
+        with self.lock:return set(self.recovery_needed)
+    def clear_recovery_if_ready(self,symbol,now):
+        if self.ready(symbol,now):
+            with self.lock:self.recovery_needed.discard(symbol)
     def ready(self,symbol,now):
         # R08 uses at least 220 bars and latest closed candle; full lookback matches REST.
         return all(self.candles(symbol,tf,n-1,now) is not None for tf,n in LIMIT.items())
@@ -282,9 +296,12 @@ class StreamEngine:
             receipts={s:self.candle_received.get((s,'1m'),{}).get(cut) for s in symbols}
             missing=[s for s,r in receipts.items() if r is None]
             late=[s for s,r in receipts.items() if r is not None and not 0<=r-cut<=15000]
-            reconnect=len(missing)*5>=len(symbols)*4 and now-self.shard_reconnect_at.get(label,-120000)>=120000
+            self.recovery_needed.update(missing)
+            severe=len(missing)*5>=len(symbols)*4
+            streak=(old.get('severeStreak',0)+1 if old.get('cutoff')==cut-60000 else 1) if severe else 0
+            reconnect=streak>=2 and now-self.shard_reconnect_at.get(label,-300000)>=300000
             self.shard_health[label]={'cutoff':cut,'symbols':len(symbols),'missing':missing,'late':late,
-                'reconnects':old.get('reconnects',0)+int(reconnect)}
+                'reconnects':old.get('reconnects',0)+int(reconnect),'severeStreak':streak}
             if reconnect:self.shard_reconnect_at[label]=now
             return reconnect
     def coverage_status(self,now=None):
@@ -303,7 +320,7 @@ class StreamEngine:
         with self.lock:
             return {'enabled':True,'symbols':len(self.symbols),'cachedSymbols':len({k[0] for k in self.bars}),
               'connections':dict(self.conn),'onlineConnections':sum(v=='connected' for v in self.conn.values()),'messages':self.messages,'lastMessageAt':self.last_message_at,'lateEvents':self.late,'tradeIdGaps':self.gaps,
-              'minuteCloseCoverage':self.coverage_status(),'restKlineRequests':self.rest_hits,'wsCacheHits':self.cache_hits,'recentErrors':list(self.errors)}
+              'minuteCloseCoverage':self.coverage_status(),'recoveryQueued':len(self.recovery_needed),'restKlineRequests':self.rest_hits,'wsCacheHits':self.cache_hits,'recentErrors':list(self.errors)}
     async def session(self,route,kind,group,streams,delay):
         from websockets.asyncio.client import connect
         await asyncio.sleep(delay)
@@ -337,7 +354,9 @@ class StreamEngine:
                 with self.lock:self.errors=(self.errors+[label+': '+str(exc)[:160]])[-20:]
             finally:
                 self.connection(connection_kind,group,False,ms())
-                with self.lock:self.conn[label]='disconnected'
+                with self.lock:
+                    self.conn[label]='disconnected'
+                    if kind=='candles' and not self.stop.is_set():self.recovery_needed.update(s.upper() for s in group if s.upper() in self.symbols)
             await asyncio.sleep(backoff);backoff=min(120,backoff*2)
     async def run(self,lane=None):
         tasks=[];current=set();labels=set()

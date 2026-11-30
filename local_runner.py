@@ -32,7 +32,7 @@ def stable_db():
             if input('Create a NEW empty database? Type YES to confirm: ').strip()!='YES':raise SystemExit('Cancelled; no database created.')
     return dest
 
-UPDATE_INTERVAL=60
+UPDATE_INTERVAL=3600
 RESTART_UPDATED=86
 def monitor(child,request,live):
     """Never apply code while the old child is alive. No forced update kill."""
@@ -60,7 +60,7 @@ def main():
     env=dict(os.environ);env['SCANNER_DB']=str(stable_db())
     print('Persistent database:',env['SCANNER_DB'],flush=True)
     live=env.get('SCANNER_LIVE_UPDATE')=='1'
-    if live:print('Live GitHub update enabled: every 60 seconds; graceful restart only.',flush=True)
+    if live:print('Live GitHub update enabled: every 60 minutes; graceful restart only.',flush=True)
     if sys.platform=='win32':ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
     delay=10;child=None
     try:
@@ -87,7 +87,7 @@ def main():
                     if output('rev-parse','HEAD')!=old or output('status','--porcelain','--untracked-files=no'):
                         print('Checkout no longer clean at previous version; manual recovery required.',flush=True)
                         return 1
-                    print('Restarting previous version; next update check in 60 seconds.',flush=True)
+                    print('Restarting previous version; next update check in 60 minutes.',flush=True)
                     env['SCANNER_OPEN_BROWSER']='0'
                     continue
                 return RESTART_UPDATED

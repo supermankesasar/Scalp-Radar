@@ -33,17 +33,17 @@ class Top10Tests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_top10_replaces_weakest_but_preserves_audit(self):
+    def test_top10_displacement_preserves_pending_tracking(self):
         for n,score in enumerate([70,74,75,76,77,78,79,81,82,83]):
             self.assertTrue(self.store.activate_top_candidate(event_row(f'COIN{n}USDT',score),[candle()], 'UP', T))
         self.assertEqual(len(self.store.active_pending(T)),10)
         self.assertFalse(self.store.activate_top_candidate(event_row('SLOWUSDT',69),[candle()], 'UP', T))
         self.assertTrue(self.store.activate_top_candidate(event_row('TOPUSDT',94),[candle()], 'UP', T))
         scores=[x['initialScore'] for x in self.store.active_pending(T)]
-        self.assertEqual(sorted(scores),[74,75,76,77,78,79,81,82,83,94])
+        self.assertEqual(sorted(scores),[70,74,75,76,77,78,79,81,82,83,94])
         archives=self.store.audit_events()
-        self.assertEqual(len([e for e in archives if e['status']=='EXPIRED' and e['endReason']=='RANK_REPLACED']),1)
-        self.assertEqual(len([e for e in archives if e['status']=='PENDING']),10)
+        self.assertEqual(len([e for e in archives if e['status']=='EXPIRED' and e['endReason']=='RANK_REPLACED']),0)
+        self.assertEqual(len([e for e in archives if e['status']=='PENDING']),11)
 
     def test_future_quote_not_same_as_closed_candle_target(self):
         self.store.activate_top_candidate(event_row('WICKUSDT'),[candle()],'UP',T)

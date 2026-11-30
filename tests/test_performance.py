@@ -123,7 +123,7 @@ class PerformanceTests(unittest.TestCase):
         now=1800000000000+16000
         e=StreamEngine();e.set_symbols({'AAA','BBB'})
         a=Mock()
-        def local(s,tf,n,asof):
+        def local(s,tf,n,asof,observed_at=None):
             end=close_at(asof,TF[tf])
             return [[0,100,101,99,100,0,end-(n-1-i)*TF[tf],0,0,0,0,0] for i in range(n)]
         a.cached_rows.side_effect=local

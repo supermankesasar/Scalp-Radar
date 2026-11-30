@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
-from signals import SignalStore, ACTIVE_LIMIT
+from signals import SignalStore, ACTIVE_LIMIT, TRACKING_LIMIT
 from filters.registry import evaluate as evaluate_filters
 from filters import scalp_v2, multifactor, microstructure
 from research_history import ResearchHistory
@@ -77,6 +77,8 @@ LOCAL_CACHE_READY=threading.Event()
 DRAIN_REQUEST=threading.Event()
 APP_STOP=threading.Event()
 SCAN_THREAD=None
+# Only successfully published rows from the current closed 5m candle are reusable.
+SCAN_REUSE={}
 PUBLISH_WINDOW_SECONDS=3
 SCAN_REFRESH_MS = 180000
 ACTIVE_FAST_POLL_SECONDS = 30
@@ -493,13 +495,18 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
                 cold.append(t['symbol']);cache_miss[tf]=cache_miss.get(tf,0)+1
                 break
     cold_set=set(cold)
-    ready=[t for t in tickers if t['symbol'] not in cold_set]
+    cut=close_at(scan_now,300000)
+    for sym,row in list(SCAN_REUSE.items()):
+        if row.get('lastClosed5m')!=cut:SCAN_REUSE.pop(sym,None)
+    eligible=[t for t in tickers if t['symbol'] not in cold_set]
+    reused=[SCAN_REUSE[t['symbol']] for t in eligible if t['symbol'] in SCAN_REUSE]
+    ready=[t for t in eligible if t['symbol'] not in SCAN_REUSE]
     with SCAN_LOCK:
-        SCAN_STATE.update(cacheSkipped=len(cold),cacheSkippedSymbols=cold,processed=len(cold),
+        SCAN_STATE.update(cacheSkipped=len(cold),cacheSkippedSymbols=cold,processed=len(cold)+len(reused),rows=list(reused),reused=len(reused),
             computed=0,phase='COMPUTE',phaseMetrics={'cacheFirstMissingTf':cache_miss},message='Analisis paralel seluruh cache siap',progressAt=int(time.time()*1000))
     cache_ms=1000*(time.perf_counter()-started)
-    results=[];pending_rows=[];published=[]
-    metrics={'cacheCheckMs':cache_ms,'computeWallMs':0.,'dbLockWaitMs':0.,'dbBatchMs':0.,'researchStageMs':0.,'promotion':{},'publishBatches':0,'cacheFirstMissingTf':cache_miss}
+    results=[];pending_rows=[];published=list(reused)
+    metrics={'cacheCheckMs':cache_ms,'computeWallMs':0.,'dbLockWaitMs':0.,'dbBatchMs':0.,'researchStageMs':0.,'promotion':{},'publishBatches':0,'cacheFirstMissingTf':cache_miss,'reused':len(reused)}
     compute_started=time.perf_counter();batch_started=None
     def publish():
         nonlocal batch_started
@@ -550,7 +557,12 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
         SCAN_STATE.update(phase='STAGE_RESEARCH',message='Simpan antrean penelitian',progressAt=int(time.time()*1000))
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='STAGE_RESEARCH',**metrics)
     stage_started=time.perf_counter()
-    try:HISTORY.stage_scan(results)
+    try:
+        HISTORY.stage_scan(results)
+        # Only deduplicate after both publication and durable research staging succeed.
+        for row in published:
+            if row.get('lastClosed5m')==cut and row.get('turnover24h',0)>0 and not row.get('minuteError') and not row.get('contextError') and 'NO_FRESH_QUOTE' not in row.get('promotionReasons',{}).values():
+                SCAN_REUSE[row['symbol']]=row
     except Exception as exc:
         with SCAN_LOCK:SCAN_STATE['errors'].append('Research queue: '+str(exc)[:150])
     metrics['researchStageMs']=1000*(time.perf_counter()-stage_started)
@@ -579,7 +591,7 @@ def scan_job(generation, mode, min_turnover):
 
         # In WS mode the live pass never waits on per-symbol REST history.
         cache_only=STREAM is not None
-        scan_now=int(time.time()*1000)
+        scan_now=int(time.time()*1000)-(15000 if cache_only else 0)
         if cache_only:
             scan_cached_universe(generation,tickers,tracked,scan_now)
             return
@@ -688,18 +700,19 @@ def scan_job(generation, mode, min_turnover):
                 SCAN_STATE['completedAt'] = int(time.time()*1000)
                 stopped = SCAN_STATE['processed'] < SCAN_STATE['total']
                 SCAN_STATE['message'] = ('Scan terhenti sebelum selesai' if stopped else
-                    'Scan selesai (sebagian menunggu cache)' if SCAN_STATE.get('cacheSkipped') else
+                    ('Pemulihan cache: belum ada pair siap dianalisis' if not SCAN_STATE['rows'] else 'Scan selesai (sebagian menunggu cache)') if SCAN_STATE.get('cacheSkipped') else
                     'Scan selesai' if SCAN_STATE['rows'] else 'Tidak ada data berhasil dianalisis')
                 audit={k:SCAN_STATE.get(k) for k in ('startedAt','completedAt','universe','total','processed','cacheSkipped','cacheSkippedSymbols','mode','errors')}
                 audit['successful']=len(SCAN_STATE['rows'])
                 audit['computed']=SCAN_STATE.get('computed',audit['successful']) if STREAM is not None else audit['successful']
+                audit['reused']=SCAN_STATE.get('reused',0)
                 audit['phaseMetrics']=dict(SCAN_STATE.get('phaseMetrics',{}))
                 audit['promotionCoinReasons']=SCAN_STATE.get('promotionCoinReasons',{})
                 audit['universeVersion']='USDT_PERP_ALL_V2'
                 SCAN_STATE['phase']='DONE'
                 audit['cpuWorkers']=SCAN_CPU_WORKERS if CPU_POOL is not None else 0
-                audit['cpuCalcMs']=sum(r.get('cpuCalcMs',0) for r in SCAN_STATE['rows'])
-                audit['cpuElapsedMs']=sum(r.get('cpuElapsedMs',0) for r in SCAN_STATE['rows'])
+                audit['cpuCalcMs']=sum(r.get('cpuCalcMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=(audit['startedAt'] or 0))
+                audit['cpuElapsedMs']=sum(r.get('cpuElapsedMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=(audit['startedAt'] or 0))
                 audit['cpuFallbacks']=sum(bool(r.get('cpuFallback')) for r in SCAN_STATE['rows'])
                 audit['failed']=max(0,audit['processed']-audit['successful']-(audit['cacheSkipped'] or 0))
         if audit and audit['startedAt']:
@@ -735,14 +748,14 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             SCAN_STATE['mode'], SCAN_STATE['minTurnover'] if SCAN_STATE['mode'] == 'liquid' else None)
         elapsed = now_ms - (SCAN_STATE['completedAt'] or 0)
         started_age = now_ms - (SCAN_STATE['startedAt'] or 0)
-        new_ws_bar=STREAM is not None and close_at(now_ms-7000,300000) > (SCAN_STATE['startedAt'] or 0)
+        new_ws_bar=STREAM is not None and close_at(now_ms-15000,300000) > close_at((SCAN_STATE['startedAt'] or 0)-15000,300000)
         need_start = (not running and (SCAN_STATE['completedAt'] is None or new_filters or new_ws_bar
                                       or elapsed >= SCAN_REFRESH_MS or (STREAM is not None and SCAN_STATE.get('cacheSkipped',0)>0 and elapsed>=30000) or (force and started_age >= 60000)))
         if need_start and not DRAIN_REQUEST.is_set():
             SCAN_STATE.update({
                 'running': True, 'rows': [], 'processed': 0, 'total': 0, 'eligible': 0,
                 'universe': 0, 'missingTicker': 0, 'trackedExtra': 0,
-                'errors': [], 'cacheSkipped':0,'cacheSkippedSymbols':[], 'computed':0,'phase':'UNIVERSE','phaseMetrics':{},'promotionCoinReasons':{}, 'startedAt': now_ms, 'progressAt':now_ms, 'completedAt': None,
+                'errors': [], 'cacheSkipped':0,'cacheSkippedSymbols':[], 'computed':0,'reused':0,'phase':'UNIVERSE','phaseMetrics':{},'promotionCoinReasons':{}, 'startedAt': now_ms, 'progressAt':now_ms, 'completedAt': None,
                 'mode': mode, 'minTurnover': min_turnover,
                 'generation': SCAN_STATE['generation']+1,
                 'message': 'Mengambil daftar USDT perpetual Binance',
@@ -769,22 +782,32 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
     for x in fresh:
         cached = persisted.pop(x['symbol'], None)
         if cached and (cached.get('quoteAt') or 0) > (x.get('quoteAt') or 0):
-            combined.append(cached)
+            combined.append(dict(cached))
         elif cached:
             combined.append(dict(x,journeys=cached['journeys'],categories=cached['categories'],category=cached['category']))
         else:
-            combined.append(x)
+            combined.append(dict(x))
     combined.extend(dict(x, stale=True) for x in persisted.values())
+    # Limit display only; do not terminate journeys outside Top 10.
+    ranked=sorted(active,key=lambda e:(-e['lastScore'],e['startedAt'],e['id']))
+    top=ranked[:ACTIVE_LIMIT];top_ids={e['id'] for e in top}
+    for row in combined:
+        all_events=row.get('journeys',[])
+        row['trackedOutsideTop']=any(e['status']=='PENDING' and e['id'] not in top_ids for e in all_events)
+        row['journeys']=[e for e in all_events if e['status']!='PENDING' or e['id'] in top_ids]
+        row['categories']=STORE._categories(row['journeys'])
+        row['category']=row['categories'][0] if row['categories'] else 'NETRAL'
     pending = state['running'] and new_filters
     return {
         'running': state['running'], 'rows': combined,
-        'activeSignals': len(active), 'activeLimit': ACTIVE_LIMIT,
-        'signals': active,
+        'activeSignals': len(top), 'activeLimit': ACTIVE_LIMIT,
+        'trackedSignals':len(active),'trackingLimit':TRACKING_LIMIT,'signals': top,
         'processed': state['processed'], 'total': state['total'],
         'successful': len(fresh), 'computed':state.get('computed',len(fresh)) if STREAM is not None else len(fresh),
         'phase':state.get('phase'),'phaseMetrics':state.get('phaseMetrics',{}),
         'updatePending':DRAIN_REQUEST.is_set(),
-        'failed': max(0,state['processed'] - (state.get('computed',len(fresh)) if STREAM is not None and state['running'] else len(fresh))-state.get('cacheSkipped',0)),
+        'reused':state.get('reused',0),
+        'failed': max(0,state['processed'] - (state.get('computed',len(fresh))+state.get('reused',0) if STREAM is not None and state['running'] else len(fresh))-state.get('cacheSkipped',0)),
         'cacheSkipped':state.get('cacheSkipped',0),'cacheSkippedSymbols':state.get('cacheSkippedSymbols',[]),
         'eligible': state['eligible'], 'universe': state['universe'],
         'missingTicker': state['missingTicker'], 'trackedExtra': state['trackedExtra'],
@@ -899,19 +922,23 @@ def fast_watch_loop():
     """
     while not APP_STOP.is_set():
         try:
-            symbols = STORE.watch_symbols(max_symbols=20)
+            symbols = STORE.watch_symbols(max_symbols=TRACKING_LIMIT+20)
             if symbols:
-                quotes = latest_quotes(symbols)
+                quotes = STREAM.prices(symbols,int(time.time()*1000)) if STREAM is not None else latest_quotes(symbols)
                 now = int(time.time()*1000)
                 with ThreadPoolExecutor(max_workers=4) as pool:
-                    tasks = {pool.submit(request_market, '/fapi/v1/klines',
-                              {'symbol':s,'interval':'5m','limit':20}, 12):s for s in symbols if quotes.get(s)}
+                    def watch_bars(symbol):
+                        if STREAM is not None:
+                            return STREAM.candles(symbol,'5m',19,now-15000,require=False)
+                        return request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'5m','limit':20},12)
+                    tasks={pool.submit(watch_bars,s):s for s in symbols}
                     for fut in as_completed(tasks):
                         symbol = tasks[fut]
                         try:
-                            candles = parse_klines(fut.result(), now)
+                            raw=fut.result()
+                            candles = parse_klines(raw, now) if raw else []
                             if candles:
-                                STORE.fast_update(symbol, candles, quotes[symbol], now_ms=now)
+                                STORE.fast_update(symbol, candles, quotes.get(symbol), now_ms=now)
                         except Exception as exc:
                             print('Fast watch',symbol,str(exc)[:90],flush=True)
         except Exception as exc:
@@ -983,7 +1010,7 @@ def local_seed_pass(symbols,now):
         for tf in ('1m','5m','15m','1h','4h'):
             limit=WS_LIMIT[tf]-1
             if STREAM.candles(symbol,tf,limit,asof) is not None:continue
-            local=ARCHIVE.cached_rows(symbol,tf,limit,asof)
+            local=ARCHIVE.cached_rows(symbol,tf,limit,asof,observed_at=now)
             STREAM.seed(symbol,tf,local,now)
             count+=int(STREAM.candles(symbol,tf,limit,asof) is not None)
         return count
@@ -1002,33 +1029,70 @@ def local_seed_loop():
         if symbols:
             try:
                 count,errors=local_seed_pass(symbols,int(time.time()*1000))
-                LOCAL_CACHE_READY.set()
                 if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=count,errors=errors[:10],errorCount=len(errors))
             except Exception as exc:
                 print('Local cache restore:',str(exc)[:150],flush=True)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',error=str(exc)[:150])
-        STREAM.stop.wait(30 if symbols else 1)
+            finally:LOCAL_CACHE_READY.set()
+        STREAM.stop.wait(300 if symbols else 1)
 
 
 def minute_seed_loop():
     """Network recovery stays paced and independent of local all-timeframe restore."""
     if ARCHIVE is not None:
+        # Bound the initial wait; a failed/slow local restore must not block REST recovery.
+        deadline=time.monotonic()+30
         while not LOCAL_CACHE_READY.wait(1):
             if STREAM.stop.is_set():return
+            if time.monotonic()>=deadline:break
     archived={}
+    last_attempt={};last_served={}
     while not STREAM.stop.is_set():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
-        # R11 gets 1m first; higher context is warmed separately from live ranking.
-        for tf in ('1m','5m','15m','1h','4h'):
-            step=WS_TF[tf];limit=WS_LIMIT[tf]
-            for symbol in symbols:
+        # Recover complete pairs rather than filling a single timeframe for the entire market.
+        # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
+        majors=set(MAJOR_SYMBOLS)
+        tracked=STORE.active_symbols()
+        recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
+        # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
+        universe=set(symbols)
+        for key in list(last_served):
+            if key not in universe:last_served.pop(key,None)
+        for key in list(last_attempt):
+            if key[0] not in universe:last_attempt.pop(key,None)
+        def pick(pool,excluded,n):
+            return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
+        urgent=pick(tracked,[],2)
+        urgent+=pick(majors,urgent,2)
+        urgent+=pick(recovery,urgent,2)
+        regular=pick(universe,urgent,12-len(urgent))
+        for symbol in urgent+regular:
+            last_served[symbol]=time.monotonic()
+            for tf in ('5m','15m','1h','4h','1m'):
+                step=WS_TF[tf];limit=WS_LIMIT[tf]
                 if STREAM.stop.is_set():return
                 now=int(time.time()*1000);asof=now-15000
                 if asof<step:continue
                 cached=STREAM.candles(symbol,tf,limit-1,asof)
                 if cached is None:
                     try:
-                        raw=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':tf,'limit':limit},ttl=30)
+                        if REST_GUARD.remaining()>0:
+                            if STREAM.stop.wait(min(30.,REST_GUARD.remaining())):return
+                            if REST_GUARD.remaining()>0:break
+                        key=(symbol,tf)
+                        if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
+                        last_attempt[key]=time.monotonic()
+                        if ARCHIVE is not None:
+                            local=ARCHIVE.cached_rows(symbol,tf,limit-1,asof,observed_at=now)
+                            STREAM.seed(symbol,tf,local,now)
+                            if STREAM.candles(symbol,tf,limit-1,asof) is not None:continue
+                        gap=STREAM.missing_span(symbol,tf,limit-1,asof) if hasattr(STREAM,'missing_span') else None
+                        params={'symbol':symbol,'interval':tf,'limit':limit}
+                        if gap:
+                            first,last,count=gap
+                            params.update(startTime=first-step+1,endTime=last,limit=count)
+                        raw=request_market('/fapi/v1/klines',params,ttl=30)
+                        STREAM.seed(symbol,tf,raw,int(time.time()*1000)) if hasattr(STREAM,'seed') else None
                         if ARCHIVE is not None:
                             received=int(time.time()*1000)
                             ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
@@ -1046,7 +1110,8 @@ def minute_seed_loop():
                             archived[key]=cut
                         except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
                 if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
-        STREAM.stop.wait(10)
+            if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
+        STREAM.stop.wait(2 if symbols else 1)
 
 
 def serve():

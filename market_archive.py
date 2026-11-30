@@ -146,12 +146,12 @@ class MarketArchive(MarketContextReader):
                 db.rollback()
                 raise
             finally: db.close()
-    def cached_rows(self,symbol,tf,limit,now):
+    def cached_rows(self,symbol,tf,limit,now,observed_at=None):
         step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[tf]
         end=now//step*step-1
         with self.read_db() as db:
             rows=db.execute("SELECT payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",
-                ('kline_'+tf,symbol,end-(limit-1)*step,end,now)).fetchall()
+                ('kline_'+tf,symbol,end-(limit-1)*step,end,now if observed_at is None else observed_at)).fetchall()
         return [json.loads(r[0]) for r in rows]
     def fetch(self,endpoint,params=None):
         # Shared pacing across workers. A restricted endpoint is not bypassed.
