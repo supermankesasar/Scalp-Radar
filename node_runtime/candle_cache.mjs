@@ -25,17 +25,18 @@ export class CandleCache{
  async get(instrument,tf='5m',now=Date.now()){
   const [step,mexcTf]=PERIODS[tf]??[];if(!step)throw Error('invalid interval');
   const key=instrument.key+':'+tf,cut=Math.floor(now/step)*step-1,old=this.entries.get(key)||[];
-  if(old.at(-1)?.closeTime===cut&&old.length>=220)return old;
+  const contiguous=old.every((row,i)=>!i||row.time-old[i-1].time===step);
+  if(contiguous&&old.at(-1)?.closeTime===cut&&old.length>=220)return old;
   if(this.pending.has(key))return this.pending.get(key);
   if(this.busy||Date.now()-this.lastRequest<1000)throw Error('Candle request busy; retry in a second');
   this.busy=true;this.lastRequest=Date.now();
   const p=(async()=>{
    const last=old.at(-1)?.time,missing=last==null?240:Math.ceil((cut-last)/step)+1;
-   const count=old.length<220?240:Math.max(5,Math.min(240,missing+2));
+   const count=old.length<220||!contiguous?240:Math.max(5,Math.min(240,missing+2));
    const path=instrument.exchange==='BINANCE'?'/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(count),endTime:String(cut)}):
     '/api/v1/contract/kline/'+encodeURIComponent(instrument.symbol)+'?'+new URLSearchParams({interval:mexcTf,start:String(Math.floor((cut-count*step+1)/1000)),end:String(Math.floor(cut/1000))});
    const rows=normalizeCandles(instrument,await this.rest.get(instrument.exchange,path),tf,now);
-   const by=new Map(old.map(x=>[x.time,x]));for(const x of rows)by.set(x.time,x);
+   const by=new Map((contiguous?old:[]).map(x=>[x.time,x]));for(const x of rows)by.set(x.time,x);
    const merged=[...by.values()].sort((a,b)=>a.time-b.time).slice(-310);
    this.entries.delete(key);this.entries.set(key,merged);if(this.entries.size>100)this.entries.delete(this.entries.keys().next().value);
    return merged;
