@@ -83,12 +83,14 @@ class Adaptive:
         last=self.last.get(s)
         prev=self.previous.get(s) if last==cut-STEP else None
         hist=self.history.setdefault(s,{k:deque(maxlen=BASIS_WINDOW if k=='basisPct' else WINDOW) for k in KEYS})
-        epoch=f.get('vpinEpoch')
+        epoch=(f.get('vpinEpoch'),f.get('vpinBucketBase'))
+        completed=f.get('vpinCompleted')
+        old_completed=(prev or {}).get('vpinCompleted')
         # VPIN bucket definitions can change; invalidate its history on epoch changes.
-        if epoch!=self.epoch.get(s) or last!=cut-STEP or not valid(f.get('vpin')):hist['vpin'].clear()
+        if epoch!=self.epoch.get(s) or last!=cut-STEP or not valid(f.get('vpin')) or (valid(completed) and valid(old_completed) and completed<old_completed):hist['vpin'].clear()
         self.epoch[s]=epoch
         vals={k:f.get(k) for k in KEYS};vals['bbWidth']=extra['bbWidth']
-        if epoch is None:vals['vpin']=None
+        if epoch[0] is None or not valid(epoch[1]) or not valid(completed):vals['vpin']=None
         ranks={};counts={};zs={}
         for k,h in hist.items():
             # Calendar time lookback, rather than bridging gaps using stale observations.
@@ -114,10 +116,11 @@ class Adaptive:
         rate=f.get('fundingPct')
         out={'version':VERSION,'group':asset_group(contract_type),'priorCounts':counts,'percentile':ranks,'robustZ':zs,
              'movement':{'vpinRank':ranks['vpin'],'rvolRank':ranks['rvol'],'tradeRank':ranks['tradeAcceleration'],'compressionExpansion':expanding if prev is not None and prev.get('bbRank') is not None and ranks['bbWidth'] is not None and extra['atrRatio'] is not None else None},
-             'direction':direction,'execution':execution(vals['spreadPct'],ranks['spreadPct']),
+             'direction':direction,'directionContext':{k:f.get(k) for k in ('tfi','cvdSlope','oiRegime','ret5','ret15')},
+             'execution':execution(vals['spreadPct'],ranks['spreadPct']),
              'fundingAnnualizedPct':annual_funding(rate,funding_interval),'fundingIntervalHours':funding_interval,
              **extra}
-        self.last[s]=cut;self.previous[s]={'bbRank':ranks['bbWidth']}
+        self.last[s]=cut;self.previous[s]={'bbRank':ranks['bbWidth'],'vpinCompleted':completed}
         return out
 
 def rankings(rows,limit=10):
@@ -126,12 +129,13 @@ def rankings(rows,limit=10):
     for group in ('CRYPTO','TRADIFI','UNKNOWN'):
         subset=[(s,a) for s,a in rows if a and a['group']==group]
         result={'covered':len(subset)}
+        by=dict(subset)
         for key in ('vpin','rvol','tradeAcceleration','bbWidth','weightedObiQuote','ofiNormalized'):
             vals=[(s,a['percentile'][key]) for s,a in subset if a['percentile'][key] is not None]
             result[key]={'n':len(vals),'high':sorted(vals,key=lambda x:(-x[1],x[0]))[:limit]}
             if key in SIGNED:
-                result[key]['upAnomalies']=[s for s,a in subset if a['direction'][key]=='UP'][:limit]
-                result[key]['downAnomalies']=[s for s,a in subset if a['direction'][key]=='DOWN'][:limit]
+                result[key]['upAnomalies']=[s for s,p in sorted(vals,key=lambda x:(-x[1],x[0])) if by[s]['direction'][key]=='UP'][:limit]
+                result[key]['downAnomalies']=[s for s,p in sorted(vals,key=lambda x:(x[1],x[0])) if by[s]['direction'][key]=='DOWN'][:limit]
                 result[key]['low']=sorted(vals,key=lambda x:(x[1],x[0]))[:limit]
         out[group]=result
     return out
