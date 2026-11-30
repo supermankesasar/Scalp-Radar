@@ -2,6 +2,10 @@
 
 Updated: 2026-11-26. Scope: consolidated knowledge with research provenance; **not** a trading recommendation or deployment approval.
 
+## Latest handoff — read first
+
+[CURRENT_HANDOFF.md](CURRENT_HANDOFF.md) — consolidated Nov29–30 research, R12/P1–P7 implementation, user instructions, tests, limitations, and next steps. Then follow reading order; verify main and linked PRs rather than treating branch work as released.
+
 ## Reading order
 
 1. [MASTER_PROJECT.md](MASTER_PROJECT.md) — user goals, constraints, scope.
@@ -73,6 +77,10 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 [R11.2 Impulse Exhaustion Radar](R112.md) — prospective paired momentum controls and recovery challenger.
 
 [P0 safety, backup and rollback](P0_SAFETY.md) — staged recovery implementation and outstanding release gates.
+
+
+## R12 microstructure and money flow
+[R12 microstructure v2](R12_MICROSTRUCTURE.md) — implementation and limitations, provisional thresholds, data sources and shadow-only status. [Nov29 target reachability research and revised objective](https://github.com/supermankesasar/Scalp-Radar/blob/research/r12-candle-replay-20261129/docs/knowledge/EXPERIMENT_RESULTS.md) (separate research branch, not production).
 
 
 ## MEXC migration and architecture review
