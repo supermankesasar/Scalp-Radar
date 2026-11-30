@@ -929,7 +929,7 @@ def fast_watch_loop():
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     def watch_bars(symbol):
                         if STREAM is not None:
-                            return STREAM.candles(symbol,'5m',19,now-15000)
+                            return STREAM.candles(symbol,'5m',19,now-15000,require=False)
                         return request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'5m','limit':20},12)
                     tasks={pool.submit(watch_bars,s):s for s in symbols}
                     for fut in as_completed(tasks):
@@ -1060,8 +1060,12 @@ def minute_seed_loop():
             if key not in universe:last_served.pop(key,None)
         for key in list(last_attempt):
             if key[0] not in universe:last_attempt.pop(key,None)
-        urgent=sorted(universe&(tracked|majors|recovery),key=lambda s:(last_served.get(s,-1e12),s not in tracked,s not in majors,s))[:4]
-        regular=sorted(universe-set(urgent),key=lambda s:(last_served.get(s,-1e12),s))[:8]
+        def pick(pool,excluded,n):
+            return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
+        urgent=pick(tracked,[],2)
+        urgent+=pick(majors,urgent,2)
+        urgent+=pick(recovery,urgent,2)
+        regular=pick(universe,urgent,12-len(urgent))
         for symbol in urgent+regular:
             last_served[symbol]=time.monotonic()
             for tf in ('5m','15m','1h','4h','1m'):
@@ -1072,6 +1076,9 @@ def minute_seed_loop():
                 cached=STREAM.candles(symbol,tf,limit-1,asof)
                 if cached is None:
                     try:
+                        if REST_GUARD.remaining()>0:
+                            if STREAM.stop.wait(min(30.,REST_GUARD.remaining())):return
+                            if REST_GUARD.remaining()>0:break
                         key=(symbol,tf)
                         if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
                         last_attempt[key]=time.monotonic()
