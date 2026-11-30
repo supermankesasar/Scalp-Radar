@@ -17,6 +17,7 @@ class RadarR12:
     def __init__(self,path,lock,engine,spot=None):
         self.path,self.db_lock,self.engine=str(path),lock,engine
         self.spot=spot
+        self.adaptive_depth=None
         self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
@@ -129,6 +130,7 @@ class RadarR12:
                     'rsiDelta5':rsi(cl)-rsi(cl[:-5]),'macdDelta5':macd_hist(cl)-macd_hist(cl[:-5]),
                     **(extra_indicators(parsed) or {})}
                 f['closedBar1m']=bars[-1]
+                f['adaptiveDepth100ms']=self.adaptive_depth.minute(s,cut) if self.adaptive_depth else None
                 f['derivativeSource']={k:d.get(k) for k in ('oiSourceTs','fundingSourceTs')}
                 f['contextAsOf']=self.context_at if d else None
             decision=ms()
