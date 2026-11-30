@@ -1,7 +1,7 @@
 """All active USDT perpetual market archive. Public read-only API, standard library.
 Historical samples are timestamped separately from the time actually received.
 """
-import json, sqlite3, threading, time
+import json, sqlite3, threading, time, os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
@@ -267,6 +267,17 @@ class MarketArchive(MarketContextReader):
                             with self.db() as db:db.executemany('INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)',batch[offset:offset+64])
                     except Exception as e:
                         errors+=1; self.error(run,'*',kind,e)
+                if os.getenv('SCANNER_R12_ADAPTIVE','0')=='1':
+                    try:
+                        data,received=self.fetch('/fapi/v1/fundingInfo')
+                        if not isinstance(data,list):raise ValueError('Expected funding info list')
+                        by={r['symbol']:r.get('fundingIntervalHours') for r in data if isinstance(r,dict) and 'symbol' in r}
+                        # Absence is unknown, not an assumed 8h interval.
+                        batch=[('funding_interval',s,received-1,received,json.dumps({'fundingIntervalHours':by.get(s)},allow_nan=False)) for s in universe]
+                        for offset in range(0,len(batch),64):
+                            with self.db() as db:db.executemany('INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)',batch[offset:offset+64])
+                    except Exception as e:
+                        errors+=1;self.error(run,'*','funding_interval',e)
                 with ThreadPoolExecutor(max_workers=6) as pool:
                     futures={pool.submit(self.collect_symbol,run,s,first):s for s in sorted(universe)}
                     for f in as_completed(futures):
