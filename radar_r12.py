@@ -118,6 +118,7 @@ class RadarR12:
         btc=self.engine.candles('BTCUSDT','1m',61,cut+1) or []
         receipt=self.engine.receipt('BTCUSDT','1m',cut)
         if receipt is None or not 0<=receipt-cut<=15000 or receipt>now:btc=[]
+        btc_long=(self.engine.candles('BTCUSDT','1m',91,cut+1) or btc) if self.adaptive is not None and btc else btc
         for s in self.symbols:
             if s in self.rows:continue
             now=ms()
@@ -152,7 +153,8 @@ class RadarR12:
                     metadata,meta_at=self.contract_metadata
                     contract=metadata.get(s,{}).get('contractType') if meta_at<=decision else None
                     interval=d.get('fundingIntervalHours') if 0<=cut-d.get('intervalSourceTs',0)<=40*STEP else None
-                    a=self.adaptive.observe(s,cut,f,bars,btc,contract,interval)
+                    adaptive_bars=self.engine.candles(s,'1m',91,cut+1) or bars
+                    a=self.adaptive.observe(s,cut,f,adaptive_bars,btc_long,contract,interval)
                     at=ms()
                     if a is not None and at-cut<=15000:
                         a.update(adaptiveDecisionAt=at,metadataObservedAt=meta_at if contract else None,intervalSourceTs=d.get('intervalSourceTs') if interval is not None else None)
