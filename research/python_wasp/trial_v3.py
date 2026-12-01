@@ -101,8 +101,14 @@ def main():
         rest=Rest(client,clock)
         feed=Feed(ids.values(),clock);feed.start()
         publish({"discovery":{"planned":BASES,"eligible":ids,"missing":missing},"clock":clock.report()})
-        # Historical bootstrap ends at least one full minute ago. Not independent REST parity.
-        boot=(int(clock.now())//STEP-1)*STEP
+        # Subscribe before a complete rollover; bootstrap the preceding minute.
+        # Setup is outside measurement. Missing WS from this rollover remains a real gap.
+        first=(int(clock.now())//STEP+2)*STEP
+        publish({"status":"BOOTSTRAP_WAIT","first_capture_cut":first})
+        while clock.now()<first+GRACE:
+            if not clock.healthy():raise RuntimeError("Clock stale during setup")
+            time.sleep(min(.25,max(0,(first+GRACE-clock.now())/1000)))
+        boot=first-STEP
         boot_errors={}
         for b,raw_id in ids.items():
             try:
@@ -127,13 +133,14 @@ def main():
             if not clock.healthy():return dict(e,reason="CLOCK_UNCERTAIN")
             raw=st.window(cut,now)
             if raw is None:return dict(e,reason="UNVERIFIED_WINDOW",source=kind)
+            stamp=st.signature(cut,now)
             t=time.perf_counter()
             try:
                 s=snapshot([r[:6] for r in raw],"1m",cut,{"source":kind,"exchange":"binanceusdm","symbol":symbol(b),"volumeUnit":"BASE_NATIVE"})
                 f=research(raw,cut);done=clock.now()
                 # Recheck any conflict that arrived during compute before publishing.
                 sync(st,feed,ids[b])
-                if st.window(cut,done) is None:return dict(e,reason="REVISION_DURING_COMPUTE",source=kind)
+                if stamp!=st.signature(cut,done):return dict(e,reason="REVISION_DURING_COMPUTE",source=kind)
                 rec=next((r for r,conflict in feed.records(ids[b]) if r["cutoff_ms"]==cut and not conflict),{})
                 return dict(e,status="OK" if done<=min(cut+DEADLINE,deadline) else "LATE",source=kind,
                             decision_ms=done,decision_wall_ms=time.time_ns()/1e6,decision_mono_ns=time.monotonic_ns(),
@@ -177,16 +184,21 @@ def main():
                 try:
                     raw,req,receipt=rest.fetch(ids[b],target,1,min(cut+DEADLINE,deadline))
                     if len(raw)!=1 or int(raw[0][6])+1!=target:raise ValueError("Wrong REST cutoff")
+                    before=st.state(target)
                     status=st.put(raw[0],"REST",receipt,req)
-                    recovery.append({"symbol":b,"cutoff_ms":target,"request_ms":req,"receipt_ms":receipt,"state":status})
+                    recovery.append({"symbol":b,"cutoff_ms":target,"request_ms":req,"receipt_ms":receipt,
+                                     "previous_state":before,"state":status,"raw":raw[0]})
                 except Exception as exc:
                     recovery.append({"symbol":b,"cutoff_ms":target,"error":str(exc)[:180]})
                     if time.monotonic()<rest.blocked:break
             for b in ids:
                 if b not in results:results[b]=decide(b,cut)
             coverage={"eligible":len(ids),"planned":len(BASES),"ws_2000":0,"ws_3500":0,"ws_final":0}
+            finals={}
             for b in ids:
-                rec=next((r for r,c in feed.records(ids[b]) if r["cutoff_ms"]==cut and not c),None)
+                item=next(((r,c) for r,c in feed.records(ids[b]) if r["cutoff_ms"]==cut),None)
+                rec=item[0] if item and not item[1] else None
+                if item:finals[b]={**item[0],"conflict":item[1]}
                 if rec:
                     coverage["ws_final"]+=1
                     coverage["ws_2000"]+=int(rec["receipt_ms"]<=cut+2000)
@@ -196,7 +208,7 @@ def main():
             revisions={b:st.revisions[:] for b,st in stores.items() if st.revisions}
             for st in stores.values():st.revisions.clear()
             row={"cycle":cycles,"cutoff_ms":cut,"events":events,"coverage":coverage,"recovery":recovery,
-                 "revisions":revisions,"clock":clock.report(),"ws":feed.status(),"rest":dict(rest.counts),
+                 "revisions":revisions,"finals":finals,"clock":clock.report(),"ws":feed.status(),"rest":dict(rest.counts),
                  "counts":dict(counts),"resources":{"processCpuPct":proc.cpu_percent(None),"rssBytes":proc.memory_info().rss}}
             with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(row).decode()+"\n")
             publish({**row,"phase":"COMPLETE"})

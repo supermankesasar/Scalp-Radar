@@ -73,6 +73,13 @@ class Store:
             rows.append(validate_raw(item[1]))
         if len(rows)<305:return None
         return list(reversed(rows))
+    def signature(self,cut,asof):
+        out=[]
+        for t in range(cut,cut-400*STEP,-STEP):
+            item=self.rows.get(t)
+            if not item or item[0] not in VERIFIED or item[2]>asof:break
+            out.append((t,item))
+        return tuple(out) if len(out)>=305 else None
     def missing(self,cut):
         return [t for t in range(cut-304*STEP,cut+1,STEP)
                 if self.state(t) not in VERIFIED and self.state(t)!=CONFLICT]
