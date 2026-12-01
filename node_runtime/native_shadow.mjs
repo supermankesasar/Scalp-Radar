@@ -141,10 +141,11 @@ export class NativeShadow{
   });
  }
  seedTick(now){
+  if(this.seedJob&&now-this.seedJob.startedAt>30000){const w=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError='Archive seed timeout; REST repair resumed';if(w)void w.terminate();}
   if(!this.seedWorker||this.seedJob||!this.seedQueue.length)return;
   // Avoid a large clone/merge at the decision deadline.
   if(now-cut(now,'1m')<16000)return;
-  const symbols=this.seedQueue.splice(0,12),id=++this.seedId;this.seedJob={id,count:symbols.length};
+  const symbols=this.seedQueue.splice(0,12),id=++this.seedId;this.seedJob={id,count:symbols.length,startedAt:now};
   try{this.seedWorker.postMessage({id,symbols,now});}catch(e){const w=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);void w.terminate();}
  }
  async warmup(now){
