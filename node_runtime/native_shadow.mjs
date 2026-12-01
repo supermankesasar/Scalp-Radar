@@ -147,7 +147,9 @@ export class NativeShadow{
    if(m.error){this.stats.computeErrors++;this.stats.lastComputeError=m.error;return;}
    if(job.generation!==this.generation||m.early?.cutoff!==job.cutoff||(job.r08&&m.cycle?.cutoff!==job.cutoff)){this.stats.computeErrors++;this.stats.lastComputeError='Stale worker snapshot';return;}
    this.stats.computeMs=m.computeMs;this.stats.lastComputeError=null;
-   this.earlyCycle=m.early;if(!job.r08)return;
+   this.earlyCycle=m.early;this.earlyPersisted=false;this.earlyJournalError=null;
+   if(this.journal){try{this.earlyPersisted=this.journal.appendEarly(m.early,m.earlyObservations);}catch(e){this.earlyJournalError=String(e.message).slice(0,160);}}
+   if(!job.r08)return;
    this.cycle=m.cycle;this.persisted=false;this.journalError=null;
    if(this.journal){try{this.persisted=this.journal.append(this.cycle,m.observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
   });
@@ -157,8 +159,9 @@ export class NativeShadow{
   this.sync();this.scan(now);void this.warmup(now);
  }
  snapshot(now=Date.now()){
-  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,earlyPersisted:!!this.earlyPersisted,earlyJournalError:this.earlyJournalError??null,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
  history(){return this.journal?this.journal.history():[];}
+ earlyHistory(){return this.journal?this.journal.earlyHistory():[];}
  stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
 }
