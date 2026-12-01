@@ -11,6 +11,15 @@ const chunks=(a,n)=>Array.from({length:Math.ceil(a.length/n)},(_,i)=>a.slice(i*n
 const validOHLC=x=>[x.open,x.high,x.low,x.close].every(v=>finite(v)&&v>0)&&x.high>=Math.max(x.open,x.close,x.low)&&x.low<=Math.min(x.open,x.close,x.high);
 const validFlow=x=>[x.volume,x.quoteVolume,x.tradeCount,x.takerBuyQuote].every(v=>finite(v)&&v>=0)&&x.takerBuyQuote<=x.quoteVolume;
 
+export function missingRange(rows,tf,now){
+ const [step,count]=TF[tf],end=cut(now,tf),start=end-(count-1)*step;
+ const have=new Set(rows.filter(r=>validOHLC(r)&&validFlow(r)).map(r=>r.closeTime));
+ let first=null,last=null;
+ for(let t=start;t<=end;t+=step){
+  if(!have.has(t)){if(first===null)first=t;last=t;}else if(first!==null)break;
+ }
+ return first===null?null:{startTime:first-step+1,endTime:last,limit:(last-first)/step+1};
+}
 export function closedWindow(rows,tf,decision,anchor=cut(decision,tf)){
  const [step,count]=TF[tf];
  const w=rows.filter(x=>x.closeTime<=anchor&&finite(x.receivedAt)&&x.receivedAt<=decision).slice(-count);
@@ -48,7 +57,7 @@ export function wsClosedBar(event,receivedAt){
 }
 export class NativeShadow{
  constructor(monitor,{enabled=false,journal=null,legacyPath=null,cachePath=null}={}){
-  this.monitor=monitor;this.enabled=enabled;this.legacyPath=legacyPath;this.cachePath=cachePath;this.cacheWriter=null;this.cacheDirty=new Map();this.cacheWriteJob=null;this.cacheWriteId=0;this.seedWorker=null;this.seedQueue=[];this.seedJob=null;this.seedId=0;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0,seedRows:0,seedWindows:0,seedDone:0,seedErrors:0,restBars:0,cacheSaved:0,cacheSaveErrors:0};
+  this.monitor=monitor;this.enabled=enabled;this.legacyPath=legacyPath;this.cachePath=cachePath;this.cacheWriter=null;this.cacheDirty=new Map();this.cacheLastSaved=new Map();this.cacheWriteJob=null;this.cacheWriteId=0;this.seedWorker=null;this.seedQueue=[];this.seedJob=null;this.seedId=0;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0,seedRows:0,seedWindows:0,seedDone:0,seedErrors:0,restBars:0,cacheSaved:0,cacheSaveErrors:0};
   if(this.enabled){this.startComputeWorker();if(this.cachePath)this.startCacheWriter();}
  }
  cacheKey(key,tf){return key+':'+tf;}
@@ -76,7 +85,7 @@ export class NativeShadow{
   const signature=symbols.join(',');
   if(signature===this.signature)return;
   this.resetSockets();this.signature=signature;this.symbols=symbols;this.symbolSet=new Set(symbols);this.cursor=0;this.startSeed();
-  for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key)){this.cache.delete(id);this.cacheDirty.delete(id);}}
+  for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key)){this.cache.delete(id);this.cacheDirty.delete(id);this.cacheLastSaved.delete(id);}}
   const raw=symbols.map(x=>x.slice(8).toLowerCase()),gen=this.generation;
   const g=[...chunks(raw,60).map(x=>x.map(s=>s+'@kline_1m')),...chunks(raw,45).map(x=>x.flatMap(s=>['5m','15m','1h','4h'].map(tf=>s+'@kline_'+tf)))];
   g.forEach((streams,i)=>this.later(()=>this.connect(streams,gen,0),i*400,gen));
@@ -104,12 +113,13 @@ export class NativeShadow{
   this.cacheWriter=w;
   const fail=e=>{if(this.cacheWriter!==w)return;this.cacheWriter=null;this.cacheWriteJob=null;this.cacheDirty.clear();this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e?.message||e).slice(0,160);void w.terminate();};
   w.on('error',fail);w.on('exit',code=>fail('Cache writer exit '+code));
-  w.on('message',m=>{if(this.cacheWriter!==w)return;if(m.error){fail(m.error);return;}if(m.id===this.cacheWriteJob){this.cacheWriteJob=null;this.stats.cacheSaved+=m.count;}});
+  w.on('message',m=>{if(this.cacheWriter!==w)return;if(m.error){fail(m.error);return;}if(m.id===this.cacheWriteJob?.id){for(const item of this.cacheWriteJob.entries)this.cacheLastSaved.set(this.cacheKey(item.key,item.tf),this.cacheWriteJob.now);this.cacheWriteJob=null;this.stats.cacheSaved+=m.count;}});
  }
  flushCache(now){
   if(!this.cacheWriter||this.cacheWriteJob||!this.cacheDirty.size||now-cut(now,'1m')<17000)return;
-  const entries=[];for(const [id,{key,tf}] of this.cacheDirty){this.cacheDirty.delete(id);entries.push({key,tf,rows:this.rows(key,tf)});if(entries.length>=32)break;}
-  const id=++this.cacheWriteId;this.cacheWriteJob=id;
+  const entries=[];for(const [id,{key,tf}] of this.cacheDirty){if(now-(this.cacheLastSaved.get(id)||0)<300000)continue;this.cacheDirty.delete(id);entries.push({key,tf,rows:this.rows(key,tf)});if(entries.length>=32)break;}
+  if(!entries.length)return;
+  const id=++this.cacheWriteId;this.cacheWriteJob={id,entries,now};
   try{this.cacheWriter.postMessage({id,entries});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);this.cacheWriteJob=null;for(const item of entries)this.cacheDirty.set(this.cacheKey(item.key,item.tf),{key:item.key,tf:item.tf});}
  }
  startSeed(){
@@ -153,16 +163,10 @@ export class NativeShadow{
   const {key,tf}=job,gen=this.generation,instrument=this.monitor.universe.get(key);
   try{
    if(!instrument)return;
-   const [step,count]=TF[tf],end=cut(now,tf),start=end-(count-1)*step;
-   const have=new Set(this.rows(key,tf).filter(r=>validOHLC(r)&&validFlow(r)).map(r=>r.closeTime));
-   const missing=[];for(let t=start;t<=end;t+=step)if(!have.has(t))missing.push(t);
-   if(!missing.length)return;
-   // Request only the earliest contiguous missing segment, not the entire cached window.
-   let last=missing[0];for(const t of missing.slice(1)){if(t!==last+step)break;last=t;}
-   const limit=(last-missing[0])/step+1;
-   const path='/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(limit),startTime:String(missing[0]-step+1),endTime:String(last)});
+   const range=missingRange(this.rows(key,tf),tf,now);if(!range)return;
+   const path='/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(range.limit),startTime:String(range.startTime),endTime:String(range.endTime)});
    const payload=await this.monitor.rest.get('BINANCE',path),receivedAt=Date.now();
-   if(!this.stopped&&gen===this.generation){const rows=normalizeCandles(instrument,payload,tf,now).filter(r=>r.closeTime>=missing[0]&&r.closeTime<=last&&validFlow(r)).map(x=>({...x,receivedAt,source:'REST'}));this.stats.restBars+=rows.length;this.merge(key,tf,rows);}
+   if(!this.stopped&&gen===this.generation){const rows=normalizeCandles(instrument,payload,tf,now).filter(r=>r.time>=range.startTime&&r.closeTime<=range.endTime&&validFlow(r)).map(x=>({...x,receivedAt,source:'REST'}));this.stats.restBars+=rows.length;this.merge(key,tf,rows);}
   }catch(e){this.stats.restErrors++;this.stats.lastRestError=String(e.message).slice(0,160);}
   finally{this.inflight=false;}
  }
