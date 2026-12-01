@@ -1,0 +1,5 @@
+# Separate venv only; record installed versions in each snapshot.
+numpy>=1.26,<3
+pandas>=2.2,<4
+TA-Lib>=0.6.5,<0.7
+ccxt>=4.4,<5

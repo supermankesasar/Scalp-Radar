@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .DS_Store
 patch_*.py
+.venv-hybrid/
+.venv-research/
+hybrid-trials/
+python-wasp-preview.json
