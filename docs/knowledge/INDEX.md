@@ -86,4 +86,4 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 [NODE_MIGRATION.md](NODE_MIGRATION.md) — matched math microbenchmark, isolated transport challenger, database/feature parity gates. R12 Adaptive and Gemini Round4 remain on PR22 research branch.
 
 ## Python + Wasp stack candidate (opt-in PC trial)
-[PYTHON_WASP_STACK.md](PYTHON_WASP_STACK.md) — isolated Python/Pandas/TA-Lib/CCXT diagnostic and Wasp snapshot UI overlay; no production switch or market validation.
+[PYTHON_WASP_STACK.md](PYTHON_WASP_STACK.md) — isolated Python/Pandas/TA-Lib/CCXT diagnostic and Wasp snapshot UI overlay; PR24 merged, first user-PC trial audited (240/240, candle scheduling lag); no production filter switch or signal validation.

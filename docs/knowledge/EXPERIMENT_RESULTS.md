@@ -335,3 +335,6 @@ Spot historical 5m request successful for PARTI/MMT, invalid symbol for O/LAB/ID
 | Spot RVOL>=2 and abs spot TFI>=.1 | 10/45 | 2/23 |
 
 All test hits PARTI; none MMT. Spot activity result sparse, no independent evidence of incremental value. Spot/perp difference is normalized flow proxy, not full event CVD divergence. No other exchange tested per user; previous MEXC access limitation unchanged. No measured historical depth/liq or actual trade sequence simulation; all formulas cannot truthfully be considered tested. No production code/threshold changes. Research branch only.
+
+## 1 Dec 2026 — hybrid operational trial (not signal backtest)
+[Full first PC trial audit](PYTHON_WASP_STACK.md#1-dec-2026--first-user-pc-hybrid-trial-observed-operational-pass-limited-scope): 240/240 successful REST observations, 60/60 cycles, 299 closed bars each; all five common indicator deltas <=2.474e-10 on these overlapping BTC/ETH windows. Mean combined compute 5.931ms; start-relative candle age 43.481s is the main observed timing issue. No market target/entry/exit performance result; keep earlier negative experiments unchanged.
