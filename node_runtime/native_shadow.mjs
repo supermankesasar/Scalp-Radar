@@ -1,6 +1,7 @@
 // Native R08 shadow scanner: closed Binance candles only; no promotion, orders or production DB.
 import {indicators,regime,utcVwap,ema} from './scan_math.mjs';
 import {extract,evaluate,VERSION} from './multifactor.mjs';
+import {Worker} from 'node:worker_threads';
 import {normalizeCandles} from './candle_cache.mjs';
 
 export const TF={'1m':[60000,99],'5m':[300000,309],'15m':[900000,229],'1h':[3600000,229],'4h':[14400000,229]};
@@ -47,7 +48,8 @@ export function wsClosedBar(event,receivedAt){
 }
 export class NativeShadow{
  constructor(monitor,{enabled=false,journal=null}={}){
-  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0};
+  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0};
+  if(this.enabled)this.startComputeWorker();
  }
  cacheKey(key,tf){return key+':'+tf;}
  rows(key,tf){return this.cache.get(this.cacheKey(key,tf))||[];}
@@ -122,20 +124,32 @@ export class NativeShadow{
   const cutoff=cut(now,'5m'),lag=now-cutoff;
   if(lag<10000||lag>15000||this.lastCut===cutoff)return;
   this.lastCut=cutoff;
-  const reasons={},candidates=[],observations=[];let evaluated=0;
-  for(const key of this.symbols){
-   const sets=Object.fromEntries(Object.keys(TF).map(tf=>[tf,this.rows(key,tf)]));
-   const decision=Date.now();let d;
-   try{d=scoreSnapshot(key,sets,decision);}catch(e){d={key,cutoff,decisionAt:decision,reason:'CALC_ERROR',error:String(e.message).slice(0,120)};}
-   // Never mix decisions from a subsequent interval into this cycle.
-   const reason=d.cutoff===cutoff?d.reason:'DECISION_LATE';reasons[reason]=(reasons[reason]||0)+1;
-   observations.push(d.cutoff===cutoff?d:{key,cutoff,decisionAt:decision,reason});
-   if(reason==='EVALUATED'){evaluated++;for(const side of ['up','down'])if(d[side].potential)candidates.push({key,side:side==='up'?'UP':'DOWN',score:d[side].score,tags:d[side].tags,price:d.price,cutoff:d.cutoff,decisionAt:d.decisionAt});}
-  }
-  candidates.sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key)||a.side.localeCompare(b.side));
-  this.cycle={cutoff,completedAt:Date.now(),universe:this.symbols.length,evaluated,reasons,candidateDirections:candidates.length,top10:candidates.slice(0,10)};
-  this.persisted=false;this.journalError=null;
-  if(this.journal){try{this.persisted=this.journal.append(this.cycle,observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
+  if(this.computeJob){this.stats.computeBusySkips++;return;}
+  if(!this.computeWorker)this.startComputeWorker();
+  if(!this.computeWorker)return;
+  const id=++this.computeId,start=performance.now();
+  this.computeJob={id,cutoff,generation:this.generation};
+  // Cache arrays are replaced, not mutated; structured clone freezes this point-in-time batch.
+  const jobs=this.symbols.map(key=>({key,sets:Object.fromEntries(Object.keys(TF).map(tf=>[tf,this.rows(key,tf)]))}));
+  try{this.computeWorker.postMessage({id,cutoff,jobs});this.stats.dispatchMs=performance.now()-start;}
+  catch(e){this.computeJob=null;this.stats.computeErrors++;this.stats.lastComputeError=String(e.message).slice(0,160);}
+ }
+ startComputeWorker(){
+  if(this.stopped||this.computeWorker)return;
+  let worker;
+  try{worker=new Worker(new URL('./shadow_compute_worker.mjs',import.meta.url));}catch(e){this.stats.computeErrors++;this.stats.lastComputeError=String(e.message).slice(0,160);return;}
+  this.computeWorker=worker;
+  const fail=e=>{if(this.computeWorker!==worker)return;this.computeWorker=null;this.computeJob=null;if(!this.stopped){this.stats.computeErrors++;this.stats.lastComputeError=String(e?.message||e).slice(0,160);}void worker.terminate();};
+  worker.on('error',fail);worker.on('exit',code=>fail('Worker exit '+code));
+  worker.on('message',m=>{
+   if(this.stopped||this.computeWorker!==worker||m.id!==this.computeJob?.id)return;
+   const job=this.computeJob;this.computeJob=null;
+   if(m.error){this.stats.computeErrors++;this.stats.lastComputeError=m.error;return;}
+   if(job.generation!==this.generation||m.cycle?.cutoff!==job.cutoff){this.stats.computeErrors++;this.stats.lastComputeError='Stale worker snapshot';return;}
+   this.stats.computeMs=m.computeMs;this.stats.lastComputeError=null;
+   this.cycle=m.cycle;this.persisted=false;this.journalError=null;
+   if(this.journal){try{this.persisted=this.journal.append(this.cycle,m.observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
+  });
  }
  tick(now=Date.now()){
   if(!this.enabled||this.stopped)return;
@@ -145,5 +159,5 @@ export class NativeShadow{
   return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
  history(){return this.journal?this.journal.history():[];}
- stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();this.journal?.close();}
+ stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
 }
