@@ -1,4 +1,4 @@
-"""UI-only profile navigation regression; no live market requests."""
+"""Scalping-only UI contract after user-requested removal of three profile tabs."""
 import shutil,subprocess,unittest
 from pathlib import Path
 from html.parser import HTMLParser
@@ -6,50 +6,36 @@ from html.parser import HTMLParser
 ROOT=Path(__file__).resolve().parents[1]
 class Page(HTMLParser):
     def __init__(self):
-        super().__init__();self.nodes={}
+        super().__init__();self.nodes={};self.categories=[]
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
-        if 'id' in a:
-            self.nodes[a['id']]=(tag,a)
+        if 'id' in a:self.nodes[a['id']]=(tag,a)
+        if 'data-category' in a:self.categories.append(a['data-category'])
 
 class ProfileTabsTests(unittest.TestCase):
-    def test_default_and_preview_are_separate(self):
+    def test_scalping_only_preserves_existing_views(self):
         page=Page();page.feed((ROOT/'index.html').read_text(encoding='utf-8'))
         nodes=page.nodes
-        self.assertEqual(nodes['profileScalping'][1]['aria-controls'],'scalpingPanel')
-        self.assertEqual(nodes['profileSwing'][1]['aria-controls'],'swingPanel')
-        self.assertEqual(nodes['profileScalping'][1]['aria-selected'],'true')
+        self.assertIn('scalpingPanel',nodes)
         self.assertNotIn('hidden',nodes['scalpingPanel'][1])
-        self.assertIn('hidden',nodes['swingPanel'][1])
-        self.assertEqual(nodes['profileMajors'][1]['aria-controls'],'majorsPanel')
-        self.assertIn('hidden',nodes['majorsPanel'][1])
-        self.assertIn('rows',nodes)
-    @unittest.skipUnless(shutil.which('node'),'Node.js not installed')
-    def test_profile_switch_and_keyboard(self):
+        for name in ('profileScalping','profileSwing','profileMajors','profileMoney','swingPanel','majorsPanel','moneyPanel'):
+            self.assertNotIn(name,nodes)
+        for name in ('refresh','rows','search','sort','mode','turnover','minDisplay','topLiveCards','historyRows','historyFilter','detail','liveMovers','movers'):
+            self.assertIn(name,nodes)
+        self.assertCountEqual(page.categories,['POTENSI_NAIK','SUDAH_NAIK','POTENSI_TURUN','SUDAH_TURUN'])
         js=(ROOT/'ui.js').read_text(encoding='utf-8')
-        nav=js[js.index('function selectProfile('):js.index('function updateModeUI(')]
-        script="""
-const assert=require('node:assert/strict');
-const ids=['scalpingPanel','swingPanel','majorsPanel','refresh','profileScalping','profileSwing','profileMajors'];
-const nodes=Object.fromEntries(ids.map(id=>[id,{hidden:false,attrs:{},handlers:{},
- setAttribute(k,v){this.attrs[k]=v},addEventListener(k,v){this.handlers[k]=v},focus(){this.focused=true}}]));
-const $=id=>nodes[id];
-"""+nav+"""
-initProfiles();
-assert.equal(nodes.scalpingPanel.hidden,false);
-assert.equal(nodes.swingPanel.hidden,true);
-nodes.profileSwing.handlers.click();
-assert.equal(nodes.scalpingPanel.hidden,true);
-assert.equal(nodes.swingPanel.hidden,false);
-assert.equal(nodes.refresh.hidden,true);
-assert.equal(nodes.profileSwing.attrs['aria-selected'],'true');
-nodes.profileSwing.handlers.keydown({key:'ArrowRight',preventDefault(){}});
-assert.equal(nodes.majorsPanel.hidden,false);
-assert.equal(nodes.swingPanel.hidden,true);
-nodes.profileMajors.handlers.keydown({key:'Home',preventDefault(){}});
-assert.equal(nodes.scalpingPanel.hidden,false);
-assert.equal(nodes.refresh.hidden,false);
-assert.equal(nodes.profileScalping.focused,true);
+        for obsolete in ('initProfiles','selectProfile','pollMajors','pollMoney','/api/majors','moneySource'):
+            self.assertNotIn(obsolete,js)
+    @unittest.skipUnless(shutil.which('node'),'Node.js not installed')
+    def test_type_badges_from_metadata_not_ticker_spelling(self):
+        js=(ROOT/'ui.js').read_text(encoding='utf-8')
+        classifier=js[js.index('function assetType('):js.index('function assetTag(')]
+        script="const assert=require('node:assert/strict');\n"+classifier+"""
+assert.equal(assetType({underlyingType:'COIN',contractType:'PERPETUAL'})[0],'CRYPTO');
+assert.equal(assetType({underlyingType:'EQUITY',contractType:'TRADIFI_PERPETUAL'})[0],'SAHAM/ETF');
+assert.equal(assetType({underlyingType:'COMMODITY',contractType:'TRADIFI_PERPETUAL'})[0],'KOMODITAS');
+assert.equal(assetType({symbol:'TSLAUSDT'})[0],'TIPE ?');
+assert.equal(assetType({underlyingType:'KR_EQUITY'})[0],'SAHAM/ETF');
 """
         subprocess.run(['node','-e',script],check=True,timeout=10)
 if __name__=='__main__':unittest.main()

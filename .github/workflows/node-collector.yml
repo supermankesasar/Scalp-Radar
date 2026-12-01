@@ -1,0 +1,46 @@
+name: Node collector offline parity
+on:
+  pull_request:
+    paths:
+      - 'research/node_collector/**'
+      - 'node_runtime/**'
+      - 'START-NODE-SHADOW.bat'
+      - 'index.html'
+      - 'ui.js'
+      - 'sw.js'
+      - 'scan_math.py'
+      - 'filters/multifactor.py'
+      - '.github/workflows/node-collector.yml'
+      - 'stream_engine.py'
+      - 'filters/r12_micro.py'
+  workflow_dispatch:
+jobs:
+  parity:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check research/node_collector/collector.mjs
+      - run: python research/node_collector/bridge_bench.py --count 10000
+      - run: python research/node_collector/math_bench.py
+      - run: node research/node_collector/math_bench.mjs
+
+      - run: python node_runtime/parity_test.py
+      - run: node node_runtime/db_inspect.test.mjs
+
+      - run: node node_runtime/instruments.test.mjs
+      - run: node --check ui.js
+
+      - run: node node_runtime/primary_venue.test.mjs
+
+      - run: node node_runtime/market_monitor.test.mjs
+      - run: node node_runtime/native_shadow.test.mjs
+      - run: node node_runtime/shadow_journal.test.mjs

@@ -1,0 +1,86 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Scalp-Radar Native Preview</title>
+<style>body{margin:0;background:#101826;color:#e7eef6;font:14px system-ui,sans-serif}main{max-width:1150px;margin:auto;padding:22px}h1{margin:0 0 5px;font-size:24px}p{color:#9db0c7}button,input,select{background:#172438;color:#e7eef6;border:1px solid #33475f;border-radius:7px;padding:9px}button{cursor:pointer}.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.panel{padding:14px;border:1px solid #33475f;border-radius:10px;background:#141f30;margin:12px 0}.scroll{overflow:auto;max-height:65vh}table{border-collapse:collapse;width:100%;min-width:740px;text-align:left}td,th{padding:9px;border-bottom:1px solid #28374b;font-variant-numeric:tabular-nums}th{position:sticky;top:0;background:#172438}tr:hover{background:#1d2a3e}.mexc{color:#82b5ff}.binance{color:#efc75c}.wait{color:#eaa09a}.small{font-size:12px;color:#9db0c7}pre{white-space:pre-wrap;overflow-wrap:anywhere} .chart{width:100%;height:auto;display:block;background:#0c1420;border-radius:8px}.chart-note{font-size:12px;color:#9db0c7}.metrics{display:flex;gap:8px;flex-wrap:wrap}.metric{padding:10px;background:#172438;border-radius:8px;min-width:110px}.candidate{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #28374b;padding:8px 0}.candidate strong{flex:1}.candidate .up{color:#43d9aa}.candidate .down{color:#fa8f91}textarea{max-width:100%}@media(max-width:600px){main{padding:12px}.panel{padding:10px}.toolbar button{min-height:40px}.scroll{max-height:50vh}}</style></head>
+<body><main><h1>Scalp-Radar · Native Node.js</h1><p>Market preview · MEXC utama, Binance sekunder / failover. Belum mengeluarkan sinyal produksi.</p><div class="panel" id="health">Menghubungkan exchange…</div><div class="toolbar"><input id="search" placeholder="Cari koin" aria-label="Cari koin"><select id="venue"><option value="ALL">Semua exchange</option><option>MEXC</option><option>BINANCE</option></select><select id="asset"><option value="ALL">Semua aset</option><option value="CRYPTO">Crypto</option><option value="EQUITY">Saham / ETF</option><option value="COMMODITY">Komoditas</option><option value="INDEX">Indeks</option><option value="FX">Forex</option><option value="UNKNOWN">Belum terverifikasi</option></select></div><div id="count" class="small"></div><div id="screening" class="metrics" aria-label="Cakupan market"></div><div class="scroll"><table><thead><tr><th>Pair</th><th>Aset</th><th>Exchange</th><th>Harga</th><th>24h</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div><div class="panel"><h2>R08 Shadow · Binance</h2><p class="small">Kandidat formula saja, belum entry gate / sinyal produksi. MEXC belum memiliki flow terverifikasi.</p><div id="shadow">Menunggu status scanner…</div><div class="toolbar"><button id="historyBtn" type="button">Muat riwayat shadow</button></div><div id="shadowHistory" aria-live="polite"></div></div><div class="panel"><h2>Detail candle tertutup</h2><div id="detailTf" class="toolbar" aria-label="Timeframe"></div><div id="detail">Pilih pair untuk melihat kalkulasi indikator.</div></div><p class="small">Harga failover berasal dari kontrak Binance yang dipetakan. Data historis tiap venue tidak dicampur. Label belum terverifikasi bukan klasifikasi aset.</p></main>
+<script>
+const $=x=>document.getElementById(x);let state=null,busy=false,token=0,selectedKey=null,selectedTf='5m',shadowBusy=false,lastShadowRender=null;
+const fmt=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:8}):'—';
+const asset={CRYPTO:'CRYPTO',EQUITY:'SAHAM/ETF',COMMODITY:'KOMODITAS',INDEX:'INDEKS',FX:'FOREX',UNKNOWN:'TIPE ?'};
+function node(tag,text){const e=document.createElement(tag);e.textContent=text;return e;}
+function metric(label,value){const m=node('div','');m.className='metric';m.append(node('div',label),node('strong',String(value)));return m;}
+function render(){
+ if(!state)return;
+ const q=$('search').value.toUpperCase().trim(),v=$('venue').value,a=$('asset').value;
+ const rows=state.rows.filter(x=>x.symbol.includes(q)&&(v==='ALL'||x.exchange===v)&&(a==='ALL'||x.assetClass===a));
+ $('count').textContent=rows.length+' pair ditampilkan · '+state.counts.mapped+' mapping mayor tervalidasi metadata';
+ const body=$('rows');body.replaceChildren();const avail=state.rows.filter(r=>r.price!=null).length;$('screening').replaceChildren(metric('Kontrak tercatat MEXC',state.counts.MEXC),metric('Kontrak tercatat Binance',state.counts.BINANCE),metric('Baris rute harga tersedia',avail),metric('Baris rute tanpa harga',state.rows.length-avail));
+ for(const r of rows){
+  const tr=node('tr',''),source=node('td',r.exchange+(r.status==='FAILOVER_MEXC'?' · FAILOVER':'')+(r.transport?' · '+r.transport:''));source.className=r.exchange.toLowerCase();
+  tr.append(node('td',r.symbol),node('td',asset[r.assetClass]||r.assetClass),source,node('td',fmt(r.price)),node('td',r.change24h==null?'—':fmt(r.change24h)+'%'),node('td',r.status));
+  const td=node('td',''),btn=node('button','Detail 5m');btn.disabled=r.price==null;btn.onclick=()=>detail(r.exchange+':'+r.symbol,'5m');td.append(btn);tr.append(td);body.append(tr);
+ }
+}
+function snapshotText(key,d){
+ const time=Number.isFinite(d.cutoff)?new Date(d.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',dateStyle:'medium',timeStyle:'medium'})+' WIB':'Tidak tersedia';
+ const lines=['SCALP RADAR | MARKET PREVIEW',key+' · '+d.interval,'Candle terakhir: '+time,'Status: '+(d.ready?'Indikator tersedia':(d.reason||'Data belum siap'))];
+ if(d.ready)lines.push('Close: '+fmt(d.close),'EMA21 / EMA200: '+fmt(d.ema21)+' / '+fmt(d.ema200),'RSI14: '+fmt(d.rsi14),'ATR: '+fmt(d.atrPct)+'%','MACD: '+fmt(d.macd),'Return 1 bar: '+fmt(d.ret1),'Flow: '+(d.flowAvailable?'tersedia':'tidak tersedia'));
+ lines.push('Data candle tertutup, bukan sinyal produksi atau rekomendasi entry.');
+ return lines.join('\n');
+}
+function sharePanel(key,d){
+ const text=snapshotText(key,d),panel=node('div',''),actions=node('div',''),box=node('textarea',''),status=node('p','');
+ actions.className='toolbar';box.value=text;box.readOnly=true;box.rows=10;box.setAttribute('aria-label','Teks ringkasan untuk dibagikan');box.style.cssText='width:100%;box-sizing:border-box;resize:vertical;background:#101826;color:#e7eef6;border:1px solid #33475f;border-radius:7px;padding:9px;font:inherit';
+ status.className='small';status.setAttribute('role','status');
+ const copy=node('button','Salin ke Chat');copy.type='button';copy.onclick=async()=>{try{if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');await navigator.clipboard.writeText(text);status.textContent='Disalin. Tempel ke chat pilihan kamu.';}catch(e){box.focus();box.select();status.textContent='Salin teks yang terpilih secara manual (Ctrl+C).';}};
+ actions.append(copy);
+ if(typeof navigator.share==='function'){const share=node('button','Bagikan');share.type='button';share.onclick=async()=>{try{await navigator.share({text});status.textContent='Dialog berbagi selesai.';}catch(e){if(e.name!=='AbortError')status.textContent='Bagikan tidak tersedia; gunakan Salin ke Chat.';}};actions.append(share);}
+ panel.append(actions,box,status);return panel;
+}
+function candleChart(d){
+ const wrap=node('div',''),b=Array.isArray(d.candles)?d.candles:[];
+ if(!b.length){wrap.append(node('p','Candle historis tidak tersedia.'));return wrap;}
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 740 275');svg.setAttribute('class','chart');svg.setAttribute('role','img');svg.setAttribute('aria-label','Candlestick OHLC asli '+d.interval);
+ function add(tag,attrs,text){const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(text!==undefined)e.textContent=text;svg.append(e);return e;}
+ const high=Math.max(...b.map(x=>x.high)),low=Math.min(...b.map(x=>x.low)),pad=Math.max((high-low)*.07,high*.00001),span=high-low+2*pad,step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[d.interval],first=b[0].time,last=b.at(-1).time;
+ const slots=Math.max(1,(last-first)/step+1),x=t=>62+(t-first+step/2)/(slots*step)*665,y=p=>225-(p-low+pad)/span*205,w=Math.max(.7,Math.min(12,665/slots*.65));
+ for(let i=0;i<5;i++){const p=low-pad+span*i/4;add('line',{x1:60,x2:727,y1:y(p),y2:y(p),stroke:'#304359'});add('text',{x:3,y:y(p)+4,fill:'#9db0c7','font-size':10},fmt(p));}
+ for(const v of b){const color=v.close>=v.open?'#43d9aa':'#fa8f91',xx=x(v.time),top=Math.min(y(v.open),y(v.close)),body=Math.max(1,Math.abs(y(v.close)-y(v.open)));add('line',{x1:xx,x2:xx,y1:y(v.high),y2:y(v.low),stroke:color});const rect=add('rect',{x:xx-w/2,y:top,width:w,height:body,fill:color});const tip=document.createElementNS(ns,'title');tip.textContent=new Date(v.time).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB | O '+fmt(v.open)+' H '+fmt(v.high)+' L '+fmt(v.low)+' C '+fmt(v.close);rect.append(tip);}
+ const ticks=[first,last].filter((v,i,a)=>a.indexOf(v)===i);ticks.forEach((t,i)=>add('text',{x:i===0?62:727,y:252,fill:'#9db0c7','font-size':11,'text-anchor':i===0?'start':'end'},new Date(t).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})));
+ const gaps=b.slice(1).filter((v,i)=>v.time-b[i].time!==step).length,note=node('p',b.length+' candle tertutup · WIB · '+(gaps?gaps+' celah data; tidak diisi':'tidak ada celah dalam sampel')+' · '+(d.ready?'indikator siap':'konteks indikator belum siap'));note.className='chart-note';wrap.append(svg,note);return wrap;
+}
+async function detail(key,tf='5m'){
+ selectedKey=key;selectedTf=tf;const id=++token;$('detail').textContent='Mengambil candle '+key+' '+tf+'…';
+ $('detailTf').replaceChildren(...['1m','5m','15m','1h','4h'].map(t=>{const b=node('button',t);b.type='button';b.disabled=t===tf;b.onclick=()=>detail(key,t);return b;}));
+ try{const res=await fetch('/api/candles?tf='+encodeURIComponent(tf)+'&key='+encodeURIComponent(key)),d=await res.json();if(id!==token)return;if(!res.ok)throw Error(d.error||'API error');const raw=node('details',''),summary=node('summary','Data indikator');const {candles,...rest}=d;raw.append(summary,node('pre',JSON.stringify(rest,null,2)));$('detail').replaceChildren(candleChart(d),sharePanel(key,d),raw);}catch(e){if(id===token)$('detail').textContent=e.message;}
+}
+function copyText(text,container){
+ const box=node('textarea','');box.readOnly=true;box.value=text;box.rows=Math.min(10,text.split('\n').length);box.style.width='100%';box.setAttribute('aria-label','Teks untuk dibagikan');const msg=node('p','');msg.className='small';msg.setAttribute('role','status');container.append(box,msg);
+ if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).then(()=>{msg.textContent='Disalin. Tempel ke chat pilihan kamu.';}).catch(()=>{box.focus();box.select();msg.textContent='Salin teks secara manual.';});else{box.focus();box.select();msg.textContent='Salin teks secara manual.';}
+}
+function candidateText(items){return ['SCALP RADAR | R08 SHADOW (BUKAN SINYAL PRODUKSI)',...items.map(x=>x.key+' | '+x.side+' | score '+x.score+' | close '+fmt(x.price)+' | '+new Date(x.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB | '+x.tags.join(', ')),'Belum lolos entry gate, tanpa probabilitas atau jaminan target.'].join('\n');}
+function renderShadow(s){
+ const root=$('shadow');root.replaceChildren();if(!s.enabled){root.textContent='Shadow scanner tidak aktif. START-NODE-SHADOW.bat untuk menguji scanner native.';return;}
+ const c=s.cycle,metrics=node('div','');metrics.className='metrics';metrics.append(metric('Universe Binance',s.universe),metric('Window cache',s.cacheWindows),metric('WS ACK',s.connections),metric('WS closed',s.wsClosed),metric('REST warmup',s.restCalls),metric('REST error',s.restErrors));root.append(metrics);if(s.journalError)root.append(node('p','Journal error: '+s.journalError));else root.append(node('p',s.journalEnabled?'Journal terisolasi aktif':'Journal belum dikonfigurasi (RAM saja)'));
+ if(!c){root.append(node('p','Warmup / menunggu cutoff 5m pertama. Belum ada hasil.'));return;}
+ const age=s.at-c.cutoff;if(age>330000){root.append(node('p','Siklus terakhir sudah stale; kandidat tidak ditampilkan.'));return;}
+ root.append(node('p','Cutoff '+new Date(c.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · '+c.evaluated+'/'+c.universe+' dievaluasi · '+c.candidateDirections+' arah kandidat'));
+ const rs=node('div','');rs.className='metrics';for(const [k,v] of Object.entries(c.reasons))rs.append(metric(k,v));root.append(rs);
+ if(!c.top10.length){root.append(node('p','Tidak ada kandidat formula dari data yang siap.'));return;}
+ const out=node('div',''),btn=node('button','Salin semua kandidat Top10');btn.type='button';btn.onclick=()=>{out.replaceChildren();copyText(candidateText(c.top10),out);};root.append(btn);
+ for(const x of c.top10){const row=node('div','');row.className='candidate';const label=node('strong',x.key+' · '+x.side+' · '+x.score);label.className=x.side.toLowerCase();const view=node('button','Chart'),copy=node('button','Salin');view.type=copy.type='button';view.onclick=()=>detail(x.key,'5m');copy.onclick=()=>{out.replaceChildren();copyText(candidateText([x]),out);};row.append(label,node('span',fmt(x.price)),view,copy);root.append(row);}root.append(out);
+}
+async function history(){
+ const root=$('shadowHistory');root.textContent='Memuat…';try{const res=await fetch('/api/shadow/history',{cache:'no-store'}),d=await res.json();if(!res.ok)throw Error(d.error||'History unavailable');root.replaceChildren();if(!d.enabled){root.textContent='Journal belum dikonfigurasi.';return;}if(!d.cycles.length){root.textContent='Belum ada siklus tersimpan.';return;}for(const c of d.cycles){const item=node('details',''),title=node('summary',new Date(c.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · '+c.evaluated+'/'+c.universe+' dievaluasi · '+c.candidateDirections+' kandidat');item.append(title,node('pre',candidateText(c.top10)));root.append(item);}}catch(e){root.textContent='Riwayat gagal: '+e.message;}
+}
+$('historyBtn').addEventListener('click',history);
+async function pollShadow(){
+ if(shadowBusy)return;shadowBusy=true;
+ try{const r=await fetch('/api/shadow',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json(),id=s.cycle?.cutoff??null;if(id!==lastShadowRender||id===null||s.at-id>330000){renderShadow(s);lastShadowRender=id;}}catch(e){$('shadow').textContent='Status shadow tidak tersedia: '+e.message;}finally{shadowBusy=false;}
+}
+async function poll(){
+ if(busy)return;busy=true;
+ try{const r=await fetch('/api/market',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);state=await r.json();const h=state.health;
+ $('health').textContent='MEXC '+state.counts.MEXC+' · REST '+(h.MEXC.tickerOk?'OK':h.MEXC.tickerError||'warmup')+' · WS '+(h.MEXC.ws?.connected?'connected':'offline')+' / decoded '+(h.MEXC.ws?.decoded||0)+' | Binance '+state.counts.BINANCE+' · '+(h.BINANCE.tickerOk?'OK':h.BINANCE.tickerError||'warmup');render();
+ }catch(e){$('health').textContent='Preview server offline: '+e.message;$('rows').replaceChildren();}finally{busy=false;}
+}
+for(const id of ['search','venue','asset'])$(id).addEventListener('input',render);poll();setInterval(poll,5000);pollShadow();setInterval(pollShadow,5000);
+</script></body></html>

@@ -1,0 +1,149 @@
+// Native R08 shadow scanner: closed Binance candles only; no promotion, orders or production DB.
+import {indicators,regime,utcVwap,ema} from './scan_math.mjs';
+import {extract,evaluate,VERSION} from './multifactor.mjs';
+import {normalizeCandles} from './candle_cache.mjs';
+
+export const TF={'1m':[60000,99],'5m':[300000,309],'15m':[900000,229],'1h':[3600000,229],'4h':[14400000,229]};
+const cut=(now,tf)=>Math.floor(now/TF[tf][0])*TF[tf][0]-1;
+const finite=x=>typeof x==='number'&&Number.isFinite(x);
+const chunks=(a,n)=>Array.from({length:Math.ceil(a.length/n)},(_,i)=>a.slice(i*n,(i+1)*n));
+const validOHLC=x=>[x.open,x.high,x.low,x.close].every(v=>finite(v)&&v>0)&&x.high>=Math.max(x.open,x.close,x.low)&&x.low<=Math.min(x.open,x.close,x.high);
+const validFlow=x=>[x.volume,x.quoteVolume,x.tradeCount,x.takerBuyQuote].every(v=>finite(v)&&v>=0)&&x.takerBuyQuote<=x.quoteVolume;
+
+export function closedWindow(rows,tf,decision,anchor=cut(decision,tf)){
+ const [step,count]=TF[tf];
+ const w=rows.filter(x=>x.closeTime<=anchor&&finite(x.receivedAt)&&x.receivedAt<=decision).slice(-count);
+ if(w.length!==count||w.at(-1)?.closeTime!==anchor||w.some((x,i)=>!validOHLC(x)||!Number.isSafeInteger(x.time)||x.time%step!==0||x.closeTime!==x.time+step-1||(i&&x.time-w[i-1].time!==step)))return null;
+ return w;
+}
+export function scoreSnapshot(key,sets,decision){
+ const cutoff=cut(decision,'5m');
+ const base={key,cutoff,decisionAt:decision,version:VERSION,mode:'SHADOW_FORMULA_ONLY'};
+ if(!key.startsWith('BINANCE:'))return {...base,reason:'UNVERIFIED_VENUE_FLOW'};
+ if(decision-cutoff>15000)return {...base,reason:'DECISION_LATE'};
+ const w={};
+ for(const tf of Object.keys(TF)){
+  w[tf]=closedWindow(sets[tf]||[],tf,decision,tf==='1m'?cutoff:cut(decision,tf));
+  if(!w[tf])return {...base,reason:'MISSING_'+tf};
+ }
+ // Guard against JS null coercion in arithmetic. A missing aggressive flow is not zero.
+ if(!w['5m'].every(validFlow)||!w['1h'].every(validFlow))return {...base,reason:'MISSING_FLOW'};
+ const b=w['5m'],i=indicators(b),m=extract(b),vwap=utcVwap(b)[0];
+ const one=w['1m'].slice(-60).map(x=>x.close);
+ const minute={cutoff,close:one.at(-1),series:{'9':{close:one.slice(-4),ema:ema(one,9).slice(-4)}}};
+ if(!m||!finite(i.atr14)||i.atr14<=0)return {...base,reason:'INVALID_FEATURE'};
+ const f={multi:m,trend1h:regime(indicators(w['1h'])),close5:i.close,ema21_5:i.ema21,rsi5:i.rsi14,atr_pct:100*i.atr14/i.close,vwap,minute,derivatives:{},breadth:{}};
+ const up=evaluate(f,1),down=evaluate(f,-1);
+ return {...base,reason:'EVALUATED',price:i.close,up:{score:up.core,potential:up.potential,tags:up.tags},down:{score:down.core,potential:down.potential,tags:down.tags},coverage:{derivatives:false,breadth:false},source:'BINANCE_CLOSED_CANDLES'};
+}
+export function wsClosedBar(event,receivedAt){
+ const e=event?.data??event,k=e?.k;
+ if(e?.e!=='kline'||!k||k.x!==true||!TF[k.i]||typeof e.s!=='string'||!/^[A-Z0-9_]{2,60}$/.test(e.s)||k.s!==e.s||!finite(e.E)||e.E>receivedAt+2000||receivedAt-e.E>15000)return null;
+ const num=v=>v===null||v===undefined||v===''?null:Number(v);
+ const row={time:num(k.t),closeTime:num(k.T),open:num(k.o),high:num(k.h),low:num(k.l),close:num(k.c),volume:num(k.v),quoteVolume:num(k.q),tradeCount:num(k.n),takerBuyQuote:num(k.Q),receivedAt,source:'WS'};
+ const step=TF[k.i][0];
+ if(!Number.isSafeInteger(row.time)||row.time%step!==0||row.closeTime!==row.time+step-1||row.closeTime>=receivedAt||!validOHLC(row)||!validFlow(row))return null;
+ return {key:'BINANCE:'+e.s,tf:k.i,row};
+}
+export class NativeShadow{
+ constructor(monitor,{enabled=false,journal=null}={}){
+  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0};
+ }
+ cacheKey(key,tf){return key+':'+tf;}
+ rows(key,tf){return this.cache.get(this.cacheKey(key,tf))||[];}
+ merge(key,tf,rows){
+  if(!this.symbolSet.has(key)||!TF[tf])return;
+  const id=this.cacheKey(key,tf),old=this.rows(key,tf),by=new Map(old.map(x=>[x.time,x]));
+  for(const r of rows){const prev=by.get(r.time);if(!prev)by.set(r.time,r);}
+  this.cache.set(id,[...by.values()].sort((a,b)=>a.time-b.time).slice(-TF[tf][1]));
+ }
+ resetSockets(){
+  this.generation++;
+  for(const t of this.timers)clearTimeout(t);this.timers.clear();
+  for(const s of this.sockets){clearInterval(s.watch);try{s.ws.close();}catch{}}
+  this.sockets.clear();this.stats.connections=0;
+ }
+ later(fn,ms,gen){
+  if(this.stopped||gen!==this.generation)return;
+  const t=setTimeout(()=>{this.timers.delete(t);if(!this.stopped&&gen===this.generation)fn();},ms);this.timers.add(t);
+ }
+ sync(){
+  if(!this.enabled||this.stopped||!this.monitor.health.BINANCE?.universeOk)return;
+  const symbols=[...this.monitor.universe.values()].filter(x=>x.exchange==='BINANCE').map(x=>x.key).sort();
+  const signature=symbols.join(',');
+  if(signature===this.signature)return;
+  this.resetSockets();this.signature=signature;this.symbols=symbols;this.symbolSet=new Set(symbols);this.cursor=0;
+  for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key))this.cache.delete(id);}
+  const raw=symbols.map(x=>x.slice(8).toLowerCase()),gen=this.generation;
+  const g=[...chunks(raw,60).map(x=>x.map(s=>s+'@kline_1m')),...chunks(raw,45).map(x=>x.flatMap(s=>['5m','15m','1h','4h'].map(tf=>s+'@kline_'+tf)))];
+  g.forEach((streams,i)=>this.later(()=>this.connect(streams,gen,0),i*400,gen));
+ }
+ connect(streams,gen,attempt){
+  if(this.stopped||gen!==this.generation)return;
+  let ws;try{ws=new WebSocket('wss://fstream.binance.com/market/stream');}catch{this.later(()=>this.connect(streams,gen,attempt+1),10000,gen);return;}
+  const s={ws,watch:null};this.sockets.add(s);let ack=false,last=Date.now(),ended=false;
+  const end=()=>{if(ended)return;ended=true;clearInterval(s.watch);this.sockets.delete(s);if(gen!==this.generation)return;if(ack)this.stats.connections=Math.max(0,this.stats.connections-1);if(!this.stopped){this.stats.reconnects++;this.later(()=>this.connect(streams,gen,ack?0:attempt+1),Math.min(120000,2000*2**Math.min(attempt,6)),gen);}};
+  s.watch=setInterval(()=>{if(Date.now()-last>(ack?90000:20000))try{ws.close();}catch{end();}},1000);
+  ws.addEventListener('open',()=>{if(gen===this.generation&&!this.stopped)try{ws.send(JSON.stringify({method:'SUBSCRIBE',params:streams,id:1}));}catch{ws.close();}});
+  ws.addEventListener('message',msg=>{
+   if(gen!==this.generation||this.stopped)return;last=Date.now();
+   if(typeof msg.data!=='string'||Buffer.byteLength(msg.data)>4*1024*1024){ws.close();return;}
+   let e;try{e=JSON.parse(msg.data);}catch{ws.close();return;}
+   if(e.id===1){if(e.result===null&&!ack){ack=true;this.stats.connections++;}else if(e.result!==null)ws.close();return;}
+   if(!ack)return;
+   const item=wsClosedBar(e,last);if(item&&this.symbolSet.has(item.key)){this.merge(item.key,item.tf,[item.row]);this.stats.wsClosed++;}
+  });
+  ws.addEventListener('error',()=>{try{ws.close();}catch{end();}});
+  ws.addEventListener('close',end);
+ }
+ async warmup(now){
+  if(this.inflight||!this.symbols.length||now-this.lastRest<1500)return;
+  const tfs=Object.keys(TF),total=this.symbols.length*tfs.length;
+  let job=null;
+  // Fair round-robin; do not block UI or launch one REST call per symbol simultaneously.
+  for(let i=0;i<total;i++){
+   const index=this.cursor++%total,key=this.symbols[Math.floor(index/tfs.length)],tf=tfs[index%tfs.length];
+   // Let WS deliver freshly closed bars before scheduling a repair.
+   if(now-cut(now,tf)<15000)continue;
+   if(!closedWindow(this.rows(key,tf),tf,now)){job={key,tf};break;}
+  }
+  if(!job)return;
+  this.inflight=true;this.lastRest=now;this.stats.restCalls++;
+  const {key,tf}=job,gen=this.generation,instrument=this.monitor.universe.get(key);
+  try{
+   if(!instrument)return;
+   const path='/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(TF[tf][1]),endTime:String(cut(now,tf))});
+   const payload=await this.monitor.rest.get('BINANCE',path),receivedAt=Date.now();
+   if(!this.stopped&&gen===this.generation)this.merge(key,tf,normalizeCandles(instrument,payload,tf,now).map(x=>({...x,receivedAt,source:'REST'})));
+  }catch(e){this.stats.restErrors++;this.stats.lastRestError=String(e.message).slice(0,160);}
+  finally{this.inflight=false;}
+ }
+ scan(now){
+  const cutoff=cut(now,'5m'),lag=now-cutoff;
+  if(lag<10000||lag>15000||this.lastCut===cutoff)return;
+  this.lastCut=cutoff;
+  const reasons={},candidates=[],observations=[];let evaluated=0;
+  for(const key of this.symbols){
+   const sets=Object.fromEntries(Object.keys(TF).map(tf=>[tf,this.rows(key,tf)]));
+   const decision=Date.now();let d;
+   try{d=scoreSnapshot(key,sets,decision);}catch(e){d={key,cutoff,decisionAt:decision,reason:'CALC_ERROR',error:String(e.message).slice(0,120)};}
+   // Never mix decisions from a subsequent interval into this cycle.
+   const reason=d.cutoff===cutoff?d.reason:'DECISION_LATE';reasons[reason]=(reasons[reason]||0)+1;
+   observations.push(d.cutoff===cutoff?d:{key,cutoff,decisionAt:decision,reason});
+   if(reason==='EVALUATED'){evaluated++;for(const side of ['up','down'])if(d[side].potential)candidates.push({key,side:side==='up'?'UP':'DOWN',score:d[side].score,tags:d[side].tags,price:d.price,cutoff:d.cutoff,decisionAt:d.decisionAt});}
+  }
+  candidates.sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key)||a.side.localeCompare(b.side));
+  this.cycle={cutoff,completedAt:Date.now(),universe:this.symbols.length,evaluated,reasons,candidateDirections:candidates.length,top10:candidates.slice(0,10)};
+  this.persisted=false;this.journalError=null;
+  if(this.journal){try{this.persisted=this.journal.append(this.cycle,observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
+ }
+ tick(now=Date.now()){
+  if(!this.enabled||this.stopped)return;
+  this.sync();this.scan(now);void this.warmup(now);
+ }
+ snapshot(now=Date.now()){
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
+ }
+ history(){return this.journal?this.journal.history():[];}
+ stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();this.journal?.close();}
+}
