@@ -1,0 +1,21 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Scalp Radar Hybrid Trial</title>
+<style>body{font:15px system-ui;background:#101820;color:#e5edf4;margin:24px auto;padding:0 16px;max-width:1050px}h1{font-size:24px}small,p{color:#9db1c0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}article{border:1px solid #3a4e5e;background:#19252f;border-radius:10px;padding:14px}table{width:100%;font-size:13px;text-align:right;border-collapse:collapse}td,th{padding:5px;border-bottom:1px solid #344553}td:first-child,th:first-child{text-align:left}h2{font-size:16px} .err{color:#f5ae9d}</style>
+<h1>Scalp Radar — Hybrid Trial</h1><p>CCXT REST · Pandas · TA-Lib vs legacy · bukan sinyal trading · bukan Wasp build</p><p id="status">Memuat...</p><div class="grid" id="cards"></div>
+<script>
+const el=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;return e};
+const fmt=x=>typeof x==='number'&&Number.isFinite(x)?Number(x.toPrecision(7)).toString():'N/A';
+const date=x=>new Date(x).toLocaleString();
+let busy=false;
+async function refresh(){if(busy)return;busy=true;try{
+ const res=await fetch('/api/status',{cache:'no-store'});if(!res.ok)throw Error('HTTP '+res.status);
+ const d=await res.json();document.getElementById('status').textContent=d.status+' · siklus '+d.cycle+' · OK '+(d.counts.OK||0)+' · ERROR '+(d.counts.ERROR||0)+' · COOLDOWN '+(d.counts.COOLDOWN||0)+' · '+Math.max(0,Math.ceil((d.deadline_ms-Date.now())/60000))+' menit tersisa';
+ const cards=document.getElementById('cards');cards.replaceChildren();
+ for(const x of d.latest){const a=el('article','');a.append(el('h2',x.exchange+' · '+x.symbol),el('p',x.status+' · '+date(x.attempt_ms)));
+ if(x.status!=='OK'){const p=el('p',x.error_type||'Cooldown '+x.remaining_s+' s');p.className='err';a.append(p);cards.append(a);continue}
+ const s=x.snapshot,age=Math.max(0,Math.round((Date.now()-s.close_ms_exclusive)/1000));a.append(el('p','Close '+fmt(s.close)+' · '+s.barCount+' bar · age '+age+'s'+(age>120?' · STALE':'')+' · REST '+x.rest_ms+'ms · compute '+x.compute_ms+'ms'));
+ const t=el('table',''),head=el('tr','');for(const k of ['Indicator','TA-Lib','Legacy','Delta'])head.append(el('th',k));t.append(head);
+ for(const [k,v] of Object.entries(s.indicators.talib)){const tr=el('tr','');for(const item of [k,fmt(v),fmt(s.indicators.legacy[k]),fmt(s.indicators.delta[k])])tr.append(el('td',item));t.append(tr)}a.append(t);cards.append(a)
+ }
+ }catch(e){document.getElementById('status').textContent='Dashboard offline / trial selesai. Data terakhir tidak live.'}finally{busy=false}}
+ refresh();setInterval(refresh,5000);
+</script></html>
