@@ -36,6 +36,8 @@ export function buildServer(monitor,cache,shadow=null){
    }
    if(url.pathname==='/api/market'){reply(200,monitor.snapshot());return;}
    if(url.pathname==='/api/shadow'){reply(200,shadowSnapshot());return;}
+   if(url.pathname==='/api/research/early'){reply(200,{enabled:!!shadow?.enabled,cycle:shadow?.earlyCycle??null});return;}
+   if(url.pathname==='/api/research/early/history'){reply(200,{enabled:!!shadow?.journal,cycles:shadow?.earlyHistory()??[]});return;}
    if(url.pathname==='/api/shadow/history'){reply(200,{enabled:!!shadow?.journal,cycles:shadow?.history()??[]});return;}
    if(url.pathname==='/api/candles'){
     const key=url.searchParams.get('key'),tf=url.searchParams.get('tf')||'5m',instrument=monitor.universe.get(key);
