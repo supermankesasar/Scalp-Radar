@@ -48,7 +48,7 @@ export function wsClosedBar(event,receivedAt){
 }
 export class NativeShadow{
  constructor(monitor,{enabled=false,journal=null}={}){
-  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0};
+  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0};
   if(this.enabled)this.startComputeWorker();
  }
  cacheKey(key,tf){return key+':'+tf;}
@@ -121,17 +121,17 @@ export class NativeShadow{
   finally{this.inflight=false;}
  }
  scan(now){
-  const cutoff=cut(now,'5m'),lag=now-cutoff;
+  const cutoff=cut(now,'1m'),lag=now-cutoff,r08=(cutoff+1)%TF['5m'][0]===0;
   if(lag<10000||lag>15000||this.lastCut===cutoff)return;
   this.lastCut=cutoff;
   if(this.computeJob){this.stats.computeBusySkips++;return;}
   if(!this.computeWorker)this.startComputeWorker();
   if(!this.computeWorker)return;
   const id=++this.computeId,start=performance.now();
-  this.computeJob={id,cutoff,generation:this.generation};
+  this.computeJob={id,cutoff,generation:this.generation,r08};
   // Cache arrays are replaced, not mutated; structured clone freezes this point-in-time batch.
-  const jobs=this.symbols.map(key=>({key,sets:Object.fromEntries(Object.keys(TF).map(tf=>[tf,this.rows(key,tf)]))}));
-  try{this.computeWorker.postMessage({id,cutoff,jobs});this.stats.dispatchMs=performance.now()-start;}
+  const jobs=this.symbols.map(key=>({key,sets:Object.fromEntries((r08?Object.keys(TF):['1m','15m','1h']).map(tf=>[tf,r08?this.rows(key,tf):this.rows(key,tf).slice(-(tf==='1m'?61:tf==='15m'?4:2))]))}));
+  try{this.computeWorker.postMessage({id,cutoff,jobs,minute:true,r08,generation:this.generation});this.stats.dispatchMs=performance.now()-start;}
   catch(e){this.computeJob=null;this.stats.computeErrors++;this.stats.lastComputeError=String(e.message).slice(0,160);}
  }
  startComputeWorker(){
@@ -145,8 +145,9 @@ export class NativeShadow{
    if(this.stopped||this.computeWorker!==worker||m.id!==this.computeJob?.id)return;
    const job=this.computeJob;this.computeJob=null;
    if(m.error){this.stats.computeErrors++;this.stats.lastComputeError=m.error;return;}
-   if(job.generation!==this.generation||m.cycle?.cutoff!==job.cutoff){this.stats.computeErrors++;this.stats.lastComputeError='Stale worker snapshot';return;}
+   if(job.generation!==this.generation||m.early?.cutoff!==job.cutoff||(job.r08&&m.cycle?.cutoff!==job.cutoff)){this.stats.computeErrors++;this.stats.lastComputeError='Stale worker snapshot';return;}
    this.stats.computeMs=m.computeMs;this.stats.lastComputeError=null;
+   this.earlyCycle=m.early;if(!job.r08)return;
    this.cycle=m.cycle;this.persisted=false;this.journalError=null;
    if(this.journal){try{this.persisted=this.journal.append(this.cycle,m.observations);}catch(e){this.journalError=String(e.message).slice(0,160);}}
   });
@@ -156,7 +157,7 @@ export class NativeShadow{
   this.sync();this.scan(now);void this.warmup(now);
  }
  snapshot(now=Date.now()){
-  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
  history(){return this.journal?this.journal.history():[];}
  stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
