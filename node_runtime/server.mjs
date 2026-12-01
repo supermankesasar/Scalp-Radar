@@ -5,7 +5,17 @@ import {MarketMonitor} from './market_monitor.mjs';
 import {CandleCache,summarizeCandles} from './candle_cache.mjs';
 import {NativeShadow} from './native_shadow.mjs';
 import {pathToFileURL} from 'node:url';
+import {spawn} from 'node:child_process';
 const html=readFileSync(new URL('./preview.html',import.meta.url));
+function openBrowser(url){
+ if(process.platform!=='win32'||process.env.SCANNER_NODE_OPEN_BROWSER!=='1')return;
+ try{
+  const child=spawn('rundll32.exe',['url.dll,FileProtocolHandler',url],{windowsHide:true,stdio:'ignore'});
+  child.on('error',e=>console.error('Browser tidak terbuka; buka manual '+url+' ('+e.message+')'));
+  child.on('exit',code=>{if(code!==0)console.error('Browser launcher exit '+code+'; buka manual '+url);});
+ }catch(e){console.error('Browser tidak terbuka; buka manual '+url+' ('+e.message+')');}
+}
+
 export function buildServer(monitor,cache,shadow=null){
  return createServer(async(req,res)=>{
   const reply=(status,body,type='application/json; charset=utf-8')=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"});res.end(type.startsWith('application/json')?JSON.stringify(body):body);};
@@ -36,8 +46,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const server=buildServer(monitor,cache,shadow);
  const tick=()=>monitor.poll().catch(e=>console.error(String(e.message).slice(0,200)));
  let timer,shadowTimer;
- server.on('error',e=>{console.error(e.message);clearInterval(timer);clearInterval(shadowTimer);shadow.stop();monitor.stop();process.exitCode=1;});
- server.listen(port,'127.0.0.1',()=>{console.log('Native market PREVIEW: http://127.0.0.1:'+port);console.log('Public data only. No production signals/DB. Shared exchange REST budget: avoid simultaneous heavy scans.');tick();timer=setInterval(tick,5000);if(shadow.enabled){console.log('Binance R08 formula shadow enabled; MEXC remains price preview, no production promotion.');shadowTimer=setInterval(()=>{try{shadow.tick();}catch(e){console.error('Shadow tick:',e.message);}},1000);}});
+ server.on('error',e=>{console.error('SERVER GAGAL START: '+(e.code||'')+' '+e.message);if(e.code==='EADDRINUSE')console.error('Port '+port+' sudah digunakan; tutup instance lama terlebih dahulu.');clearInterval(timer);clearInterval(shadowTimer);shadow.stop();monitor.stop();process.exitCode=1;});
+ server.listen(port,'127.0.0.1',()=>{const url='http://127.0.0.1:'+port;console.log('SERVER READY: '+url);openBrowser(url);console.log('Public data only. No production signals/DB. Shared exchange REST budget: avoid simultaneous heavy scans.');tick();timer=setInterval(tick,5000);if(shadow.enabled){console.log('Binance R08 formula shadow enabled; MEXC remains price preview, no production promotion.');shadowTimer=setInterval(()=>{try{shadow.tick();}catch(e){console.error('Shadow tick:',e.message);}},1000);}});
  const stop=()=>{clearInterval(timer);clearInterval(shadowTimer);shadow.stop();monitor.stop();server.close();};
  process.on('SIGINT',stop);process.on('SIGTERM',stop);
 }
