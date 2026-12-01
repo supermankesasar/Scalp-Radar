@@ -1,7 +1,14 @@
+import {WASM_ENGINE, supported, supportsAtr, wasmEma, wasmRsi, wasmAtr} from './wasm_engine.mjs';
+export {WASM_ENGINE};
+const useWasm=process.env.SCANNER_COMPUTE_ENGINE!=='js';
+export const COMPUTE_ENGINE=useWasm?WASM_ENGINE:'js-reference';
+export function ema(values,period){return useWasm&&supported(values,period)?wasmEma(values,period):jsEma(values,period);}
+export function rsi(values,period=14){return useWasm&&supported(values,period)?wasmRsi(values,period):jsRsi(values,period);}
+export function atr(rows,period=14){return useWasm&&supportsAtr(rows,period)?wasmAtr(rows,period):jsAtr(rows,period);}
 // Native Node port of scan_math.py primitives. Keep formula and missing-value semantics.
 export const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
 export const sd=a=>{const m=mean(a);return Math.sqrt(mean(a.map(x=>(x-m)**2)));};
-export function ema(values,period){
+export function jsEma(values,period){
  const vals=Array(values.length).fill(null);
  if(values.length<period)return vals;
  let avg=mean(values.slice(0,period));vals[period-1]=avg;
@@ -9,14 +16,14 @@ export function ema(values,period){
  for(let i=period;i<values.length;i++){avg=values[i]*alpha+avg*(1-alpha);vals[i]=avg;}
  return vals;
 }
-export function rsi(values,period=14){
+export function jsRsi(values,period=14){
  if(values.length<=period)return null;
  const changes=values.slice(1).map((v,i)=>v-values[i]);
  let gain=mean(changes.slice(0,period).map(x=>Math.max(x,0))),loss=mean(changes.slice(0,period).map(x=>Math.max(-x,0)));
  for(const d of changes.slice(period)){gain=(gain*(period-1)+Math.max(d,0))/period;loss=(loss*(period-1)+Math.max(-d,0))/period;}
  return loss===0?(gain>0?100:50):100-100/(1+gain/loss);
 }
-export function atr(rows,period=14){
+export function jsAtr(rows,period=14){
  if(rows.length<period+1)return null;
  const tr=rows.slice(1).map((r,i)=>Math.max(r.high-r.low,Math.abs(r.high-rows[i].close),Math.abs(r.low-rows[i].close)));
  let avg=mean(tr.slice(0,period));for(const x of tr.slice(period))avg=((period-1)*avg+x)/period;
