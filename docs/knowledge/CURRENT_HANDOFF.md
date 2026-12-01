@@ -32,3 +32,6 @@ User reports they believe database backup is already made and explicitly authori
 
 ## 1 Dec 2026 hybrid stack update
 PR23 native preview/shadow and PR24 opt-in Python/Pandas/TA-Lib/CCXT/Wasp candidate both merged. See [PYTHON_WASP_STACK.md](PYTHON_WASP_STACK.md) for exact release CI and first PC 60-minute operational audit, 240/240, numerical parity on sampled windows, scheduling lag ~43.5s. Wasp build and full universe/WS/failover unverified. Prior native Node path and production Python preserved. Next proposed step close-aligned expanded-universe trial, not new market backtest. No automatic trading, no new thresholds, no database change.
+
+## 1 Dec Hybrid V2 PC trial and Gemini review
+PR25 merged, both final-head offline CI workflows passed. User-PC audit: see [Hybrid V2 audit](PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026). Binance 345/360 planned (345/345 discovered), MEXC 60/60, WS 133/345 and negative receipt-source 129/133, missing fresh quote/derivatives. User permits merge without repeated confirmation when validated; no promotion on this evidence. Next two-way Gemini review, then targeted clock/WS/recovery/fresh-quote engineering, max15m tests. Existing production signals unchanged.

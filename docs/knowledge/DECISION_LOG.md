@@ -113,3 +113,6 @@ User authorizes proceeding now without unnecessary delay on R12 microstructure, 
 
 ## 1 Dec 2026 — exchange priority and trial duration
 USER-CHAT explicitly changes primary to Binance, MEXC secondary, after PC REST latency audit. Supersedes previous MEXC primary target; no proof of faster WS or trading quality. All next trials capped 15 minutes by user. Hybrid V2 implements Binance primary and MEXC price-only backup for four majors; existing Node preview routing remains historical until updated. See [PYTHON_WASP_STACK](PYTHON_WASP_STACK.md). No automatic orders or production score changes.
+
+## 1 Dec 2026 — conditional merge authority and Gemini review
+User explicitly permits validated changes to main without repeat confirmation, seeks real-market signals and two-way Gemini discussion. V2 operational PASS but production signal replacement NO-GO; missing final WS coverage and calibrated clocks, full gate parity and live quote context. Keep manual-only, no auto-order, no database change. See PYTHON_WASP_STACK.md for evidence and proposed next work.

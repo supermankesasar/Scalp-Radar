@@ -89,3 +89,5 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 [PYTHON_WASP_STACK.md](PYTHON_WASP_STACK.md) — isolated Python/Pandas/TA-Lib/CCXT diagnostic and Wasp snapshot UI overlay; PR24 merged, first user-PC trial audited (240/240, candle scheduling lag); no production filter switch or signal validation.
 
 [Hybrid V2](PYTHON_WASP_STACK.md#hybrid-v2--user-approved-15-minute-trial-binance-primary-1-dec-2026) — Binance primary, 15-minute trial, bounded WS/REST and partial formula parity.
+
+[Hybrid V2 PC audit](PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026) — 405/420 planned OK, 23 Binance pairs, decision age 3.27s, WS share 38.55%, clock anomaly, production promotion blocked.

@@ -338,3 +338,6 @@ All test hits PARTI; none MMT. Spot activity result sparse, no independent evide
 
 ## 1 Dec 2026 — hybrid operational trial (not signal backtest)
 [Full first PC trial audit](PYTHON_WASP_STACK.md#1-dec-2026--first-user-pc-hybrid-trial-observed-operational-pass-limited-scope): 240/240 successful REST observations, 60/60 cycles, 299 closed bars each; all five common indicator deltas <=2.474e-10 on these overlapping BTC/ETH windows. Mean combined compute 5.931ms; start-relative candle age 43.481s is the main observed timing issue. No market target/entry/exit performance result; keep earlier negative experiments unchanged.
+
+## 1 Dec 2026 — Hybrid V2 PC trial (operational, not market backtest)
+[Full audit](PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026): 405/420 planned observations OK, Binance 345/345 discovered, native WS used 133/345; decision mean3.267s p95 4.704s, process CPU mean1.593%, no R08 extract differences, no R12 READY or validated signals. Negative receipt-source timestamp in 129/133 WS observations; do not infer network latency. No performance/profitability claim or threshold change.
