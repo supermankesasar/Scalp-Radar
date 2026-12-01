@@ -45,3 +45,8 @@ jobs:
       - run: node node_runtime/native_shadow.test.mjs
       - run: node node_runtime/shadow_journal.test.mjs
       - run: node node_runtime/preview_ui.test.mjs
+
+      - run: node node_runtime/wasm_engine.test.mjs
+      - run: node node_runtime/wasm_engine.test.mjs
+        env:
+          SCANNER_COMPUTE_ENGINE: js
