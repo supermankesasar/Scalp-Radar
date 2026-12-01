@@ -1,5 +1,8 @@
 # CURRENT HANDOFF — 30 November 2026 — R12 / P1–P7 acceleration
 
+**LATEST CHECKPOINT:** [1 Dec 2026 closing-chat handoff](HANDOFF_2026-12-01.md). Read first; supersedes older operational status where explicitly stated. Full prior context retained below.
+
+
 Read this first after INDEX; check actual main/PR status and code before making any claim. This is a summarized durable handoff, not chat transcript. User instructs ALL subsequent chats to read Knowledge Base and current source, proactively consolidate every new decision, formula, research (including negative outcomes), bug, implementation, test and remaining limitation into relevant KB documents. Do not merely link chat or paste it turn-by-turn. Do not redo completed experiments without methodological reason. Keep exact units, thresholds, source/receipt timing, versions, evidence type, operational implications and next work. User approves accelerating P1–P7 now (Money Flow, MEXC, full dataset, process separation, SSE, adaptive depth); avoid unnecessary repeated confirmation. This is approval to implement, not a claim of completed validation or permission for automated orders. P8 WhatsApp not authorized for deployment. Preserve manual-only use, R08 default, SQLite location, historical evidence and P0.1 non-overwriting manual backup/recovery; no P0.2 resurrection.
 
 ## Read order and research evidence

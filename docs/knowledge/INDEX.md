@@ -1,5 +1,8 @@
 # Scalp Radar — Knowledge Base Index
 
+**LATEST SESSION — [1 Dec 2026 Hybrid V2 / Gemini Round 5 handoff](HANDOFF_2026-12-01.md).** Read this immediately after INDEX, before older release notes; verify actual main and linked branch evidence.
+
+
 Updated: 2026-11-26. Scope: consolidated knowledge with research provenance; **not** a trading recommendation or deployment approval.
 
 ## Latest handoff — read first
