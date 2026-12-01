@@ -97,8 +97,9 @@ function copyText(text,container){
 function candidateText(items){return ['SCALP RADAR | R08 SHADOW (BUKAN SINYAL PRODUKSI)',...items.map(x=>x.key+' | '+x.side+' | score '+x.score+' | close '+fmt(x.price)+' | '+new Date(x.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB | '+x.tags.join(', ')),'Belum lolos entry gate, tanpa probabilitas atau jaminan target.'].join('\n');}
 function renderDiagnostics(s){
  const root=$('shadowDiagnostics'),c=s.cycle,m=node('div','');m.className='metrics';
- m.append(metric('Universe Binance',s.universe??0),metric('Window cache',s.cacheWindows??0),metric('WS ACK',s.connections??0),metric('WS closed',s.wsClosed??0),metric('REST warmup',s.restCalls??0),metric('REST error',s.restErrors??0));
+ m.append(metric('Universe Binance',s.universe??0),metric('Window cache',s.cacheWindows??0),metric('WS ACK',s.connections??0),metric('WS closed',s.wsClosed??0),metric('REST warmup',s.restCalls??0),metric('REST error',s.restErrors??0),metric('Compute',s.computeEngine??'—'),metric('Worker ms',s.computeMs==null?'—':Math.round(s.computeMs)),metric('Dispatch ms',s.dispatchMs==null?'—':Math.round(s.dispatchMs)),metric('Worker error',s.computeErrors??0));
  root.replaceChildren(m,node('p',s.journalError?'Journal error: '+s.journalError:s.journalEnabled?'Journal terisolasi aktif':'Journal belum dikonfigurasi (RAM saja)'));
+ const e=s.earlyCycle;if(e){const a=node('div','');a.className='metrics';a.append(metric('R11 1m evaluated',e.evaluated+'/'+e.universe),metric('R12 candle flow',e.flowCount),metric('Active research',e.activeCount));root.append(node('h3','R11 / R11.1 / R11.2 shadow'),node('p','Closed 1m research · book/tape unavailable · no READY without fresh quote/spread'),a);for(const [name,counts] of Object.entries(e.states)){const b=node('div','');b.className='metrics';for(const [k,v] of Object.entries(counts))b.append(metric(name+' '+k,v));root.append(b);}}
  if(c){const rs=node('div','');rs.className='metrics';for(const [k,v] of Object.entries(c.reasons))rs.append(metric(k,v));root.append(node('h3','Alasan evaluasi siklus terakhir'),rs);}
 }
 function candidateActions(x){const actions=node('div','');actions.className='toolbar';const chart=node('button','Chart'),copy=node('button','Salin');chart.type=copy.type='button';chart.onclick=()=>detail(x.key,'5m');copy.onclick=()=>{$('copyResult').replaceChildren();copyText(candidateText([x]),$('copyResult'));};actions.append(chart,copy);return actions;}
@@ -125,19 +126,23 @@ async function history(){
  const root=$('shadowHistory');root.textContent='Memuat…';try{const res=await fetch('/api/shadow/history',{cache:'no-store'}),d=await res.json();if(!res.ok)throw Error(d.error||'History unavailable');root.replaceChildren();if(!d.enabled){root.textContent='Journal belum dikonfigurasi.';return;}if(!d.cycles.length){root.textContent='Belum ada siklus tersimpan.';return;}for(const c of d.cycles){const item=node('details',''),title=node('summary',new Date(c.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · '+c.evaluated+'/'+c.universe+' dievaluasi · '+c.candidateDirections+' kandidat');item.className='journal-entry';item.append(title,node('pre',candidateText(c.top10)));root.append(item);}}catch(e){root.textContent='Riwayat gagal: '+e.message;}
 }
 $('historyBtn').addEventListener('click',history);
+function applyShadow(s){const id=String(s.enabled)+'/'+(s.cycle?.cutoff??'warmup')+'/'+Boolean(s.cycle&&s.at-s.cycle.cutoff>330000);renderDiagnostics(s);if(id!==lastShadowRender){renderShadow(s);lastShadowRender=id;}}
 async function pollShadow(){
  if(shadowBusy)return;shadowBusy=true;
- try{const r=await fetch('/api/shadow',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json(),id=String(s.enabled)+'/'+(s.cycle?.cutoff??'warmup')+'/'+Boolean(s.cycle&&s.at-s.cycle.cutoff>330000);renderDiagnostics(s);if(id!==lastShadowRender){renderShadow(s);lastShadowRender=id;}}catch(e){lastShadowRender=null;renderShadow({enabled:false});$('radarState').textContent='Status shadow tidak tersedia: '+e.message;$('shadowDiagnostics').textContent='API shadow offline';}finally{shadowBusy=false;}
+ try{const r=await fetch('/api/shadow',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);applyShadow(await r.json());}catch(e){lastShadowRender=null;renderShadow({enabled:false});$('radarState').textContent='Status shadow tidak tersedia: '+e.message;$('shadowDiagnostics').textContent='API shadow offline';}finally{shadowBusy=false;}
 }
+function applyMarket(data){state=data;const h=state.health;
+ $('health').textContent='MEXC '+state.counts.MEXC+' · REST '+(h.MEXC.tickerOk?'OK':h.MEXC.tickerError||'warmup')+' · WS '+(h.MEXC.ws?.connected?'connected':'offline')+' / decoded '+(h.MEXC.ws?.decoded||0)+' | Binance '+state.counts.BINANCE+' · '+(h.BINANCE.tickerOk?'OK':h.BINANCE.tickerError||'warmup');$('marketNotice').textContent='MEXC '+(h.MEXC.tickerOk?'REST OK':'REST belum siap')+' · Binance '+(h.BINANCE.tickerOk?'REST OK':'REST belum siap')+' · '+state.rows.filter(x=>x.price!=null).length+' rute harga tersedia';render();}
 async function poll(){
  if(busy)return;busy=true;
- try{const r=await fetch('/api/market',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);state=await r.json();const h=state.health;
- $('health').textContent='MEXC '+state.counts.MEXC+' · REST '+(h.MEXC.tickerOk?'OK':h.MEXC.tickerError||'warmup')+' · WS '+(h.MEXC.ws?.connected?'connected':'offline')+' / decoded '+(h.MEXC.ws?.decoded||0)+' | Binance '+state.counts.BINANCE+' · '+(h.BINANCE.tickerOk?'OK':h.BINANCE.tickerError||'warmup');$('marketNotice').textContent='MEXC '+(h.MEXC.tickerOk?'REST OK':'REST belum siap')+' · Binance '+(h.BINANCE.tickerOk?'REST OK':'REST belum siap')+' · '+state.rows.filter(x=>x.price!=null).length+' rute harga tersedia';render();
+ try{const r=await fetch('/api/market',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);applyMarket(await r.json());
  }catch(e){state=null;$('health').textContent='Preview server offline: '+e.message;$('marketNotice').textContent='Market API offline: '+e.message;$('rows').replaceChildren();$('screening').replaceChildren();$('count').textContent='—';}finally{busy=false;}
 }
 for(const e of document.querySelectorAll('[data-view]'))e.addEventListener('click',()=>changeView(e.dataset.view));
 for(const id of ['search','venue','asset','sortMarket'])$(id).addEventListener('input',()=>{marketPage=0;render();});
 $('prevPage').onclick=()=>{marketPage--;render();};$('nextPage').onclick=()=>{marketPage++;render();};
 $('copyTop3').onclick=()=>{$('copyResult').replaceChildren();copyText(candidateText(activeCandidates.slice(0,3)),$('copyResult'));};$('copyTop10').onclick=()=>{$('copyResult').replaceChildren();copyText(candidateText(activeCandidates),$('copyResult'));};
-$('closeDetail').onclick=()=>{token++;$('detailPanel').hidden=true;};poll();setInterval(poll,5000);pollShadow();setInterval(pollShadow,5000);
+$('closeDetail').onclick=()=>{token++;$('detailPanel').hidden=true;};let sseLast=0,source=null;poll();pollShadow();
+if(typeof EventSource!=='undefined'){source=new EventSource('/api/events');source.onmessage=e=>{try{const d=JSON.parse(e.data);applyMarket(d.market);applyShadow(d.shadow);sseLast=Date.now();}catch{sseLast=0;}};source.onerror=()=>{sseLast=0;};}
+setInterval(()=>{if(Date.now()-sseLast>10000){poll();pollShadow();}},5000);
 </script></body></html>
