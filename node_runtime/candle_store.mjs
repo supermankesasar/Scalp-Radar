@@ -38,10 +38,10 @@ export function loadWindow(db,key,tf,now){
  const [step,count]=LIMITS[tf],end=Math.floor(now/step)*step-1;
  let rows;try{rows=JSON.parse(row.payload);}catch{return [];}
  if(!Array.isArray(rows)||rows.length>count)return [];
- return rows.filter(r=>Number.isSafeInteger(r.time)&&r.time%step===0&&r.closeTime===r.time+step-1&&r.closeTime<=end&&r.closeTime>=end-(count-1)*step&&Number.isFinite(r.receivedAt)&&r.receivedAt<=now&&r.receivedAt>=r.closeTime&&[r.open,r.high,r.low,r.close].every(x=>Number.isFinite(x)&&x>0)&&r.low<=Math.min(r.open,r.close)&&r.high>=Math.max(r.open,r.close)&&[r.volume,r.quoteVolume,r.tradeCount,r.takerBuyQuote].every(x=>Number.isFinite(x)&&x>=0)&&r.takerBuyQuote<=r.quoteVolume).map(r=>({...r,checkpointReceivedAt:r.receivedAt,source:'NODE_CHECKPOINT'}));
+ return rows.filter(r=>Number.isSafeInteger(r.time)&&r.time%step===0&&r.closeTime===r.time+step-1&&r.closeTime<=end&&r.closeTime>=end-(count-1)*step&&Number.isFinite(r.receivedAt)&&r.receivedAt<=now&&r.receivedAt>=r.closeTime&&[r.open,r.high,r.low,r.close].every(x=>Number.isFinite(x)&&x>0)&&r.low<=Math.min(r.open,r.close)&&r.high>=Math.max(r.open,r.close)&&[r.volume,r.quoteVolume,r.tradeCount,r.takerBuyQuote].every(x=>Number.isFinite(x)&&x>=0)&&r.takerBuyQuote<=r.quoteVolume).map(r=>({...r,checkpointReceivedAt:r.checkpointReceivedAt??r.receivedAt,source:'NODE_CHECKPOINT'}));
 }
 export function saveWindows(db,entries,now=Date.now()){
- if(!Array.isArray(entries)||entries.length>12)throw Error('Checkpoint batch too large');
+ if(!Array.isArray(entries)||entries.length>32)throw Error('Checkpoint batch too large');
  const put=db.prepare('INSERT INTO candle_windows VALUES(?,?,?,?) ON CONFLICT(instrument,tf) DO UPDATE SET saved_at=excluded.saved_at,payload=excluded.payload');
  db.exec('BEGIN IMMEDIATE');
  try{for(const {key,tf,rows} of entries){if(!valid(key,tf)||!Array.isArray(rows)||rows.length>LIMITS[tf][1])throw Error('Invalid candle checkpoint');put.run(key,tf,now,JSON.stringify(rows));}db.exec('COMMIT');return entries.length;}catch(e){db.exec('ROLLBACK');throw e;}
