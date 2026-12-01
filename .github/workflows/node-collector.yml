@@ -57,3 +57,5 @@ jobs:
 
       - run: node node_runtime/research_integration.test.mjs
       - run: node --check node_runtime/export_daily.mjs
+
+      - run: node node_runtime/database_location.test.mjs
