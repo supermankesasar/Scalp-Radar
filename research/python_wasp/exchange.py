@@ -12,7 +12,7 @@ class PublicClient:
         self.exchange.has["fetchCurrencies"] = False
         self.markets = None
 
-    def fetch(self, symbol, timeframe):
+    def market(self, symbol):
         if self.markets is None:
             self.markets = self.exchange.load_markets()
         market = self.markets.get(symbol)
@@ -20,7 +20,11 @@ class PublicClient:
                               and market.get("quote") == "USDT" and market.get("settle") == "USDT"
                               and market.get("active") is True):
             raise ValueError("Exact active linear USDT perpetual required")
-        rows = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=300)
+        return market
+
+    def fetch(self, symbol, timeframe, limit=300):
+        market = self.market(symbol)
+        rows = self.exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
         receipt_ms = time.time_ns() // 1_000_000
         return rows, receipt_ms, {"exchange":self.venue,"symbol":symbol,"rawSymbol":market.get("id"),
                                  "contractSize":market.get("contractSize"),"source":"CCXT_PUBLIC_REST",
@@ -28,3 +32,11 @@ class PublicClient:
 
 def fetch_public(venue, symbol, timeframe):
     return PublicClient(venue).fetch(symbol,timeframe)
+
+def native_binance(client, symbol, limit=400):
+    """CCXT transport for native USD-M rows, retaining actual quote/taker/count fields."""
+    if client.venue != "binanceusdm":
+        raise ValueError("Binance native schema only")
+    market=client.market(symbol)
+    raw=client.exchange.fapiPublicGetKlines({"symbol":market["id"],"interval":"1m","limit":limit})
+    return raw,time.time_ns()//1_000_000
