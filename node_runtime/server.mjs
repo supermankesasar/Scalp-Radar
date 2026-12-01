@@ -8,6 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 import {monitorEventLoopDelay} from 'node:perf_hooks';
 import {COMPUTE_ENGINE} from './scan_math.mjs';
+import {resolveNodeLocation} from './database_location.mjs';
 const html=readFileSync(new URL('./preview.html',import.meta.url));
 function openBrowser(url){
  if(process.platform!=='win32'||process.env.SCANNER_NODE_OPEN_BROWSER!=='1')return;
@@ -56,6 +57,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const monitor=new MarketMonitor(undefined,{websocket:true}),cache=new CandleCache(monitor.rest);
  const enabled=process.env.SCANNER_NODE_SHADOW==='1';
  let journal=null;
+ if(enabled&&process.env.SCANNER_NODE_FOLLOW_LEGACY==='1'){const location=resolveNodeLocation();process.env.SCANNER_NODE_SHADOW_DB=location.db;console.log('Existing database (untouched): '+location.legacy);console.log('Node journal: '+location.db);}
  if(enabled&&process.env.SCANNER_NODE_SHADOW_DB){const {ShadowJournal}=await import('./shadow_journal.mjs');journal=new ShadowJournal(process.env.SCANNER_NODE_SHADOW_DB);}
  const shadow=new NativeShadow(monitor,{enabled,journal});
  const server=buildServer(monitor,cache,shadow);
