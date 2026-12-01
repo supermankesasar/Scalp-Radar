@@ -61,3 +61,5 @@ jobs:
       - run: node node_runtime/database_location.test.mjs
 
       - run: node node_runtime/database_migration.test.mjs
+
+      - run: node node_runtime/legacy_seed.test.mjs
