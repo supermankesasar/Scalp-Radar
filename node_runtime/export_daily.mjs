@@ -1,10 +1,11 @@
 // Read-only native export: all observations in a fixed 24h snapshot, JSONL, not legacy export parity.
 import {DatabaseSync} from 'node:sqlite';
-import {createWriteStream,existsSync,statSync,linkSync,rmSync,openSync} from 'node:fs';
+import {createWriteStream,existsSync,statSync,linkSync,rmSync,openSync,mkdirSync} from 'node:fs';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
-import {basename,resolve} from 'node:path';
+import {basename,resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {resolveNodeLocation} from './database_location.mjs';
 export async function exportDaily(path,dest,end=Date.now()){
  if(!path||basename(path).toLowerCase()!=='node-shadow.sqlite3'||!existsSync(path)||!statSync(path).isFile())throw Error('Existing dedicated Node database required');
  if(!Number.isSafeInteger(end)||end<=86400000)throw Error('Invalid end time');
@@ -29,4 +30,11 @@ export async function exportDaily(path,dest,end=Date.now()){
   linkSync(tmp,out);rmSync(tmp);owned=false;return counts;
  }finally{if(stream){stream.destroy();}db.close();if(owned)try{rmSync(tmp,{force:true});}catch{}}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const [, ,db,out]=process.argv;if(!db||!out){console.error('Usage: node export_daily.mjs NODE_DB OUTPUT.jsonl');process.exitCode=2;}else try{console.log(await exportDaily(db,out));}catch(e){console.error(e.message);process.exitCode=1;}}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  let [, ,db,out]=process.argv;
+  if(!db&&!out){const loc=resolveNodeLocation();db=loc.db;mkdirSync(loc.exports,{recursive:true});out=join(loc.exports,'node-daily-'+new Date().toISOString().replace(/[:.]/g,'-')+'.jsonl');}
+  if(!db||!out)throw Error('Usage: node export_daily.mjs [NODE_DB OUTPUT.jsonl]');
+  console.log('Database: '+db);console.log('Export: '+out);console.log(await exportDaily(db,out));
+ }catch(e){console.error(e.message);process.exitCode=1;}
+}
