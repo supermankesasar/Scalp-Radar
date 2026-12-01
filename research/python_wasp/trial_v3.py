@@ -161,10 +161,10 @@ def main():
         def decide(b,cut):
             e=event(b,cut);st=stores[b];sync(st,feed,ids[b])
             now=clock.now();kind=st.state(cut)
-            if now>min(cut+DEADLINE,deadline):return dict(e,reason="DEADLINE",source=kind)
+            if now>=min(cut+DEADLINE,deadline):return dict(e,reason="DEADLINE",source=kind)
             if not clock.healthy():return dict(e,reason="CLOCK_UNCERTAIN")
             raw=st.window(cut,now)
-            if raw is None:return dict(e,reason="UNVERIFIED_WINDOW",source=kind)
+            if raw is None:return dict(e,reason="BOOTSTRAP_INCOMPLETE" if b in boot_errors else "UNVERIFIED_WINDOW",source=kind)
             stamp=st.signature(cut,now)
             t=time.perf_counter()
             try:
@@ -266,7 +266,7 @@ def main():
                 counts["WAIT"]+=len(missed)
                 row={"cycle":cycles,"cutoff_ms":cut,"events":missed,"coverage":{"planned":len(planned),
                      "eligible":len(ids),"ws_final":None},"counts":dict(counts),"phase":"OVERRUN"}
-                with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(row).decode()+"\\n")
+                with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(row).decode()+"\n")
                 publish(row);cut+=STEP
         time.sleep(max(0,end-time.monotonic()))
     except KeyboardInterrupt:failure="USER_STOP"
