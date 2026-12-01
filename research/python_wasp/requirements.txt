@@ -3,3 +3,7 @@ numpy>=1.26,<3
 pandas>=2.2,<4
 TA-Lib>=0.6.5,<0.7
 ccxt>=4.4,<5
+
+websockets==15.0.1
+protobuf>=5.29,<7
+psutil>=6,<9

@@ -87,3 +87,5 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 
 ## Python + Wasp stack candidate (opt-in PC trial)
 [PYTHON_WASP_STACK.md](PYTHON_WASP_STACK.md) — isolated Python/Pandas/TA-Lib/CCXT diagnostic and Wasp snapshot UI overlay; PR24 merged, first user-PC trial audited (240/240, candle scheduling lag); no production filter switch or signal validation.
+
+[Hybrid V2](PYTHON_WASP_STACK.md#hybrid-v2--user-approved-15-minute-trial-binance-primary-1-dec-2026) — Binance primary, 15-minute trial, bounded WS/REST and partial formula parity.

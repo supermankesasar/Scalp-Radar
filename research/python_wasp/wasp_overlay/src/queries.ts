@@ -1,25 +1,19 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { GetPreview } from "wasp/server/operations";
-
-export type Preview = {
-  schema: string; status: string; source: string; exchange: string; symbol: string;
-  timeframe: string; asof_ms: number; generated_ms: number; close_ms_exclusive: number;
-  close: number; barCount: number; signalAvailable: boolean;
-  indicators: { talib: Record<string, number | null>; legacy: Record<string, number | null>;
-    delta: Record<string, number | null>; return1Pct: number };
+import type { GetPreview, GetHybridStatus } from "wasp/server/operations";
+type Event={exchange:string;symbol:string;status:string;source?:string;age_ms?:number;compute_ms?:number;reason?:string;snapshot?:{close:number}};
+type HybridStatus={schema:string;status:string;primary:string;signalAvailable:boolean;cycle?:number;cutoff_ms?:number;counts:Record<string,number>;events:Event[];resources?:Record<string,number>;ws?:{counts:Record<string,number>}};
+async function readLocal(name:string, max:number){
+  const path=process.env[name];if(!path||!isAbsolute(path))throw new Error("Snapshot path not configured");
+  const info=await stat(path);if(!info.isFile()||info.size>max)throw new Error("Invalid snapshot");
+  const raw=await readFile(path,"utf8");if(raw.length>max)throw new Error("Invalid snapshot");return JSON.parse(raw);
+}
+export const getPreview: GetPreview<void, unknown> = async () => {
+  const d=await readLocal("SCANNER_WASP_PREVIEW",128000);
+  if(d.schema!=="python-wasp-preview-v1"||d.signalAvailable!==false)throw new Error("Invalid preview");return d;
 };
-
-export const getPreview: GetPreview<void, Preview> = async () => {
-  const path = process.env.SCANNER_WASP_PREVIEW;
-  if (!path || !isAbsolute(path)) throw new Error("Preview path not configured");
-  const info = await stat(path);
-  if (!info.isFile() || info.size > 128000) throw new Error("Invalid preview");
-  const raw = await readFile(path, "utf8");
-  if (raw.length > 128000) throw new Error("Invalid preview");
-  const data = JSON.parse(raw);
-  if (data.schema !== "python-wasp-preview-v1" || data.status !== "DIAGNOSTIC_ONLY"
-      || data.signalAvailable !== false || !data.indicators?.talib
-      || !Number.isFinite(data.asof_ms)) throw new Error("Invalid preview schema");
-  return data as Preview;
+export const getHybridStatus: GetHybridStatus<void,HybridStatus> = async () => {
+  const d=await readLocal("SCANNER_WASP_V2",4000000);
+  if(d.schema!=="hybrid-v2-status"||d.signalAvailable!==false||!Array.isArray(d.events)||d.events.length>28)throw new Error("Invalid status");
+  return d as HybridStatus;
 };
