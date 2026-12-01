@@ -1,5 +1,5 @@
 // Shared Node runtime/export location; honor the existing Python location contract.
-import {existsSync,statSync} from 'node:fs';
+import {existsSync,statSync,realpathSync} from 'node:fs';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join,dirname,resolve,isAbsolute,basename} from 'node:path';
@@ -20,6 +20,7 @@ export function resolveNodeLocation({env=process.env,checkout=root,home=homedir(
  if(!isFile(legacy))throw Error('Existing Scalp Radar database missing; reconnect drive or check SCANNER_DB/database-location.json: '+legacy);
  const db=env.SCANNER_NODE_SHADOW_DB?resolve(env.SCANNER_NODE_SHADOW_DB):join(dirname(legacy),'node-shadow.sqlite3');
  if(basename(db).toLowerCase()!=='node-shadow.sqlite3')throw Error('Use dedicated node-shadow.sqlite3; legacy schema cannot be written by Node yet');
+ if(resolve(db)===resolve(legacy)||(isFile(db)&&realpathSync(db)===realpathSync(legacy)))throw Error('Node journal must not be the legacy database');
  const previous=join(local,'ScalpRadarNode','data','node-shadow.sqlite3');
  if(resolve(previous)!==resolve(db)&&isFile(previous))throw Error('Previous Node journal exists at '+previous+'; stop Node, preserve that DB and WAL, then migrate explicitly to '+db+' or set SCANNER_NODE_SHADOW_DB to the previous path. No automatic merge.');
  return {legacy,db,exports:join(dirname(dirname(db)),'exports')};
