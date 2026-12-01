@@ -144,12 +144,16 @@ def main():
                 cycles+=1
                 # Each venue owns a separate CCXT client/thread. Binance never waits to compute on MEXC.
                 futures=[pool.submit(l.cycle,cut,feed) for l in lanes]
-                events=[e for f in futures for e in f.result()]
+                primary=futures[0].result()
+                # Publish the primary venue first: MEXC latency must not block Binance UI.
+                publish({"cycle":cycles,"cutoff_ms":cut,"events":primary,"routes":routes(primary),
+                    "ws":feed.status(),"phase":"PRIMARY_PUBLISHED"})
+                events=primary+futures[1].result()
                 for e in events:counts[e["exchange"]+":"+e["status"]]+=1
                 ws=feed.status();resources={"processCpuPct":proc.cpu_percent(None),"rssBytes":proc.memory_info().rss,"systemCpuPct":psutil.cpu_percent(None),"systemRamPct":psutil.virtual_memory().percent}
                 cycle={"cycle":cycles,"cutoff_ms":cut,"published_ms":now_ms(),"events":events,"routes":routes(events),"resources":resources,"ws":ws}
                 with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(cycle).decode()+"\n")
-                publish({**cycle,"counts":dict(counts)})
+                publish({**cycle,"counts":dict(counts),"phase":"CYCLE_COMPLETE"})
                 print("Cycle",cycles,"coverage",dict(Counter(e["exchange"]+":"+e["status"] for e in events)),"WS",ws["counts"],flush=True)
                 cut+=STEP
                 while cut+OFFSET<now_ms():
