@@ -25,8 +25,11 @@ echo Node shadow: public market, Binance R08 formula only, MEXC price preview.
 echo Tidak menulis database produksi, tidak menjalankan order, bukan sinyal produksi.
 echo Buka http://127.0.0.1:8799
 set "SCANNER_NODE_SHADOW=1"
+set "SCANNER_NODE_OPEN_BROWSER=1"
 set "SCANNER_NODE_PORT=8799"
+echo Menunggu SERVER READY sebelum browser dibuka...
 node node_runtime\server.mjs
 set "RESULT=%errorlevel%"
+echo Node berhenti, exit code: %RESULT%
 pause
 exit /b %RESULT%
