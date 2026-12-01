@@ -47,17 +47,18 @@ export function wsClosedBar(event,receivedAt){
  return {key:'BINANCE:'+e.s,tf:k.i,row};
 }
 export class NativeShadow{
- constructor(monitor,{enabled=false,journal=null,legacyPath=null}={}){
-  this.monitor=monitor;this.enabled=enabled;this.legacyPath=legacyPath;this.seedWorker=null;this.seedQueue=[];this.seedJob=null;this.seedId=0;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0,seedRows:0,seedWindows:0,seedDone:0,seedErrors:0,restBars:0};
-  if(this.enabled)this.startComputeWorker();
+ constructor(monitor,{enabled=false,journal=null,legacyPath=null,cachePath=null}={}){
+  this.monitor=monitor;this.enabled=enabled;this.legacyPath=legacyPath;this.cachePath=cachePath;this.cacheWriter=null;this.cacheDirty=new Map();this.cacheWriteJob=null;this.cacheWriteId=0;this.seedWorker=null;this.seedQueue=[];this.seedJob=null;this.seedId=0;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0,seedRows:0,seedWindows:0,seedDone:0,seedErrors:0,restBars:0,cacheSaved:0,cacheSaveErrors:0};
+  if(this.enabled){this.startComputeWorker();if(this.cachePath)this.startCacheWriter();}
  }
  cacheKey(key,tf){return key+':'+tf;}
  rows(key,tf){return this.cache.get(this.cacheKey(key,tf))||[];}
  merge(key,tf,rows){
   if(!this.symbolSet.has(key)||!TF[tf])return;
   const id=this.cacheKey(key,tf),old=this.rows(key,tf),by=new Map(old.map(x=>[x.time,x]));
-  for(const r of rows){const prev=by.get(r.time);if(!prev||(prev.source==='LEGACY_ARCHIVE'&&r.source==='WS'))by.set(r.time,r);}
+  for(const r of rows){const prev=by.get(r.time);if(!prev||(!validOHLC(prev)||!validFlow(prev))||(prev.source==='LEGACY_ARCHIVE'&&r.source==='WS'))by.set(r.time,r);}
   this.cache.set(id,[...by.values()].sort((a,b)=>a.time-b.time).slice(-TF[tf][1]));
+  if(this.cacheWriter&&rows.some(r=>r.source==='WS'||r.source==='REST'))this.cacheDirty.set(id,{key,tf});
  }
  resetSockets(){
   this.generation++;
@@ -75,7 +76,7 @@ export class NativeShadow{
   const signature=symbols.join(',');
   if(signature===this.signature)return;
   this.resetSockets();this.signature=signature;this.symbols=symbols;this.symbolSet=new Set(symbols);this.cursor=0;this.startSeed();
-  for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key))this.cache.delete(id);}
+  for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key)){this.cache.delete(id);this.cacheDirty.delete(id);}}
   const raw=symbols.map(x=>x.slice(8).toLowerCase()),gen=this.generation;
   const g=[...chunks(raw,60).map(x=>x.map(s=>s+'@kline_1m')),...chunks(raw,45).map(x=>x.flatMap(s=>['5m','15m','1h','4h'].map(tf=>s+'@kline_'+tf)))];
   g.forEach((streams,i)=>this.later(()=>this.connect(streams,gen,0),i*400,gen));
@@ -98,11 +99,24 @@ export class NativeShadow{
   ws.addEventListener('error',()=>{try{ws.close();}catch{end();}});
   ws.addEventListener('close',end);
  }
+ startCacheWriter(){
+  let w;try{w=new Worker(new URL('./candle_store.mjs',import.meta.url),{workerData:{path:this.cachePath}});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);return;}
+  this.cacheWriter=w;
+  const fail=e=>{if(this.cacheWriter!==w)return;this.cacheWriter=null;this.cacheWriteJob=null;this.cacheDirty.clear();this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e?.message||e).slice(0,160);void w.terminate();};
+  w.on('error',fail);w.on('exit',code=>fail('Cache writer exit '+code));
+  w.on('message',m=>{if(this.cacheWriter!==w)return;if(m.error){fail(m.error);return;}if(m.id===this.cacheWriteJob){this.cacheWriteJob=null;this.stats.cacheSaved+=m.count;}});
+ }
+ flushCache(now){
+  if(!this.cacheWriter||this.cacheWriteJob||!this.cacheDirty.size||now-cut(now,'1m')<17000)return;
+  const entries=[];for(const [id,{key,tf}] of this.cacheDirty){this.cacheDirty.delete(id);entries.push({key,tf,rows:this.rows(key,tf)});if(entries.length>=12)break;}
+  const id=++this.cacheWriteId;this.cacheWriteJob=id;
+  try{this.cacheWriter.postMessage({id,entries});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);this.cacheWriteJob=null;for(const item of entries)this.cacheDirty.set(this.cacheKey(item.key,item.tf),{key:item.key,tf:item.tf});}
+ }
  startSeed(){
   const prior=this.seedWorker;this.seedWorker=null;this.seedJob=null;if(prior)void prior.terminate();
   this.seedQueue=this.legacyPath?this.symbols.map(x=>x.slice(8)):[];this.stats.seedDone=0;this.stats.seedRows=0;this.stats.seedWindows=0;
   if(!this.seedQueue.length)return;
-  let worker;try{worker=new Worker(new URL('./legacy_seed.mjs',import.meta.url),{workerData:{path:this.legacyPath}});}catch(e){this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);return;}
+  let worker;try{worker=new Worker(new URL('./legacy_seed.mjs',import.meta.url),{workerData:{path:this.legacyPath,cachePath:this.cachePath}});}catch(e){this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);return;}
   this.seedWorker=worker;
   const fail=e=>{if(this.seedWorker!==worker)return;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e?.message||e).slice(0,160);void worker.terminate();};
   worker.on('error',fail);worker.on('exit',code=>fail('Seed worker exit '+code));
@@ -111,7 +125,7 @@ export class NativeShadow{
    if(m.error){fail(m.error);return;}
    if(m.id!==this.seedJob?.id)return;
    const job=this.seedJob;this.seedJob=null;
-   for(const item of m.entries){this.merge(item.key,item.tf,item.rows);this.stats.seedRows+=item.rows.length;this.stats.seedWindows++;}
+   for(const item of m.entries){this.merge(item.key,item.tf,item.rows.map(r=>({...r,receivedAt:Date.now()})));this.stats.seedRows+=item.rows.length;this.stats.seedWindows++;}
    this.stats.seedDone+=job.count;
    if(!this.seedQueue.length){this.seedWorker=null;void worker.terminate();}
   });
@@ -188,12 +202,12 @@ export class NativeShadow{
  }
  tick(now=Date.now()){
   if(!this.enabled||this.stopped)return;
-  this.sync();this.scan(now);this.seedTick(now);void this.warmup(now);
+  this.sync();this.scan(now);this.seedTick(now);this.flushCache(now);void this.warmup(now);
  }
  snapshot(now=Date.now()){
-  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,seedActive:!!this.seedWorker,seedTotal:this.legacyPath?this.symbols.length:0,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,earlyPersisted:!!this.earlyPersisted,earlyJournalError:this.earlyJournalError??null,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,seedActive:!!this.seedWorker,seedTotal:this.legacyPath?this.symbols.length:0,cachePending:this.cacheDirty.size,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,earlyPersisted:!!this.earlyPersisted,earlyJournalError:this.earlyJournalError??null,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
  history(){return this.journal?this.journal.history():[];}
  earlyHistory(){return this.journal?this.journal.earlyHistory():[];}
- stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const sw=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];if(sw)void sw.terminate();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
+ stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const cw=this.cacheWriter;this.cacheWriter=null;this.cacheDirty.clear();if(cw)void cw.terminate();const sw=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];if(sw)void sw.terminate();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
 }
