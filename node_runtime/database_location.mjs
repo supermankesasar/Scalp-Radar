@@ -6,7 +6,7 @@ import {join,dirname,resolve,isAbsolute,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const isFile=p=>existsSync(p)&&statSync(p).isFile();
-export function resolveNodeLocation({env=process.env,checkout=root,home=homedir()}={}){
+export function resolveNodeLocation({env=process.env,checkout=root,home=homedir(),allowPrevious=false}={}){
  const local=env.LOCALAPPDATA||join(home,'.local','share'),app=join(local,'ScalpRadar'),cfg=join(app,'database-location.json');
  let legacy;
  if(env.SCANNER_DB)legacy=resolve(env.SCANNER_DB);
@@ -22,6 +22,10 @@ export function resolveNodeLocation({env=process.env,checkout=root,home=homedir(
  if(basename(db).toLowerCase()!=='node-shadow.sqlite3')throw Error('Use dedicated node-shadow.sqlite3; legacy schema cannot be written by Node yet');
  if(resolve(db)===resolve(legacy)||(isFile(db)&&realpathSync(db)===realpathSync(legacy)))throw Error('Node journal must not be the legacy database');
  const previous=join(local,'ScalpRadarNode','data','node-shadow.sqlite3');
- if(resolve(previous)!==resolve(db)&&isFile(previous))throw Error('Previous Node journal exists at '+previous+'; stop Node, preserve that DB and WAL, then migrate explicitly to '+db+' or set SCANNER_NODE_SHADOW_DB to the previous path. No automatic merge.');
- return {legacy,db,exports:join(dirname(dirname(db)),'exports')};
+ const marker=db+'.migration.json';
+ const fingerprint=p=>[p,p+'-wal'].map(f=>isFile(f)?[statSync(f).size,statSync(f).mtimeMs]:null);
+ let migrated=false;
+ if(isFile(db)&&isFile(marker)){try{const m=JSON.parse(readFileSync(marker,'utf8'));migrated=m.source===previous&&m.destination===db&&JSON.stringify(m.sourceFingerprint)===JSON.stringify(fingerprint(previous));}catch{}}
+ if(!allowPrevious&&!migrated&&resolve(previous)!==resolve(db)&&isFile(previous))throw Error('Previous Node journal exists at '+previous+'; stop Node, preserve that DB and WAL, then run MIGRATE-NODE-DATABASE.bat to migrate to '+db+' or set SCANNER_NODE_SHADOW_DB to the previous path. No automatic merge.');
+ return {legacy,db,exports:join(dirname(dirname(db)),'exports'),...(allowPrevious?{previous,marker,migrated,sourceFingerprint:fingerprint(previous)}:{})};
 }
