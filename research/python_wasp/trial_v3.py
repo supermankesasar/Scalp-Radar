@@ -3,7 +3,7 @@ import argparse
 from collections import Counter
 from datetime import datetime,timezone
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
-import threading,time,socket,webbrowser
+import threading,time,socket,webbrowser,re,subprocess
 from pathlib import Path
 import psutil
 from .exchange import PublicClient
@@ -79,14 +79,20 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--minutes",type=int,choices=range(1,16),default=15)
     p.add_argument("--no-browser",action="store_true")
+    p.add_argument("--run-id",help="Optional unique v3 timestamp ID from launcher")
     a=p.parse_args()
     for port in (8765,8766,8799,8801):
         with socket.socket() as s:
             s.settimeout(.3)
             if s.connect_ex(("127.0.0.1",port))==0:raise SystemExit("Stop other scanners, port "+str(port))
-    folder=Path("hybrid-trials")/datetime.now(timezone.utc).strftime("v3-%Y%m%dT%H%M%S_%fZ")
+    run_id=a.run_id or datetime.now(timezone.utc).strftime("v3-%Y%m%dT%H%M%S_%fZ")
+    if not re.fullmatch(r"v3-\d{8}T\d{6}_\d{6}Z",run_id):p.error("Invalid run ID")
+    folder=Path("hybrid-trials")/run_id
     folder.mkdir(parents=True)
     path=folder/"hybrid-v3-status.json";state={"schema":"hybrid-v3-status","status":"SETUP","signalAvailable":False,"events":[],"counts":{}}
+    try:
+        state["source_commit"]=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+    except (OSError,subprocess.CalledProcessError):state["source_commit"]=None
     lock=threading.Lock()
     def publish(data):
         with lock:state.update(data);atomic(path,state)
