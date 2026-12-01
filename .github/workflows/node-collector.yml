@@ -50,3 +50,5 @@ jobs:
       - run: node node_runtime/wasm_engine.test.mjs
         env:
           SCANNER_COMPUTE_ENGINE: js
+
+      - run: node node_runtime/shadow_compute_worker.test.mjs
