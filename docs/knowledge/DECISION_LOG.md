@@ -119,3 +119,6 @@ User explicitly permits validated changes to main without repeat confirmation, s
 
 ## 2 Dec 2026 — V3 full crypto universe trial
 User rejects 24/100/300 staged rollout and requests ALL eligible USDT futures now; excludes broad TradFi, mentions XAUUSD and major coins. Implement dynamic active crypto USDT perpetuals and explicitly allow active USDT gold contracts, separate cohort. No non-USDT or equity/index TradFi. Trial-only, max15m measurement; actual count not asserted; no production filter or database change. See PYTHON_WASP_STACK.md.
+
+## 2 Dec 2026 — Performance priority (USER-CHAT)
+User explicitly deprioritizes reducing RAM: available memory is sufficient. Prioritize faster calculation and shorter decision latency, bug discovery/fixes, data integrity and numerical parity, full-universe coverage and operational stability. Additional RAM for caching/preallocation/buffers or parallel processing is acceptable where measurable speed gains justify it; do not sacrifice correctness or completeness. Retain resource measurements and safeguards against unbounded growth; storage/archive efficiency is separate. Apply to Claude independent engineering audit and subsequent optimizations. No runtime change or benchmark claimed by this decision.
