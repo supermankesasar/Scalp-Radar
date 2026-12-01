@@ -1,6 +1,7 @@
 // Read-only legacy archive seeding. No writes, no Python process and no exchange requests.
 import {DatabaseSync} from 'node:sqlite';
 import {parentPort,workerData} from 'node:worker_threads';
+import {openStore,loadWindow} from './candle_store.mjs';
 export const WINDOWS={'1m':[60000,99],'5m':[300000,309],'15m':[900000,229],'1h':[3600000,229],'4h':[14400000,229]};
 const num=x=>(typeof x==='number'||typeof x==='string'&&x.trim()!=='')&&Number.isFinite(Number(x))?Number(x):null;
 export function decodeArchive(record,tf,anchor,observedAt){
@@ -31,13 +32,20 @@ export class ArchiveReader{
  close(){this.db.close();}
 }
 if(parentPort){
- let reader;try{reader=new ArchiveReader(workerData.path);}catch(e){parentPort.postMessage({error:String(e.message).slice(0,200)});parentPort.close();}
+ let reader,checkpoint=null,checkpointError=null;try{reader=new ArchiveReader(workerData.path);}catch(e){parentPort.postMessage({error:String(e.message).slice(0,200)});parentPort.close();}
+ if(reader&&workerData.cachePath){try{checkpoint=openStore(workerData.cachePath,{readOnly:true});}catch(e){checkpointError=String(e.message).slice(0,160);}}
  if(reader)parentPort.on('message',({id,symbols,now})=>{
   try{
    if(!Array.isArray(symbols)||symbols.length>12)throw Error('Seed batch limit');
-   const entries=[];
-   for(const symbol of symbols)for(const tf of Object.keys(WINDOWS)){const rows=reader.read(symbol,tf,now);if(rows.length)entries.push({key:'BINANCE:'+symbol,tf,rows});}
-   parentPort.postMessage({id,entries});
+   const entries=[];let checkpointRows=0,archiveRows=0;
+   for(const symbol of symbols)for(const tf of Object.keys(WINDOWS)){
+    const key='BINANCE:'+symbol,restored=loadWindow(checkpoint,key,tf,now),archive=reader.read(symbol,tf,now),by=new Map(archive.map(x=>[x.time,x]));
+    for(const row of restored)by.set(row.time,row);
+    checkpointRows+=restored.length;archiveRows+=archive.length;
+    const rows=[...by.values()].sort((a,b)=>a.time-b.time);
+    if(rows.length)entries.push({key,tf,rows});
+   }
+   parentPort.postMessage({id,entries,checkpointRows,archiveRows,checkpointError});
   }catch(e){parentPort.postMessage({id,error:String(e.message).slice(0,200)});}
  });
 }
