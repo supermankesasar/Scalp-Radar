@@ -59,3 +59,5 @@ jobs:
       - run: node --check node_runtime/export_daily.mjs
 
       - run: node node_runtime/database_location.test.mjs
+
+      - run: node node_runtime/database_migration.test.mjs
