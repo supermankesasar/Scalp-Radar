@@ -12,7 +12,7 @@
 <div class="section-head"><div><h2>Top 3 kandidat</h2><p>R08 formula shadow · Binance · bukan sinyal entry</p></div><button id="copyTop3" type="button" disabled>Salin Top3</button></div>
 <div id="topCards" class="cards"><div class="panel empty">Menunggu hasil evaluasi candle tertutup.</div></div>
 <div class="panel"><div class="section-head"><div><h2>Top 10 watchlist shadow</h2><p id="radarState">Warmup / menunggu data.</p></div><button id="copyTop10" type="button" disabled>Salin Top10</button></div><div id="radarCounts" class="metrics"></div><div id="shadow" class="empty">Belum ada hasil formula.</div><div id="copyResult" aria-live="polite"></div></div>
-<div class="notice">Potensi/Sudah Naik dan Turun produksi belum dipindahkan ke Node. Kandidat ini belum melalui entry gate atau tracking outcome. MEXC masih market preview.</div>
+<div class="panel"><div class="section-head"><div><h2>Early Radar · R11 / R11.1 / R11.2</h2><p id="earlyStatus">Menunggu siklus 1 menit.</p></div></div><div id="earlyCounts" class="metrics"></div><div id="earlyRows"></div></div><div class="panel"><h2>Readiness scanner</h2><p id="radarHealth">Menunggu universe dan cache.</p><div id="radarHealthCounts" class="metrics"></div></div><div class="notice">Potensi/Sudah Naik dan Turun produksi belum dipindahkan ke Node. Kandidat ini belum melalui entry gate atau tracking outcome. MEXC masih market preview.</div>
 </section>
 <section id="view-market" data-panel="market" hidden>
 <div class="panel"><div class="section-head"><div><h2>Market Watch</h2><p>Seluruh rute harga · MEXC utama, Binance sekunder/failover</p></div></div>
@@ -112,7 +112,7 @@ function renderShadow(s){
  const candidates=c.top10||[];activeCandidates=candidates.slice();
  $('radarState').textContent=new Date(c.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · '+c.evaluated+'/'+c.universe+' dievaluasi';
  counts.append(metric('Kandidat arah',c.candidateDirections),metric('Evaluasi siap',c.evaluated),metric('Top10 naik',candidates.filter(x=>x.side==='UP').length),metric('Top10 turun',candidates.filter(x=>x.side==='DOWN').length));
- if(!candidates.length){const e=node('div','Belum ada kandidat dari data yang siap.');e.className='panel empty';cards.append(e);root.textContent='Tidak ada kandidat formula pada siklus ini.';return;}
+ if(!candidates.length){const e=node('div',c.evaluated?'Sudah dievaluasi, tidak ada kandidat lolos gate.':'Belum ada pair dengan data lengkap.');e.className='panel empty';cards.append(e);root.textContent='Tidak ada kandidat formula pada siklus ini.';return;}
  $('copyTop3').disabled=$('copyTop10').disabled=false;
  for(const x of candidates.slice(0,3)){
   const card=node('article','');card.className='top-card '+(x.side==='UP'?'up-card':'down-card');
@@ -126,10 +126,31 @@ async function history(){
  const root=$('shadowHistory');root.textContent='Memuat…';try{const res=await fetch('/api/shadow/history',{cache:'no-store'}),d=await res.json();if(!res.ok)throw Error(d.error||'History unavailable');root.replaceChildren();if(!d.enabled){root.textContent='Journal belum dikonfigurasi.';return;}if(!d.cycles.length){root.textContent='Belum ada siklus tersimpan.';return;}for(const c of d.cycles){const item=node('details',''),title=node('summary',new Date(c.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB · '+c.evaluated+'/'+c.universe+' dievaluasi · '+c.candidateDirections+' kandidat');item.className='journal-entry';item.append(title,node('pre',candidateText(c.top10)));root.append(item);}}catch(e){root.textContent='Riwayat gagal: '+e.message;}
 }
 $('historyBtn').addEventListener('click',history);
-function applyShadow(s){const id=String(s.enabled)+'/'+(s.cycle?.cutoff??'warmup')+'/'+Boolean(s.cycle&&s.at-s.cycle.cutoff>330000);renderDiagnostics(s);if(id!==lastShadowRender){renderShadow(s);lastShadowRender=id;}}
+function renderEarly(s){
+ const e=s.earlyCycle,root=$('earlyRows'),counts=$('earlyCounts');root.replaceChildren();counts.replaceChildren();
+ if(!s.enabled||!e||!Number.isFinite(s.at)||s.at-e.cutoff>90000){$('earlyStatus').textContent=!s.enabled?'Scanner tidak aktif.':!e?'Menunggu siklus 1 menit.':'Siklus 1 menit sudah stale.';return;}
+ $('earlyStatus').textContent=e.evaluated+'/'+e.universe+' dievaluasi · '+e.activeCount+' aktivitas · bukan entry signal';
+ counts.append(metric('Dievaluasi',e.evaluated),metric('Aktivitas',e.activeCount),metric('Money flow',e.flowCount));
+ if(!e.evaluated){root.append(node('p','Belum ada window 1m yang memenuhi syarat.'));return;}
+ if(!e.active?.length){root.append(node('p','Data dievaluasi, belum ada setup R11.'));return;}
+ for(const item of e.active.slice(0,20)){
+  const row=node('div','');row.className='candidate';row.append(node('strong',item.key));
+  for(const [name,v] of Object.entries({R11:item.r11,'R11.1':item.r111,'R11.2':item.r112}))if(v)row.append(node('span',name+' '+v.state+' '+(v.direction||'—')+' · '+v.reason));
+  if(item.flow5?.tfi!=null)row.append(node('span','TFI 5m '+(item.flow5.tfi*100).toFixed(1)+'%'));
+  root.append(row);
+ }
+}
+function renderReadiness(s){
+ const c=s.cycle,e=s.earlyCycle,root=$('radarHealthCounts');root.replaceChildren();
+ $('radarHealth').textContent=!s.enabled?'Scanner tidak aktif.':s.universe===0?'Universe Binance belum tersedia.':s.seedActive?'Membaca history database lama.':s.computeErrors?'Worker error: '+(s.lastComputeError||'lihat System Health'):!c?'Menunggu cutoff R08 5 menit.':!c.evaluated?'R08 belum punya data lengkap.':!c.candidateDirections?'R08 sudah mengevaluasi data tetapi tidak ada kandidat yang lolos gate.':'R08 menghasilkan kandidat shadow.';
+ root.append(metric('Universe',s.universe??0),metric('Seed',(s.seedDone??0)+'/'+(s.seedTotal??0)),metric('WS closed',s.wsClosed??0),metric('R08 evaluated',c?.evaluated??'—'),metric('R11 evaluated',e?.evaluated??'—'));
+ for(const [reason,n] of Object.entries(c?.reasons||{}))if(reason!=='EVALUATED')root.append(metric('R08 '+reason,n));
+ for(const [reason,n] of Object.entries(e?.reasons||{}))root.append(metric('R11 '+reason,n));
+}
+function applyShadow(s){const id=String(s.enabled)+'/'+(s.cycle?.cutoff??'warmup')+'/'+Boolean(s.cycle&&s.at-s.cycle.cutoff>330000);renderDiagnostics(s);renderEarly(s);renderReadiness(s);if(id!==lastShadowRender){renderShadow(s);lastShadowRender=id;}}
 async function pollShadow(){
  if(shadowBusy)return;shadowBusy=true;
- try{const r=await fetch('/api/shadow',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);applyShadow(await r.json());}catch(e){lastShadowRender=null;renderShadow({enabled:false});$('radarState').textContent='Status shadow tidak tersedia: '+e.message;$('shadowDiagnostics').textContent='API shadow offline';}finally{shadowBusy=false;}
+ try{const r=await fetch('/api/shadow',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);applyShadow(await r.json());}catch(e){lastShadowRender=null;renderShadow({enabled:false});renderEarly({enabled:false});renderReadiness({enabled:false});$('radarState').textContent='Status shadow tidak tersedia: '+e.message;$('shadowDiagnostics').textContent='API shadow offline';}finally{shadowBusy=false;}
 }
 function applyMarket(data){state=data;const h=state.health;
  $('health').textContent='MEXC '+state.counts.MEXC+' · REST '+(h.MEXC.tickerOk?'OK':h.MEXC.tickerError||'warmup')+' · WS '+(h.MEXC.ws?.connected?'connected':'offline')+' / decoded '+(h.MEXC.ws?.decoded||0)+' | Binance '+state.counts.BINANCE+' · '+(h.BINANCE.tickerOk?'OK':h.BINANCE.tickerError||'warmup');$('marketNotice').textContent='MEXC '+(h.MEXC.tickerOk?'REST OK':'REST belum siap')+' · Binance '+(h.BINANCE.tickerOk?'REST OK':'REST belum siap')+' · '+state.rows.filter(x=>x.price!=null).length+' rute harga tersedia';render();}
