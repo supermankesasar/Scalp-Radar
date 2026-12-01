@@ -5,6 +5,8 @@ on:
       - 'research/node_collector/**'
       - 'node_runtime/**'
       - 'START-NODE-SHADOW.bat'
+      - 'START-NODE-WASM.bat'
+      - 'EXPORT-NODE-DAILY.bat'
       - 'index.html'
       - 'ui.js'
       - 'sw.js'
@@ -52,3 +54,6 @@ jobs:
           SCANNER_COMPUTE_ENGINE: js
 
       - run: node node_runtime/shadow_compute_worker.test.mjs
+
+      - run: node node_runtime/research_integration.test.mjs
+      - run: node --check node_runtime/export_daily.mjs
