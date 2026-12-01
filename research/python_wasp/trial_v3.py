@@ -1,4 +1,4 @@
-"""Isolated Binance clock/finality trial; 24 planned pairs, max 15 minutes."""
+"""All eligible Binance crypto/gold USDT perps; max 15 minutes after bounded setup."""
 import argparse
 from collections import Counter
 from datetime import datetime,timezone
@@ -8,7 +8,8 @@ from pathlib import Path
 import psutil
 from .exchange import PublicClient
 from .trial import cooldown_seconds,json_bytes
-from .trial_v2 import BASES,symbol,atomic
+from .trial_v2 import atomic
+from .universe_v3 import discover,minute_limit
 from .clock_v3 import calibrate
 from .integrity_v3 import Store,WS_FINAL,REST_HISTORICAL,REST_PROVISIONAL,SETTLE_MS,STEP
 from .stream_v3 import Feed
@@ -19,17 +20,37 @@ GRACE=3500
 DEADLINE=15000
 REST_MIN_GAP=.25
 MAX_RECOVERY=12
+MAX_SETUP_SECONDS=12*60
 
 class Rest:
     """One synchronous client, paced; no parallel requests or retry burst."""
-    def __init__(self,client,clock):
+    def __init__(self,client,clock,limit):
         self.client=client;self.clock=clock;self.next_at=0;self.blocked=0;self.counts=Counter()
+        self.budget=max(1,int(limit*.70));self.minute=None;self.used=0;self.header_used=None
+    def reserve(self,weight,deadline):
+        minute=int(self.clock.now())//STEP
+        if self.minute!=minute:self.minute=minute;self.used=0;self.header_used=None
+        if max(self.used,self.header_used or 0)+weight>self.budget:
+            wait=((minute+1)*STEP-self.clock.now()+250)/1000
+            if deadline is not None and self.clock.now()+wait*1000+2200>deadline:
+                raise RuntimeError("REST_WEIGHT_BUDGET")
+            time.sleep(max(0,wait))
+            self.minute=int(self.clock.now())//STEP;self.used=0;self.header_used=None
+        self.used+=weight
+    def headers(self):
+        headers=self.client.exchange.last_response_headers or {}
+        for key,value in headers.items():
+            if key.lower()=="x-mbx-used-weight-1m":
+                try:self.header_used=int(value);self.counts["last_ip_weight_1m"]=self.header_used
+                except (ValueError,TypeError):pass
     def fetch(self,raw_id,cut,limit,deadline=None):
         wait=max(0,self.next_at-time.monotonic())
         if time.monotonic()<self.blocked:raise RuntimeError("REST_COOLDOWN")
         if deadline is not None and self.clock.now()+wait*1000+2200>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
         time.sleep(wait)
+        self.reserve(2 if limit==400 else 1,deadline)
         start=self.clock.now()
+        if deadline is not None and start+2200>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
         params={"symbol":raw_id,"interval":"1m","endTime":cut-1,"limit":limit}
         if limit==1:params["startTime"]=cut-STEP
         self.counts["requests"]+=1
@@ -43,7 +64,8 @@ class Rest:
             delay=cooldown_seconds(e)
             if delay:self.blocked=time.monotonic()+delay
             raise
-        finally:self.next_at=time.monotonic()+REST_MIN_GAP
+        finally:
+            self.headers();self.next_at=time.monotonic()+REST_MIN_GAP
 
 def sync(store,feed,raw_id):
     for rec,conflict in feed.records(raw_id):
@@ -86,21 +108,19 @@ def main():
     try:
         client=PublicClient("binanceusdm")
         client.exchange.timeout=2000
-        ids={};missing={};stores={}
-        for b in BASES:
-            try:
-                m=client.market(symbol(b));info=m.get("info",{})
-                if info.get("status")!="TRADING" or info.get("contractType")!="PERPETUAL":
-                    raise ValueError("Not TRADING PERPETUAL")
-                ids[b]=m["id"];stores[b]=Store()
-            except Exception as e:
-                if cooldown_seconds(e):raise
-                missing[b]=str(e)[:180]
-        if not ids:raise RuntimeError("No eligible Binance pairs")
+        setup_wall=time.time_ns()/1e6
+        setup_end=time.monotonic()+MAX_SETUP_SECONDS
+        info=client.exchange.fapiPublicGetExchangeInfo()
+        metadata,excluded=discover(info)
+        ids={s:s for s in metadata};stores={s:Store() for s in ids}
+        planned=list(ids)
         clock=calibrate(client.exchange.fapiPublicGetTime)
-        rest=Rest(client,clock)
+        rest=Rest(client,clock,minute_limit(info))
         feed=Feed(ids.values(),clock);feed.start()
-        publish({"discovery":{"planned":BASES,"eligible":ids,"missing":missing},"clock":clock.report()})
+        publish({"discovery":{"planned":len(planned),"eligible":metadata,"excluded":excluded,
+                             "cohorts":dict(Counter(m["cohort"] for m in metadata.values())),
+                             "weight_limit_per_minute":minute_limit(info)},"clock":clock.report(),
+                 "setup_started_wall_ms":setup_wall})
         # Subscribe before a complete rollover; bootstrap the preceding minute.
         # Setup is outside measurement. Missing WS from this rollover remains a real gap.
         first=(int(clock.now())//STEP+2)*STEP
@@ -110,22 +130,34 @@ def main():
             time.sleep(min(.25,max(0,(first+GRACE-clock.now())/1000)))
         boot=first-STEP
         boot_errors={}
-        for b,raw_id in ids.items():
+        for i,(b,raw_id) in enumerate(ids.items(),1):
+            if time.monotonic()>=setup_end or time.monotonic()<rest.blocked:
+                boot_errors[b]="SETUP_BUDGET_OR_COOLDOWN";continue
             try:
-                raw,start,receipt=rest.fetch(raw_id,boot,400)
+                raw,req,receipt=rest.fetch(raw_id,boot,400,clock.now()+max(0,setup_end-time.monotonic())*1000)
                 for row in raw:
-                    if int(row[6])+1<=boot and int(row[6])+1<=start-SETTLE_MS:
+                    if int(row[6])+1<=boot and int(row[6])+1<=req-SETTLE_MS:
                         stores[b].put(row,REST_HISTORICAL,receipt)
+                if stores[b].window(boot,receipt) is None:boot_errors[b]="INSUFFICIENT_BOOTSTRAP"
             except Exception as e:boot_errors[b]=str(e)[:180]
+            if i%25==0 or i==len(ids):
+                publish({"status":"BOOTSTRAP","bootstrap_attempted":i,"bootstrap_total":len(ids),
+                         "bootstrap_errors_count":len(boot_errors),"rest":dict(rest.counts)})
+        # Keep all planned symbols even if a bootstrap failed; no silent denominator shrink.
+        for b in ids:sync(stores[b],feed,ids[b])
+        if not clock.healthy():raise RuntimeError("Clock expired during bootstrap")
+        cut=(int(clock.now())//STEP+1)*STEP
+        while clock.now()<cut:
+            time.sleep(min(.1,max(0,(cut-clock.now())/1000)))
         start=clock.now();end=time.monotonic()+a.minutes*60
         deadline=start+a.minutes*60000
-        cut=(int(start)//STEP+1)*STEP
-        publish({"status":"RUNNING","started_ms":start,"deadline_ms":deadline,"bootstrap_cut":boot,"bootstrap_errors":boot_errors})
+        publish({"status":"RUNNING","started_ms":start,"deadline_ms":deadline,"bootstrap_cut":boot,
+                 "bootstrap_errors":boot_errors,"setup_elapsed_ms":time.time_ns()/1e6-setup_wall})
         proc=psutil.Process();proc.cpu_percent(None)
         def pause_until(t):
             time.sleep(max(0,min((t-clock.now())/1000,end-time.monotonic())))
         def event(b,cut):
-            return {"exchange":"binanceusdm","symbol":symbol(b),"cutoff_ms":cut,"status":"WAIT"}
+            return {"exchange":"binanceusdm","symbol":b,"cohort":metadata[b]["cohort"],"cutoff_ms":cut,"status":"WAIT"}
         def decide(b,cut):
             e=event(b,cut);st=stores[b];sync(st,feed,ids[b])
             now=clock.now();kind=st.state(cut)
@@ -136,7 +168,7 @@ def main():
             stamp=st.signature(cut,now)
             t=time.perf_counter()
             try:
-                s=snapshot([r[:6] for r in raw],"1m",cut,{"source":kind,"exchange":"binanceusdm","symbol":symbol(b),"volumeUnit":"BASE_NATIVE"})
+                s=snapshot([r[:6] for r in raw],"1m",cut,{"source":kind,"exchange":"binanceusdm","symbol":b,"volumeUnit":"BASE_NATIVE"})
                 f=research(raw,cut);done=clock.now()
                 # Recheck any conflict that arrived during compute before publishing.
                 sync(st,feed,ids[b])
@@ -152,21 +184,25 @@ def main():
             pause_until(cut)
             if time.monotonic()>=end:break
             cycles+=1
-            results={b:dict(event(b,cut),reason=missing[b]) for b in missing}
-            # Rolling calculation of ready pairs; partial dashboard snapshot at grace.
+            results={}
+            order=planned[(cycles*97)%len(planned):]+planned[:(cycles*97)%len(planned)]
+            # Process ready symbols immediately, rotate order to avoid permanent starvation.
+            # All universe denominators remain fixed regardless of deadline.
             while clock.now()<cut+GRACE and time.monotonic()<end:
-                for b in ids:
+                for b in order:
+                    if clock.now()>=cut+GRACE:break
                     if b in results:continue
                     sync(stores[b],feed,ids[b])
                     if stores[b].state(cut)==WS_FINAL:
                         e=decide(b,cut)
                         if e["status"]!="WAIT":results[b]=e
                 time.sleep(.025)
-            for b in ids:
+            publish({"cycle":cycles,"cutoff_ms":cut,"events":list(results.values()),"phase":"GRACE"})
+            for b in order:
+                if clock.now()>=cut+SETTLE_MS or time.monotonic()>=end:break
                 if b not in results:
                     e=decide(b,cut)
                     if e["status"]!="WAIT":results[b]=e
-            publish({"cycle":cycles,"cutoff_ms":cut,"events":list(results.values()),"phase":"GRACE"})
             # Wait for the experimental settlement lower bound; never use early REST as final.
             pause_until(cut+SETTLE_MS)
             recovery=[];n=0
@@ -191,9 +227,14 @@ def main():
                 except Exception as exc:
                     recovery.append({"symbol":b,"cutoff_ms":target,"error":str(exc)[:180]})
                     if time.monotonic()<rest.blocked:break
-            for b in ids:
-                if b not in results:results[b]=decide(b,cut)
-            coverage={"eligible":len(ids),"planned":len(BASES),"ws_2000":0,"ws_3500":0,"ws_final":0}
+            for b in order:
+                if b not in results:
+                    if clock.now()>=min(cut+DEADLINE,deadline) or time.monotonic()>=end:
+                        results[b]=dict(event(b,cut),reason="DEADLINE_UNPROCESSED",source=stores[b].state(cut))
+                    else:results[b]=decide(b,cut)
+            coverage={"eligible":len(ids),"planned":len(planned),"ws_2000":0,"ws_3500":0,"ws_final":0,
+                      "cohorts":{k:{"eligible":sum(m["cohort"]==k for m in metadata.values()),"ws_final":0,
+                                    "ws_2000":0,"ws_3500":0,"ok":0} for k in ("CRYPTO","GOLD")}}
             finals={}
             for b in ids:
                 item=next(((r,c) for r,c in feed.records(ids[b]) if r["cutoff_ms"]==cut),None)
@@ -203,7 +244,11 @@ def main():
                     coverage["ws_final"]+=1
                     coverage["ws_2000"]+=int(rec["receipt_ms"]<=cut+2000)
                     coverage["ws_3500"]+=int(rec["receipt_ms"]<=cut+GRACE)
-            events=[results[b] for b in BASES]
+                    c=coverage["cohorts"][metadata[b]["cohort"]]
+                    c["ws_final"]+=1;c["ws_2000"]+=int(rec["receipt_ms"]<=cut+2000)
+                    c["ws_3500"]+=int(rec["receipt_ms"]<=cut+GRACE)
+                coverage["cohorts"][metadata[b]["cohort"]]["ok"]+=int(results[b]["status"]=="OK")
+            events=[results[b] for b in planned]
             counts.update(e["status"] for e in events)
             revisions={b:st.revisions[:] for b,st in stores.items() if st.revisions}
             for st in stores.values():st.revisions.clear()
@@ -214,6 +259,15 @@ def main():
             publish({**row,"phase":"COMPLETE"})
             print("Cycle",cycles,coverage,dict(counts),flush=True)
             cut+=STEP
+            # Explicit accounting for any complete measurement cut crossed by output overhead.
+            while cut+DEADLINE<=deadline and clock.now()>cut+DEADLINE:
+                cycles+=1
+                missed=[dict(event(b,cut),reason="SCHEDULER_OVERRUN") for b in planned]
+                counts["WAIT"]+=len(missed)
+                row={"cycle":cycles,"cutoff_ms":cut,"events":missed,"coverage":{"planned":len(planned),
+                     "eligible":len(ids),"ws_final":None},"counts":dict(counts),"phase":"OVERRUN"}
+                with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(row).decode()+"\\n")
+                publish(row);cut+=STEP
         time.sleep(max(0,end-time.monotonic()))
     except KeyboardInterrupt:failure="USER_STOP"
     except Exception as exc:failure=str(exc)[:300];raise

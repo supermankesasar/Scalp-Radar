@@ -54,3 +54,18 @@ class V3Test(unittest.TestCase):
         s.put(bar(n=9),"REST",CUT+11100,CUT+11000)
         self.assertEqual(s.state(CUT),REST_PROVISIONAL)
         self.assertEqual(s.put(bar(n=9),"REST",CUT+12100,CUT+12000),REST_RECONCILED)
+
+    def test_dynamic_crypto_gold_universe(self):
+        from .universe_v3 import discover,minute_limit
+        def m(s,c="PERPETUAL",u="COIN",status="TRADING",q="USDT"):
+            return {"symbol":s,"contractType":c,"underlyingType":u,"status":status,"quoteAsset":q,"marginAsset":q}
+        info={"symbols":[m("BTCUSDT"),m("NEWUSDT"),m("XAUUSDT","TRADIFI_PERPETUAL","COMMODITY"),
+                         m("AAPLUSDT","TRADIFI_PERPETUAL","STOCK"),m("IDXUSDT","PERPETUAL","INDEX"),
+                         m("TONUSDT",status="SETTLING"),m("BTCUSDC",q="USDC"),
+                         m("UNKNOWNUSDT",u="")],
+              "rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400}]}
+        ids,excluded=discover(info)
+        self.assertEqual(set(ids),{"BTCUSDT","NEWUSDT","XAUUSDT"})
+        self.assertEqual(ids["XAUUSDT"]["cohort"],"GOLD")
+        self.assertEqual(sum(excluded.values()),5)
+        self.assertEqual(minute_limit(info),2400)

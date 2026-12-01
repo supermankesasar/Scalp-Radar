@@ -42,7 +42,7 @@ class Feed:
                 return
             bucket[cut]={"row":row,"decimal":d,"receipt_ms":receipt,"receipt_wall_ms":wall,
                          "receipt_mono_ns":mono,"source_ms":src,"cutoff_ms":cut}
-            for old in sorted(bucket)[:-8]:
+            for old in sorted(bucket)[:-40]:
                 del bucket[old];self.conflicts.discard((s,old))
             self.counts["final"]+=1
     def records(self,s):

@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-echo Binance-only clock and candle integrity trial, maximum 15 minutes after setup.
+echo ALL active Binance crypto USDT perpetuals + eligible gold; maximum 15 minutes after setup.
 echo Stop START-AUTO and all other collectors first. No production DB or orders.
 pause
 if not exist ".venv-hybrid\Scripts\python.exe" (

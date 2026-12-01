@@ -58,7 +58,8 @@ class Store:
             elif old[0]==kind and old[1]==d:
                 return "DUPLICATE"
         self.rows[cut]=(kind,d,observed)
-        for stale in sorted(self.rows)[:-410]:del self.rows[stale]
+        if len(self.rows)>410:
+            for stale in sorted(self.rows)[:-410]:del self.rows[stale]
         return kind
     def conflict(self,cut):
         if cut in self.rows:
