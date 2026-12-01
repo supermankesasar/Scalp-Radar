@@ -56,7 +56,7 @@ export class NativeShadow{
  merge(key,tf,rows){
   if(!this.symbolSet.has(key)||!TF[tf])return;
   const id=this.cacheKey(key,tf),old=this.rows(key,tf),by=new Map(old.map(x=>[x.time,x]));
-  for(const r of rows){const prev=by.get(r.time);if(!prev||(!validOHLC(prev)||!validFlow(prev))||(prev.source==='LEGACY_ARCHIVE'&&r.source==='WS'))by.set(r.time,r);}
+  for(const r of rows){const prev=by.get(r.time);if(!prev||(!validOHLC(prev)||!validFlow(prev))||(['LEGACY_ARCHIVE','NODE_CHECKPOINT'].includes(prev.source)&&r.source==='WS'))by.set(r.time,r);}
   this.cache.set(id,[...by.values()].sort((a,b)=>a.time-b.time).slice(-TF[tf][1]));
   if(this.cacheWriter&&rows.some(r=>r.source==='WS'||r.source==='REST'))this.cacheDirty.set(id,{key,tf});
  }
@@ -100,7 +100,7 @@ export class NativeShadow{
   ws.addEventListener('close',end);
  }
  startCacheWriter(){
-  let w;try{w=new Worker(new URL('./candle_store.mjs',import.meta.url),{workerData:{path:this.cachePath}});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);return;}
+  let w;try{w=new Worker(new URL('./candle_store.mjs',import.meta.url),{workerData:{path:this.cachePath,role:'writer'}});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);return;}
   this.cacheWriter=w;
   const fail=e=>{if(this.cacheWriter!==w)return;this.cacheWriter=null;this.cacheWriteJob=null;this.cacheDirty.clear();this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e?.message||e).slice(0,160);void w.terminate();};
   w.on('error',fail);w.on('exit',code=>fail('Cache writer exit '+code));
@@ -108,13 +108,13 @@ export class NativeShadow{
  }
  flushCache(now){
   if(!this.cacheWriter||this.cacheWriteJob||!this.cacheDirty.size||now-cut(now,'1m')<17000)return;
-  const entries=[];for(const [id,{key,tf}] of this.cacheDirty){this.cacheDirty.delete(id);entries.push({key,tf,rows:this.rows(key,tf)});if(entries.length>=12)break;}
+  const entries=[];for(const [id,{key,tf}] of this.cacheDirty){this.cacheDirty.delete(id);entries.push({key,tf,rows:this.rows(key,tf)});if(entries.length>=32)break;}
   const id=++this.cacheWriteId;this.cacheWriteJob=id;
   try{this.cacheWriter.postMessage({id,entries});}catch(e){this.stats.cacheSaveErrors++;this.stats.lastCacheSaveError=String(e.message);this.cacheWriteJob=null;for(const item of entries)this.cacheDirty.set(this.cacheKey(item.key,item.tf),{key:item.key,tf:item.tf});}
  }
  startSeed(){
   const prior=this.seedWorker;this.seedWorker=null;this.seedJob=null;if(prior)void prior.terminate();
-  this.seedQueue=this.legacyPath?this.symbols.map(x=>x.slice(8)):[];this.stats.seedDone=0;this.stats.seedRows=0;this.stats.seedWindows=0;
+  this.seedQueue=this.legacyPath?this.symbols.map(x=>x.slice(8)):[];this.stats.seedDone=0;this.stats.seedRows=0;this.stats.seedWindows=0;this.stats.checkpointRows=0;this.stats.archiveRows=0;
   if(!this.seedQueue.length)return;
   let worker;try{worker=new Worker(new URL('./legacy_seed.mjs',import.meta.url),{workerData:{path:this.legacyPath,cachePath:this.cachePath}});}catch(e){this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);return;}
   this.seedWorker=worker;
@@ -126,7 +126,7 @@ export class NativeShadow{
    if(m.id!==this.seedJob?.id)return;
    const job=this.seedJob;this.seedJob=null;
    for(const item of m.entries){this.merge(item.key,item.tf,item.rows.map(r=>({...r,receivedAt:Date.now()})));this.stats.seedRows+=item.rows.length;this.stats.seedWindows++;}
-   this.stats.seedDone+=job.count;
+   this.stats.seedDone+=job.count;this.stats.checkpointRows=(this.stats.checkpointRows||0)+(m.checkpointRows||0);this.stats.archiveRows=(this.stats.archiveRows||0)+(m.archiveRows||0);if(m.checkpointError)this.stats.lastCheckpointReadError=m.checkpointError;
    if(!this.seedQueue.length){this.seedWorker=null;void worker.terminate();}
   });
  }
