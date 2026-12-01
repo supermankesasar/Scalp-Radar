@@ -47,8 +47,8 @@ export function wsClosedBar(event,receivedAt){
  return {key:'BINANCE:'+e.s,tf:k.i,row};
 }
 export class NativeShadow{
- constructor(monitor,{enabled=false,journal=null}={}){
-  this.monitor=monitor;this.enabled=enabled;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0};
+ constructor(monitor,{enabled=false,journal=null,legacyPath=null}={}){
+  this.monitor=monitor;this.enabled=enabled;this.legacyPath=legacyPath;this.seedWorker=null;this.seedQueue=[];this.seedJob=null;this.seedId=0;this.journal=journal;this.persisted=false;this.journalError=null;this.symbols=[];this.symbolSet=new Set();this.cache=new Map();this.sockets=new Set();this.timers=new Set();this.stopped=false;this.signature=null;this.generation=0;this.cursor=0;this.inflight=false;this.lastRest=0;this.lastCut=null;this.cycle=null;this.earlyCycle=null;this.computeWorker=null;this.computeJob=null;this.computeId=0;this.stats={wsClosed:0,restCalls:0,restErrors:0,connections:0,reconnects:0,computeErrors:0,computeBusySkips:0,seedRows:0,seedWindows:0,seedDone:0,seedErrors:0,restBars:0};
   if(this.enabled)this.startComputeWorker();
  }
  cacheKey(key,tf){return key+':'+tf;}
@@ -56,7 +56,7 @@ export class NativeShadow{
  merge(key,tf,rows){
   if(!this.symbolSet.has(key)||!TF[tf])return;
   const id=this.cacheKey(key,tf),old=this.rows(key,tf),by=new Map(old.map(x=>[x.time,x]));
-  for(const r of rows){const prev=by.get(r.time);if(!prev)by.set(r.time,r);}
+  for(const r of rows){const prev=by.get(r.time);if(!prev||(prev.source==='LEGACY_ARCHIVE'&&r.source==='WS'))by.set(r.time,r);}
   this.cache.set(id,[...by.values()].sort((a,b)=>a.time-b.time).slice(-TF[tf][1]));
  }
  resetSockets(){
@@ -74,7 +74,7 @@ export class NativeShadow{
   const symbols=[...this.monitor.universe.values()].filter(x=>x.exchange==='BINANCE').map(x=>x.key).sort();
   const signature=symbols.join(',');
   if(signature===this.signature)return;
-  this.resetSockets();this.signature=signature;this.symbols=symbols;this.symbolSet=new Set(symbols);this.cursor=0;
+  this.resetSockets();this.signature=signature;this.symbols=symbols;this.symbolSet=new Set(symbols);this.cursor=0;this.startSeed();
   for(const id of this.cache.keys()){const key=id.slice(0,id.lastIndexOf(':'));if(!this.symbolSet.has(key))this.cache.delete(id);}
   const raw=symbols.map(x=>x.slice(8).toLowerCase()),gen=this.generation;
   const g=[...chunks(raw,60).map(x=>x.map(s=>s+'@kline_1m')),...chunks(raw,45).map(x=>x.flatMap(s=>['5m','15m','1h','4h'].map(tf=>s+'@kline_'+tf)))];
@@ -98,8 +98,33 @@ export class NativeShadow{
   ws.addEventListener('error',()=>{try{ws.close();}catch{end();}});
   ws.addEventListener('close',end);
  }
+ startSeed(){
+  const prior=this.seedWorker;this.seedWorker=null;this.seedJob=null;if(prior)void prior.terminate();
+  this.seedQueue=this.legacyPath?this.symbols.map(x=>x.slice(8)):[];this.stats.seedDone=0;this.stats.seedRows=0;this.stats.seedWindows=0;
+  if(!this.seedQueue.length)return;
+  let worker;try{worker=new Worker(new URL('./legacy_seed.mjs',import.meta.url),{workerData:{path:this.legacyPath}});}catch(e){this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);return;}
+  this.seedWorker=worker;
+  const fail=e=>{if(this.seedWorker!==worker)return;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e?.message||e).slice(0,160);void worker.terminate();};
+  worker.on('error',fail);worker.on('exit',code=>fail('Seed worker exit '+code));
+  worker.on('message',m=>{
+   if(this.stopped||this.seedWorker!==worker)return;
+   if(m.error){fail(m.error);return;}
+   if(m.id!==this.seedJob?.id)return;
+   const job=this.seedJob;this.seedJob=null;
+   for(const item of m.entries){this.merge(item.key,item.tf,item.rows);this.stats.seedRows+=item.rows.length;this.stats.seedWindows++;}
+   this.stats.seedDone+=job.count;
+   if(!this.seedQueue.length){this.seedWorker=null;void worker.terminate();}
+  });
+ }
+ seedTick(now){
+  if(!this.seedWorker||this.seedJob||!this.seedQueue.length)return;
+  // Avoid a large clone/merge at the decision deadline.
+  if(now-cut(now,'1m')<16000)return;
+  const symbols=this.seedQueue.splice(0,12),id=++this.seedId;this.seedJob={id,count:symbols.length};
+  try{this.seedWorker.postMessage({id,symbols,now});}catch(e){const w=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];this.stats.seedErrors++;this.stats.lastSeedError=String(e.message);void w.terminate();}
+ }
  async warmup(now){
-  if(this.inflight||!this.symbols.length||now-this.lastRest<1500)return;
+  if(this.inflight||this.seedWorker||!this.symbols.length||now-this.lastRest<1500)return;
   const tfs=Object.keys(TF),total=this.symbols.length*tfs.length;
   let job=null;
   // Fair round-robin; do not block UI or launch one REST call per symbol simultaneously.
@@ -107,16 +132,23 @@ export class NativeShadow{
    const index=this.cursor++%total,key=this.symbols[Math.floor(index/tfs.length)],tf=tfs[index%tfs.length];
    // Let WS deliver freshly closed bars before scheduling a repair.
    if(now-cut(now,tf)<15000)continue;
-   if(!closedWindow(this.rows(key,tf),tf,now)){job={key,tf};break;}
+   if(!closedWindow(this.rows(key,tf),tf,now)||this.rows(key,tf).some(r=>!validFlow(r))){job={key,tf};break;}
   }
   if(!job)return;
   this.inflight=true;this.lastRest=now;this.stats.restCalls++;
   const {key,tf}=job,gen=this.generation,instrument=this.monitor.universe.get(key);
   try{
    if(!instrument)return;
-   const path='/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(TF[tf][1]),endTime:String(cut(now,tf))});
+   const [step,count]=TF[tf],end=cut(now,tf),start=end-(count-1)*step;
+   const have=new Set(this.rows(key,tf).filter(r=>validOHLC(r)&&validFlow(r)).map(r=>r.closeTime));
+   const missing=[];for(let t=start;t<=end;t+=step)if(!have.has(t))missing.push(t);
+   if(!missing.length)return;
+   // Request only the earliest contiguous missing segment, not the entire cached window.
+   let last=missing[0];for(const t of missing.slice(1)){if(t!==last+step)break;last=t;}
+   const limit=(last-missing[0])/step+1;
+   const path='/fapi/v1/klines?'+new URLSearchParams({symbol:instrument.symbol,interval:tf,limit:String(limit),startTime:String(missing[0]-step+1),endTime:String(last)});
    const payload=await this.monitor.rest.get('BINANCE',path),receivedAt=Date.now();
-   if(!this.stopped&&gen===this.generation)this.merge(key,tf,normalizeCandles(instrument,payload,tf,now).map(x=>({...x,receivedAt,source:'REST'})));
+   if(!this.stopped&&gen===this.generation){const rows=normalizeCandles(instrument,payload,tf,now).filter(r=>r.closeTime>=missing[0]&&r.closeTime<=last&&validFlow(r)).map(x=>({...x,receivedAt,source:'REST'}));this.stats.restBars+=rows.length;this.merge(key,tf,rows);}
   }catch(e){this.stats.restErrors++;this.stats.lastRestError=String(e.message).slice(0,160);}
   finally{this.inflight=false;}
  }
@@ -156,12 +188,12 @@ export class NativeShadow{
  }
  tick(now=Date.now()){
   if(!this.enabled||this.stopped)return;
-  this.sync();this.scan(now);void this.warmup(now);
+  this.sync();this.scan(now);this.seedTick(now);void this.warmup(now);
  }
  snapshot(now=Date.now()){
-  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,earlyPersisted:!!this.earlyPersisted,earlyJournalError:this.earlyJournalError??null,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
+  return {enabled:this.enabled,mode:'BINANCE_R08_FORMULA_SHADOW',at:now,universe:this.symbols.length,cacheWindows:this.cache.size,seedActive:!!this.seedWorker,seedTotal:this.legacyPath?this.symbols.length:0,...this.stats,cycle:this.cycle,earlyCycle:this.earlyCycle,earlyPersisted:!!this.earlyPersisted,earlyJournalError:this.earlyJournalError??null,mexcStatus:'PRICE_PREVIEW_ONLY_UNVERIFIED_FLOW',promotion:false,persisted:this.persisted,journalEnabled:!!this.journal,journalError:this.journalError};
  }
  history(){return this.journal?this.journal.history():[];}
  earlyHistory(){return this.journal?this.journal.earlyHistory():[];}
- stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
+ stop(){if(this.stopped)return;this.stopped=true;this.resetSockets();const sw=this.seedWorker;this.seedWorker=null;this.seedJob=null;this.seedQueue=[];if(sw)void sw.terminate();const w=this.computeWorker;this.computeWorker=null;this.computeJob=null;if(w)void w.terminate();this.journal?.close();}
 }
