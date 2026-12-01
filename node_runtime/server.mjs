@@ -56,15 +56,15 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const port=Number(process.env.SCANNER_NODE_PORT||8799);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
  const monitor=new MarketMonitor(undefined,{websocket:true}),cache=new CandleCache(monitor.rest);
  const enabled=process.env.SCANNER_NODE_SHADOW==='1';
- let journal=null;
- if(enabled&&process.env.SCANNER_NODE_FOLLOW_LEGACY==='1'){const location=resolveNodeLocation();process.env.SCANNER_NODE_SHADOW_DB=location.db;console.log('Existing database (untouched): '+location.legacy);console.log('Node journal: '+location.db);}
+ let journal=null,legacyPath=null;
+ if(enabled&&process.env.SCANNER_NODE_FOLLOW_LEGACY==='1'){const location=resolveNodeLocation();legacyPath=location.legacy;process.env.SCANNER_NODE_SHADOW_DB=location.db;console.log('Existing database (untouched): '+location.legacy);console.log('Node journal: '+location.db);}
  if(enabled&&process.env.SCANNER_NODE_SHADOW_DB){const {ShadowJournal}=await import('./shadow_journal.mjs');journal=new ShadowJournal(process.env.SCANNER_NODE_SHADOW_DB);}
- const shadow=new NativeShadow(monitor,{enabled,journal});
+ const shadow=new NativeShadow(monitor,{enabled,journal,legacyPath});
  const server=buildServer(monitor,cache,shadow);
  const tick=()=>monitor.poll().catch(e=>console.error(String(e.message).slice(0,200)));
  let timer,shadowTimer,heartbeatTimer;
  const loop=monitorEventLoopDelay({resolution:20});
- const heartbeat=()=>{const s=shadow.snapshot(),p95=loop.percentile(95)/1e6;console.log('[PROGRESS] '+COMPUTE_ENGINE+' | Binance '+s.universe+' | windows '+s.cacheWindows+' | WS closed '+s.wsClosed+' | REST '+s.restCalls+' / error '+s.restErrors+' | evaluated '+(s.cycle?.evaluated??'waiting')+' | loop p95 '+p95.toFixed(1)+'ms');loop.reset();};
+ const heartbeat=()=>{const s=shadow.snapshot(),p95=loop.percentile(95)/1e6;console.log('[PROGRESS] '+COMPUTE_ENGINE+' | Binance '+s.universe+' | seed '+s.seedDone+'/'+s.seedTotal+' ('+s.seedRows+' bars) | windows '+s.cacheWindows+' | seed error '+s.seedErrors+' | WS closed '+s.wsClosed+' | REST '+s.restCalls+' / error '+s.restErrors+' | evaluated '+(s.cycle?.evaluated??'waiting')+' | loop p95 '+p95.toFixed(1)+'ms');loop.reset();};
  server.on('error',e=>{console.error('SERVER GAGAL START: '+(e.code||'')+' '+e.message);if(e.code==='EADDRINUSE')console.error('Port '+port+' sudah digunakan; tutup instance lama terlebih dahulu.');clearInterval(timer);clearInterval(shadowTimer);clearInterval(heartbeatTimer);loop.disable();shadow.stop();monitor.stop();process.exitCode=1;});
  server.listen(port,'127.0.0.1',()=>{const url='http://127.0.0.1:'+port;console.log('SERVER READY: '+url);console.log('Compute engine: '+COMPUTE_ENGINE);loop.enable();heartbeatTimer=setInterval(heartbeat,15000);openBrowser(url);console.log('Public data only. No production signals/DB. Shared exchange REST budget: avoid simultaneous heavy scans.');tick();timer=setInterval(tick,5000);if(shadow.enabled){console.log('Binance R08 formula shadow enabled; MEXC remains price preview, no production promotion.');shadowTimer=setInterval(()=>{try{shadow.tick();}catch(e){console.error('Shadow tick:',e.message);}},1000);}});
  const stop=()=>{clearInterval(timer);clearInterval(shadowTimer);clearInterval(heartbeatTimer);loop.disable();shadow.stop();monitor.stop();server.closeStreams();server.close();};
