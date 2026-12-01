@@ -19,14 +19,23 @@ function openBrowser(url){
 }
 
 export function buildServer(monitor,cache,shadow=null){
- return createServer(async(req,res)=>{
+ const clients=new Set();let timer=null;
+ const shadowSnapshot=()=>({...(shadow?.snapshot()??{enabled:false,mode:'PREVIEW_ONLY',promotion:false,persisted:false}),computeEngine:COMPUTE_ENGINE});
+ const publish=()=>{if(!clients.size)return;let payload;try{payload='data: '+JSON.stringify({market:monitor.snapshot(),shadow:shadowSnapshot()})+'\n\n';}catch{return;}for(const res of clients){if(!res.destroyed&&!res.writableEnded&&res.writableLength<65536)res.write(payload);}};
+ const server=createServer(async(req,res)=>{
   const reply=(status,body,type='application/json; charset=utf-8')=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"});res.end(type.startsWith('application/json')?JSON.stringify(body):body);};
   try{
    if(req.method!=='GET'){reply(405,{error:'GET only'});return;}
    const url=new URL(req.url,'http://127.0.0.1');
    if(url.pathname==='/'){reply(200,html,'text/html; charset=utf-8');return;}
+   if(url.pathname==='/api/events'){
+    if(clients.size>=4){reply(503,{error:'SSE client limit'});return;}
+    res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Content-Type-Options':'nosniff'});
+    clients.add(res);res.on('close',()=>{clients.delete(res);if(!clients.size&&timer){clearInterval(timer);timer=null;}});
+    res.write('retry: 5000\n\n');publish();if(!timer)timer=setInterval(publish,5000);return;
+   }
    if(url.pathname==='/api/market'){reply(200,monitor.snapshot());return;}
-   if(url.pathname==='/api/shadow'){reply(200,{...(shadow?.snapshot()??{enabled:false,mode:'PREVIEW_ONLY',promotion:false,persisted:false}),computeEngine:COMPUTE_ENGINE});return;}
+   if(url.pathname==='/api/shadow'){reply(200,shadowSnapshot());return;}
    if(url.pathname==='/api/shadow/history'){reply(200,{enabled:!!shadow?.journal,cycles:shadow?.history()??[]});return;}
    if(url.pathname==='/api/candles'){
     const key=url.searchParams.get('key'),tf=url.searchParams.get('tf')||'5m',instrument=monitor.universe.get(key);
@@ -37,6 +46,8 @@ export function buildServer(monitor,cache,shadow=null){
    reply(404,{error:'Not found'});
   }catch(e){reply(503,{error:String(e.message).slice(0,200)});}
  });
+ server.closeStreams=()=>{if(timer)clearInterval(timer);timer=null;for(const res of clients)res.end();clients.clear();};
+ return server;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const port=Number(process.env.SCANNER_NODE_PORT||8799);if(!Number.isInteger(port)||port<1024||port>65535)throw Error('Invalid port');
@@ -52,6 +63,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const heartbeat=()=>{const s=shadow.snapshot(),p95=loop.percentile(95)/1e6;console.log('[PROGRESS] '+COMPUTE_ENGINE+' | Binance '+s.universe+' | windows '+s.cacheWindows+' | WS closed '+s.wsClosed+' | REST '+s.restCalls+' / error '+s.restErrors+' | evaluated '+(s.cycle?.evaluated??'waiting')+' | loop p95 '+p95.toFixed(1)+'ms');loop.reset();};
  server.on('error',e=>{console.error('SERVER GAGAL START: '+(e.code||'')+' '+e.message);if(e.code==='EADDRINUSE')console.error('Port '+port+' sudah digunakan; tutup instance lama terlebih dahulu.');clearInterval(timer);clearInterval(shadowTimer);clearInterval(heartbeatTimer);loop.disable();shadow.stop();monitor.stop();process.exitCode=1;});
  server.listen(port,'127.0.0.1',()=>{const url='http://127.0.0.1:'+port;console.log('SERVER READY: '+url);console.log('Compute engine: '+COMPUTE_ENGINE);loop.enable();heartbeatTimer=setInterval(heartbeat,15000);openBrowser(url);console.log('Public data only. No production signals/DB. Shared exchange REST budget: avoid simultaneous heavy scans.');tick();timer=setInterval(tick,5000);if(shadow.enabled){console.log('Binance R08 formula shadow enabled; MEXC remains price preview, no production promotion.');shadowTimer=setInterval(()=>{try{shadow.tick();}catch(e){console.error('Shadow tick:',e.message);}},1000);}});
- const stop=()=>{clearInterval(timer);clearInterval(shadowTimer);clearInterval(heartbeatTimer);loop.disable();shadow.stop();monitor.stop();server.close();};
+ const stop=()=>{clearInterval(timer);clearInterval(shadowTimer);clearInterval(heartbeatTimer);loop.disable();shadow.stop();monitor.stop();server.closeStreams();server.close();};
  process.on('SIGINT',stop);process.on('SIGTERM',stop);
 }
