@@ -68,12 +68,14 @@ class Rest:
             self.headers();self.next_at=time.monotonic()+REST_MIN_GAP
 
 def sync(store,feed,raw_id):
-    for rec,conflict in feed.records(raw_id):
+    version,records=feed.changes(raw_id,store.feed_version)
+    for rec,conflict in records:
         if conflict:
             # Mark first observation before quarantine so conflict cannot become a gap silently.
             store.put(rec["row"],WS_FINAL,rec["receipt_ms"]);store.conflict(rec["cutoff_ms"])
         elif store.state(rec["cutoff_ms"])!=WS_FINAL:
             store.put(rec["row"],WS_FINAL,rec["receipt_ms"])
+    store.feed_version=version
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -169,22 +171,33 @@ def main():
             now=clock.now();kind=st.state(cut)
             if now>=min(cut+DEADLINE,deadline):return dict(e,reason="DEADLINE",source=kind)
             if not clock.healthy():return dict(e,reason="CLOCK_UNCERTAIN")
-            raw=st.window(cut,now)
+            cache_start=time.perf_counter()
+            raw,stamp=st.window_and_signature(cut,now)
+            cache_ms=(time.perf_counter()-cache_start)*1000
             if raw is None:return dict(e,reason="BOOTSTRAP_INCOMPLETE" if b in boot_errors else "UNVERIFIED_WINDOW",source=kind)
-            stamp=st.signature(cut,now)
             t=time.perf_counter()
+            formula_start=clock.now()
             try:
                 s=snapshot([r[:6] for r in raw],"1m",cut,{"source":kind,"exchange":"binanceusdm","symbol":b,"volumeUnit":"BASE_NATIVE"})
-                f=research(raw,cut);done=clock.now()
-                # Recheck any conflict that arrived during compute before publishing.
+                f=research(raw,cut)
+                formula_ms=(time.perf_counter()-t)*1000
+                # Recheck conflicts before recording the decision timestamp.
+                verify_start=time.perf_counter()
                 sync(st,feed,ids[b])
-                if stamp!=st.signature(cut,done):return dict(e,reason="REVISION_DURING_COMPUTE",source=kind)
-                rec=next((r for r,conflict in feed.records(ids[b]) if r["cutoff_ms"]==cut and not conflict),{})
+                if stamp!=st.signature(cut,clock.now()):return dict(e,reason="REVISION_DURING_COMPUTE",source=kind)
+                item=feed.record(ids[b],cut)
+                if item and item[1]:return dict(e,reason="REVISION_DURING_COMPUTE",source=kind)
+                rec=item[0] if item else {}
+                if not clock.healthy():return dict(e,reason="CLOCK_UNCERTAIN",source=kind)
+                done=clock.now()
+                verify_ms=(time.perf_counter()-verify_start)*1000
                 return dict(e,status="OK" if done<=min(cut+DEADLINE,deadline) else "LATE",source=kind,
                             decision_ms=done,decision_wall_ms=time.time_ns()/1e6,decision_mono_ns=time.monotonic_ns(),
                             receipt_ms=rec.get("receipt_ms",st.rows[cut][2]),receipt_wall_ms=rec.get("receipt_wall_ms"),
                             receipt_mono_ns=rec.get("receipt_mono_ns"),source_ms=rec.get("source_ms"),
-                            age_ms=done-cut,compute_ms=(time.perf_counter()-t)*1000,snapshot=s,research=f)
+                            age_ms=done-cut,compute_ms=(time.perf_counter()-t)*1000,
+                            cache_ms=cache_ms,formula_ms=formula_ms,verify_ms=verify_ms,formula_start_ms=formula_start,
+                            snapshot=s,research=f)
             except Exception as exc:return dict(e,status="ERROR",reason=str(exc)[:180])
         while cut+DEADLINE<=deadline and time.monotonic()<end:
             pause_until(cut)
@@ -194,7 +207,7 @@ def main():
             order=planned[(cycles*97)%len(planned):]+planned[:(cycles*97)%len(planned)]
             # Process ready symbols immediately, rotate order to avoid permanent starvation.
             # All universe denominators remain fixed regardless of deadline.
-            while clock.now()<cut+GRACE and time.monotonic()<end:
+            while len(results)<len(planned) and clock.now()<cut+GRACE and time.monotonic()<end:
                 for b in order:
                     if clock.now()>=cut+GRACE:break
                     if b in results:continue
@@ -243,7 +256,7 @@ def main():
                                     "ws_2000":0,"ws_3500":0,"ok":0} for k in ("CRYPTO","GOLD")}}
             finals={}
             for b in ids:
-                item=next(((r,c) for r,c in feed.records(ids[b]) if r["cutoff_ms"]==cut),None)
+                item=feed.record(ids[b],cut)
                 rec=item[0] if item and not item[1] else None
                 if item:finals[b]={**item[0],"conflict":item[1]}
                 if rec:

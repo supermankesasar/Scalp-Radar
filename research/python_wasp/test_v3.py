@@ -69,3 +69,50 @@ class V3Test(unittest.TestCase):
         self.assertEqual(ids["XAUUSDT"]["cohort"],"GOLD")
         self.assertEqual(sum(excluded.values()),5)
         self.assertEqual(minute_limit(info),2400)
+
+    def test_numeric_window_cache_and_revision(self):
+        from unittest.mock import patch
+        from . import integrity_v3 as module
+        st=Store()
+        for i in range(399,-1,-1):
+            st.put(bar(CUT-i*60000),REST_HISTORICAL,CUT-1)
+        with patch.object(module,"validate_raw",wraps=module.validate_raw) as validate:
+            first,signature=st.window_and_signature(CUT,CUT)
+            self.assertEqual(len(first),400)
+            self.assertEqual(signature,st.signature(CUT,CUT))
+            self.assertEqual(validate.call_count,400)
+            first[0][4]=999
+            second,again=st.window_and_signature(CUT,CUT)
+            self.assertEqual(second[0][4],100)
+            self.assertEqual(signature,again)
+            self.assertEqual(validate.call_count,400)
+            st.put(bar(CUT,close="100.1"),WS_FINAL,CUT+10)
+            self.assertIsNone(st.window(CUT,CUT+9))
+            revised,new_signature=st.window_and_signature(CUT,CUT+10)
+            self.assertEqual(revised[-1][4],100.1)
+            self.assertNotEqual(signature,new_signature)
+            self.assertEqual(validate.call_count,402) # insertion + one changed conversion
+            st.conflict(CUT)
+            self.assertIsNone(st.window(CUT,CUT+10))
+
+    def test_feed_version_and_direct_lookup(self):
+        from .trial_v3 import sync
+        a=time.monotonic_ns();clock=Clock(CUT,a,CUT,10,7,())
+        f=Feed(["BTCUSDT"],clock);st=Store()
+        sync(st,f,"BTCUSDT")
+        version=st.feed_version
+        self.assertEqual(f.changes("BTCUSDT",version),(version,[]))
+        f.accept(event(),a+10000000,CUT+10)
+        sync(st,f,"BTCUSDT")
+        self.assertEqual(st.state(CUT),WS_FINAL)
+        version=st.feed_version
+        r,conflict=f.record("BTCUSDT",CUT)
+        self.assertFalse(conflict)
+        r["row"][4]="999"
+        self.assertEqual(f.record("BTCUSDT",CUT)[0]["row"][4],"100")
+        f.accept(event(),a+12000000,CUT+12)
+        self.assertEqual(f.changes("BTCUSDT",version),(version,[]))
+        f.accept(event(close="100.1"),a+13000000,CUT+13)
+        sync(st,f,"BTCUSDT")
+        self.assertEqual(st.state(CUT),CONFLICT)
+        self.assertNotEqual(st.feed_version,version)

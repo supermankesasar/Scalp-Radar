@@ -27,6 +27,8 @@ class Store:
     def __init__(self):
         self.rows={}
         self.revisions=[]
+        self._numeric={}
+        self.feed_version=None
     def put(self, row, kind, observed, request_start=None):
         d=canonical(row);cut=int(d[6])+1
         old=self.rows.get(cut)
@@ -59,21 +61,31 @@ class Store:
                 return "DUPLICATE"
         self.rows[cut]=(kind,d,observed)
         if len(self.rows)>410:
-            for stale in sorted(self.rows)[:-410]:del self.rows[stale]
+            for stale in sorted(self.rows)[:-410]:
+                del self.rows[stale]
+                self._numeric.pop(stale,None)
         return kind
     def conflict(self,cut):
         if cut in self.rows:
             _,d,t=self.rows[cut];self.rows[cut]=(CONFLICT,d,t)
     def state(self,cut):
         return self.rows.get(cut,("MISSING",None,None))[0]
-    def window(self,cut,asof):
-        rows=[]
+    def window_and_signature(self,cut,asof):
+        rows=[];signature=[]
         for t in range(cut,cut-400*STEP,-STEP):
             item=self.rows.get(t)
             if not item or item[0] not in VERIFIED or item[2]>asof:break
-            rows.append(validate_raw(item[1]))
-        if len(rows)<305:return None
-        return list(reversed(rows))
+            cached=self._numeric.get(t)
+            if cached is None or cached[0] is not item:
+                cached=(item,tuple(validate_raw(item[1])))
+                self._numeric[t]=cached
+            # Consumers receive independent lists; cached values are immutable.
+            rows.append(list(cached[1]))
+            signature.append((t,item))
+        if len(rows)<305:return None,None
+        return list(reversed(rows)),tuple(signature)
+    def window(self,cut,asof):
+        return self.window_and_signature(cut,asof)[0]
     def signature(self,cut,asof):
         out=[]
         for t in range(cut,cut-400*STEP,-STEP):

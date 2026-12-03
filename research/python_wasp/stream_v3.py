@@ -12,6 +12,7 @@ class Feed:
         self.ids=set(ids);self.clock=clock
         self.lock=threading.Lock();self.stop_event=threading.Event()
         self.rows={};self.conflicts=set();self.counts=Counter();self.thread=None
+        self.versions=Counter()
     def note(self,key):
         with self.lock:self.counts[key]+=1
     def accept(self,payload,mono,wall,allowed=None):
@@ -38,17 +39,30 @@ class Feed:
             bucket=self.rows.setdefault(s,{})
             if cut in bucket:
                 if bucket[cut]["decimal"]==d:self.counts["duplicate_final"]+=1
-                else:self.conflicts.add((s,cut));self.counts["conflicting_final"]+=1
+                else:
+                    if (s,cut) not in self.conflicts:
+                        self.conflicts.add((s,cut));self.versions[s]+=1
+                    self.counts["conflicting_final"]+=1
                 return
             bucket[cut]={"row":row,"decimal":d,"receipt_ms":receipt,"receipt_wall_ms":wall,
                          "receipt_mono_ns":mono,"source_ms":src,"cutoff_ms":cut}
             for old in sorted(bucket)[:-40]:
                 del bucket[old];self.conflicts.discard((s,old))
-            self.counts["final"]+=1
+            self.counts["final"]+=1;self.versions[s]+=1
+    def _records_locked(self,s):
+        return [({k:(list(v) if k=="row" else v) for k,v in r.items() if k!="decimal"},(s,t) in self.conflicts)
+                for t,r in sorted(self.rows.get(s,{}).items())]
     def records(self,s):
+        with self.lock:return self._records_locked(s)
+    def changes(self,s,version):
         with self.lock:
-            return [({k:v for k,v in r.items() if k!="decimal"},(s,t) in self.conflicts)
-                    for t,r in sorted(self.rows.get(s,{}).items())]
+            current=self.versions[s]
+            return current,[] if current==version else self._records_locked(s)
+    def record(self,s,cut):
+        with self.lock:
+            r=self.rows.get(s,{}).get(cut)
+            if r is None:return None
+            return ({k:(list(v) if k=="row" else v) for k,v in r.items() if k!="decimal"},(s,cut) in self.conflicts)
     def status(self):
         with self.lock:return {"counts":dict(self.counts),"symbols_with_final":len(self.rows)}
     async def lane(self,ids):

@@ -10,7 +10,7 @@ if not exist ".venv-hybrid\Scripts\python.exe" (
 )
 ".venv-hybrid\Scripts\python.exe" -m pip install -r research\python_wasp\requirements.txt
 if errorlevel 1 goto fail
-".venv-hybrid\Scripts\python.exe" -m unittest research.python_wasp.test_candidate research.python_wasp.test_trial research.python_wasp.test_v2 research.python_wasp.test_v3 -v
+".venv-hybrid\Scripts\python.exe" -m unittest research.python_wasp.test_candidate research.python_wasp.test_trial research.python_wasp.test_v2 research.python_wasp.test_v3 research.python_wasp.test_archive_v3 -v
 if errorlevel 1 goto fail
 ".venv-hybrid\Scripts\python.exe" -m research.python_wasp.trial_v3 --minutes 15
 if errorlevel 1 goto fail
