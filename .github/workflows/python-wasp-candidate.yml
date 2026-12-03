@@ -21,3 +21,4 @@ jobs:
       - run: python -m pip install -r research/python_wasp/requirements.txt
       - run: python -m unittest research.python_wasp.test_candidate research.python_wasp.test_trial research.python_wasp.test_v2 research.python_wasp.test_v3 research.python_wasp.test_archive_v3 -v
       - run: python -m research.python_wasp.run --output python-wasp-preview.json
+      - run: python -m research.python_wasp.bench_v3_cache --pairs 520 --rounds 5
