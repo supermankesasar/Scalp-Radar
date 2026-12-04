@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**PR26 audit checkpoint (4 Dec 2026)** — [Windows V3 bootstrap, WAIT census and archive repair](PYTHON_WASP_STACK.md#4-dec-2026--windows-v3-bootstrap-and-archive-audit).
+
 **LATEST SESSION — [1 Dec 2026 Hybrid V2 / Gemini Round 5 handoff](HANDOFF_2026-12-01.md).** Read this immediately after INDEX, before older release notes; verify actual main and linked branch evidence.
 
 
@@ -94,3 +96,7 @@ Latest reading priority: [CURRENT_STATUS](CURRENT_STATUS.md) and [DECISION_LOG](
 [Hybrid V2](PYTHON_WASP_STACK.md#hybrid-v2--user-approved-15-minute-trial-binance-primary-1-dec-2026) — Binance primary, 15-minute trial, bounded WS/REST and partial formula parity.
 
 [Hybrid V2 PC audit](PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026) — 405/420 planned OK, 23 Binance pairs, decision age 3.27s, WS share 38.55%, clock anomaly, production promotion blocked.
+
+
+## 3 Dec 2026 — Hybrid V3 Android latency audit and Windows candidate
+[Android raw sample and performance engineering checkpoint](PYTHON_WASP_STACK.md#3-dec-2026--android-latency-audit-and-windows-candidate) — new measured latency decomposition, immutable numeric window cache, feed revision cursor, timestamp correction, regression tests; candidate only.

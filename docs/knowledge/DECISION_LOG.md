@@ -116,3 +116,9 @@ USER-CHAT explicitly changes primary to Binance, MEXC secondary, after PC REST l
 
 ## 1 Dec 2026 — conditional merge authority and Gemini review
 User explicitly permits validated changes to main without repeat confirmation, seeks real-market signals and two-way Gemini discussion. V2 operational PASS but production signal replacement NO-GO; missing final WS coverage and calibrated clocks, full gate parity and live quote context. Keep manual-only, no auto-order, no database change. See PYTHON_WASP_STACK.md for evidence and proposed next work.
+
+## 2 Dec 2026 — V3 full crypto universe trial
+User rejects 24/100/300 staged rollout and requests ALL eligible USDT futures now; excludes broad TradFi, mentions XAUUSD and major coins. Implement dynamic active crypto USDT perpetuals and explicitly allow active USDT gold contracts, separate cohort. No non-USDT or equity/index TradFi. Trial-only, max15m measurement; actual count not asserted; no production filter or database change. See PYTHON_WASP_STACK.md.
+
+## 2 Dec 2026 — Performance priority (USER-CHAT)
+User explicitly deprioritizes reducing RAM: available memory is sufficient. Prioritize faster calculation and shorter decision latency, bug discovery/fixes, data integrity and numerical parity, full-universe coverage and operational stability. Additional RAM for caching/preallocation/buffers or parallel processing is acceptable where measurable speed gains justify it; do not sacrifice correctness or completeness. Retain resource measurements and safeguards against unbounded growth; storage/archive efficiency is separate. Apply to Claude independent engineering audit and subsequent optimizations. No runtime change or benchmark claimed by this decision.
