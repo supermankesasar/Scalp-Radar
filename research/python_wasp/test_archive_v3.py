@@ -3,11 +3,31 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from .archive_v3 import pack,digest,cleanup,source_folder,read_files,verify
+from .archive_v3 import pack,digest,cleanup,source_folder,read_files,verify,git,stage_parts
 
 ID="v3-20261202T000000_000000Z"
 
 class ArchiveTest(unittest.TestCase):
+    def test_git_tree_preserves_windows_journal_bytes(self):
+        journal = b'{"cycle":1}\r\n{"cycle":2}\r\n'
+        parts = pack(ID, {"status": "FINISHED"}, {"cycles.jsonl": journal})
+        prefix = f"runs/{ID}/"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "repo"
+            git(d, "init", str(repo))
+            git(repo, "config", "core.autocrlf", "true")
+            git(repo, "config", "core.safecrlf", "false")
+            scratch = Path(d) / "chunk"
+            scratch.write_bytes(journal)
+            filtered = git(repo, "hash-object", "-w", str(scratch)).decode().strip()
+            self.assertEqual(git(repo, "cat-file", "blob", filtered), journal.replace(b"\r\n", b"\n"))
+
+            stage_parts(repo, scratch, prefix, parts)
+            tree = git(repo, "write-tree").decode().strip()
+            with patch("research.python_wasp.archive_v3.remote_bytes",
+                       side_effect=lambda path, ref: git(repo, "show", f"{ref}:{path}")):
+                verify(prefix, tree, parts)
+
     def test_exact_parts(self):
         data=b"x"*800000
         files={"summary.json":data}

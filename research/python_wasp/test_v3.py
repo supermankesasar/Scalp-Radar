@@ -1,5 +1,7 @@
 import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from .clock_v3 import Clock,choose
 from .integrity_v3 import Store,WS_FINAL,REST_HISTORICAL,REST_PROVISIONAL,REST_RECONCILED,CONFLICT
 from .stream_v3 import Feed
@@ -12,6 +14,58 @@ def event(cut=CUT,close="100",final=True):
         "o":"100","h":"101","l":"99","c":close,"v":"10","q":"1000","n":8,"V":"4","Q":"400"}}
 
 class V3Test(unittest.TestCase):
+    def test_bootstrap_continues_after_cooldown_and_retries_once(self):
+        from .trial_v3 import bootstrap
+
+        elapsed = 0
+        calls = []
+        rest = SimpleNamespace(blocked=0, next_at=0, counts={},
+                               clock=SimpleNamespace(now=lambda: CUT + 20000 + elapsed * 1000))
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def fetch(symbol, cut, limit, deadline):
+            calls.append((symbol, elapsed))
+            if symbol == "A" and len(calls) == 1:
+                rest.blocked = elapsed + 60
+                raise TimeoutError("transient")
+            self.assertLessEqual(rest.clock.now(), deadline)
+            return [bar(cut - i * 60000) for i in range(305)], rest.clock.now(), rest.clock.now()
+
+        rest.fetch = fetch
+        stores = {symbol: Store() for symbol in ("A", "B", "C")}
+        with patch("research.python_wasp.trial_v3.time.monotonic", side_effect=lambda: elapsed), \
+             patch("research.python_wasp.trial_v3.time.sleep", side_effect=sleep):
+            self.assertEqual(bootstrap(stores, rest, CUT, 120, lambda _: None), {})
+        self.assertEqual(calls, [("A", 0), ("B", 60), ("C", 60), ("A", 60)])
+        self.assertTrue(all(store.signature(CUT, rest.clock.now()) for store in stores.values()))
+
+    def test_bootstrap_respects_cooldown_beyond_setup_budget(self):
+        from .trial_v3 import bootstrap
+        from unittest.mock import Mock
+
+        rest = SimpleNamespace(blocked=300, next_at=0, fetch=Mock())
+        with patch("research.python_wasp.trial_v3.time.monotonic", return_value=0), \
+             patch("research.python_wasp.trial_v3.time.sleep") as sleep:
+            self.assertEqual(bootstrap({"A": Store()}, rest, CUT, 120, lambda _: None),
+                             {"A": "SETUP_COOLDOWN_EXCEEDS_BUDGET"})
+        sleep.assert_not_called()
+        rest.fetch.assert_not_called()
+
+    def test_recovery_prioritizes_repairable_windows_and_preserves_rotation(self):
+        from .trial_v3 import recovery_targets
+
+        feed = SimpleNamespace(changes=lambda *_: (0, []))
+        stores = {symbol: Store() for symbol in ("empty", "two", "first", "second")}
+        for symbol, gaps in {"two": {0, 2}, "first": {1}, "second": {2}}.items():
+            for i in range(305):
+                if i not in gaps:
+                    stores[symbol].put(bar(CUT - i * 60000), REST_HISTORICAL, CUT)
+        self.assertEqual(recovery_targets(stores, feed, list(stores), {"empty"}, CUT, CUT + 10000),
+                         [("first", CUT - 60000), ("second", CUT - 120000), ("two", CUT - 120000)])
+
     def test_clock(self):
         a=time.monotonic_ns()
         c=choose([(a,a+10000000,CUT, CUT-965,CUT-955),

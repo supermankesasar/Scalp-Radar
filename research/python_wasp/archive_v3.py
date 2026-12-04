@@ -109,6 +109,13 @@ def cleanup(folder,files):
     for name in files:(folder/name).unlink()
     folder.rmdir()
 
+def stage_parts(repo, scratch, prefix, parts):
+    for name, data in parts.items():
+        scratch.write_bytes(data)
+        # The manifest hashes raw bytes. Git's text filters can change CRLF.
+        blob = git(repo, "hash-object", "-w", "--no-filters", str(scratch)).decode().strip()
+        git(repo, "update-index", "--add", "--cacheinfo", "100644," + blob + "," + prefix + name)
+
 def archive(root,run_id):
     branch=destination()
     folder=source_folder(root,run_id)
@@ -124,10 +131,7 @@ def archive(root,run_id):
         existing=git(repo,"ls-tree",head,"runs/"+run_id).strip()
         if not existing:
             git(repo,"read-tree",head)
-            for name,data in parts.items():
-                p=Path(tmp)/"chunk";p.write_bytes(data)
-                blob=git(repo,"hash-object","-w",str(p)).decode().strip()
-                git(repo,"update-index","--add","--cacheinfo","100644,"+blob+","+prefix+name)
+            stage_parts(repo, Path(tmp)/"chunk", prefix, parts)
             tree=git(repo,"write-tree").decode().strip()
             commit=git(repo,"-c","user.name=Scalp-Radar Trial","-c","user.email=scalp-trial@users.noreply.github.com",
                        "commit-tree",tree,"-p",head,"-m","Archive "+run_id).decode().strip()

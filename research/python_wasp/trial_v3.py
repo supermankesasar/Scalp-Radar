@@ -1,6 +1,6 @@
 """All eligible Binance crypto/gold USDT perps; max 15 minutes after bounded setup."""
 import argparse
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime,timezone
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 import threading,time,socket,webbrowser,re,subprocess
@@ -21,6 +21,7 @@ DEADLINE=15000
 REST_MIN_GAP=.25
 MAX_RECOVERY=12
 MAX_SETUP_SECONDS=12*60
+REST_REQUEST_MARGIN_MS=2200
 
 class Rest:
     """One synchronous client, paced; no parallel requests or retry burst."""
@@ -32,7 +33,7 @@ class Rest:
         if self.minute!=minute:self.minute=minute;self.used=0;self.header_used=None
         if max(self.used,self.header_used or 0)+weight>self.budget:
             wait=((minute+1)*STEP-self.clock.now()+250)/1000
-            if deadline is not None and self.clock.now()+wait*1000+2200>deadline:
+            if deadline is not None and self.clock.now()+wait*1000+REST_REQUEST_MARGIN_MS>deadline:
                 raise RuntimeError("REST_WEIGHT_BUDGET")
             time.sleep(max(0,wait))
             self.minute=int(self.clock.now())//STEP;self.used=0;self.header_used=None
@@ -46,11 +47,11 @@ class Rest:
     def fetch(self,raw_id,cut,limit,deadline=None):
         wait=max(0,self.next_at-time.monotonic())
         if time.monotonic()<self.blocked:raise RuntimeError("REST_COOLDOWN")
-        if deadline is not None and self.clock.now()+wait*1000+2200>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
+        if deadline is not None and self.clock.now()+wait*1000+REST_REQUEST_MARGIN_MS>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
         time.sleep(wait)
         self.reserve(2 if limit==400 else 1,deadline)
         start=self.clock.now()
-        if deadline is not None and start+2200>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
+        if deadline is not None and start+REST_REQUEST_MARGIN_MS>deadline:raise RuntimeError("REST_DEADLINE_BUDGET")
         params={"symbol":raw_id,"interval":"1m","endTime":cut-1,"limit":limit}
         if limit==1:params["startTime"]=cut-STEP
         self.counts["requests"]+=1
@@ -76,6 +77,59 @@ def sync(store,feed,raw_id):
         elif store.state(rec["cutoff_ms"])!=WS_FINAL:
             store.put(rec["row"],WS_FINAL,rec["receipt_ms"])
     store.feed_version=version
+
+def bootstrap(stores, rest, cut, setup_end, publish):
+    pending = deque((symbol, False) for symbol in stores)
+    errors = {}
+    attempts = 0
+    while pending:
+        now = time.monotonic()
+        ready_at = max(now, rest.blocked, rest.next_at)
+        if ready_at + REST_REQUEST_MARGIN_MS / 1000 > setup_end:
+            reason = "SETUP_COOLDOWN_EXCEEDS_BUDGET" if rest.blocked > now else "SETUP_BUDGET_EXHAUSTED"
+            for symbol, _ in pending:
+                errors.setdefault(symbol, reason)
+            break
+        if ready_at > now:
+            time.sleep(ready_at - now)
+        symbol, retried = pending.popleft()
+        store = stores[symbol]
+        try:
+            remaining_ms = (setup_end - time.monotonic()) * 1000
+            raw, request, receipt = rest.fetch(symbol, cut, 400, rest.clock.now() + remaining_ms)
+            for row in raw:
+                close = int(row[6]) + 1
+                if close <= min(cut, request - SETTLE_MS):
+                    store.put(row, REST_HISTORICAL, receipt)
+            if store.signature(cut, receipt) is None:
+                errors[symbol] = "INSUFFICIENT_BOOTSTRAP"
+            else:
+                errors.pop(symbol, None)
+        except Exception as exc:
+            errors[symbol] = f"{type(exc).__name__}: {exc}"[:180]
+            if not retried and rest.blocked > time.monotonic():
+                pending.append((symbol, True))
+        attempts += 1
+        if attempts % 25 == 0 or not pending:
+            publish({"status": "BOOTSTRAP", "bootstrap_attempted": attempts,
+                     "bootstrap_total": len(stores), "bootstrap_errors_count": len(errors),
+                     "rest": dict(rest.counts)})
+    return errors
+
+def recovery_targets(stores, feed, order, boot_errors, cut, now):
+    candidates = []
+    for symbol in order:
+        store = stores[symbol]
+        sync(store, feed, symbol)
+        gaps = store.missing(cut)
+        if symbol in boot_errors and len(gaps) > MAX_RECOVERY:
+            # Single-row recovery cannot replace a missing historical bootstrap.
+            continue
+        if gaps and gaps[0] + SETTLE_MS <= now:
+            candidates.append((len(gaps), symbol, gaps[0]))
+    # Prefer windows that can be restored with fewer reads. Preserve rotation for ties.
+    candidates.sort(key=lambda candidate: candidate[0])
+    return [(symbol, target) for _, symbol, target in candidates]
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -137,20 +191,7 @@ def main():
             if not clock.healthy():raise RuntimeError("Clock stale during setup")
             time.sleep(min(.25,max(0,(first+GRACE-clock.now())/1000)))
         boot=first-STEP
-        boot_errors={}
-        for i,(b,raw_id) in enumerate(ids.items(),1):
-            if time.monotonic()>=setup_end or time.monotonic()<rest.blocked:
-                boot_errors[b]="SETUP_BUDGET_OR_COOLDOWN";continue
-            try:
-                raw,req,receipt=rest.fetch(raw_id,boot,400,clock.now()+max(0,setup_end-time.monotonic())*1000)
-                for row in raw:
-                    if int(row[6])+1<=boot and int(row[6])+1<=req-SETTLE_MS:
-                        stores[b].put(row,REST_HISTORICAL,receipt)
-                if stores[b].window(boot,receipt) is None:boot_errors[b]="INSUFFICIENT_BOOTSTRAP"
-            except Exception as e:boot_errors[b]=str(e)[:180]
-            if i%25==0 or i==len(ids):
-                publish({"status":"BOOTSTRAP","bootstrap_attempted":i,"bootstrap_total":len(ids),
-                         "bootstrap_errors_count":len(boot_errors),"rest":dict(rest.counts)})
+        boot_errors=bootstrap(stores,rest,boot,setup_end,publish)
         # Keep all planned symbols even if a bootstrap failed; no silent denominator shrink.
         for b in ids:sync(stores[b],feed,ids[b])
         if not clock.healthy():raise RuntimeError("Clock expired during bootstrap")
@@ -205,36 +246,45 @@ def main():
             cycles+=1
             results={}
             order=planned[(cycles*97)%len(planned):]+planned[:(cycles*97)%len(planned)]
+            checked = {}
+            def collect_ready(until):
+                while len(results) < len(planned) and clock.now() < until and time.monotonic() < end:
+                    for b in order:
+                        if clock.now() >= until or time.monotonic() >= end:
+                            break
+                        if b in results:
+                            continue
+                        st = stores[b]
+                        sync(st, feed, ids[b])
+                        if st.state(cut) == WS_FINAL and checked.get(b) != st.feed_version:
+                            checked[b] = st.feed_version
+                            e = decide(b, cut)
+                            if e["status"] != "WAIT":
+                                results[b] = e
+                    pause_until(min(until, clock.now() + 25))
             # Process ready symbols immediately, rotate order to avoid permanent starvation.
             # All universe denominators remain fixed regardless of deadline.
-            while len(results)<len(planned) and clock.now()<cut+GRACE and time.monotonic()<end:
-                for b in order:
-                    if clock.now()>=cut+GRACE:break
-                    if b in results:continue
-                    sync(stores[b],feed,ids[b])
-                    if stores[b].state(cut)==WS_FINAL:
-                        e=decide(b,cut)
-                        if e["status"]!="WAIT":results[b]=e
-                time.sleep(.025)
+            collect_ready(cut+GRACE)
             publish({"cycle":cycles,"cutoff_ms":cut,"events":list(results.values()),"phase":"GRACE"})
+            # Continue consuming WS during the REST settlement wait.
+            collect_ready(cut+SETTLE_MS)
             for b in order:
-                if clock.now()>=cut+SETTLE_MS or time.monotonic()>=end:break
+                if clock.now()>=min(cut+DEADLINE,deadline) or time.monotonic()>=end:break
                 if b not in results:
                     e=decide(b,cut)
                     if e["status"]!="WAIT":results[b]=e
-            # Wait for the experimental settlement lower bound; never use early REST as final.
-            pause_until(cut+SETTLE_MS)
             recovery=[];n=0
-            # Round robin across pairs, oldest unresolved gap first. Two independent settled
-            # reads (or a later final WS) are required for a recovered row.
+            # Smallest gaps first across pairs, with rotating ties. Two independent
+            # settled reads (or a later final WS) are required for a recovered row.
             order=list(ids);rotation=(cycles*MAX_RECOVERY)%len(order)
             order=order[rotation:]+order[:rotation]
-            for b in order:
-                if n>=MAX_RECOVERY or clock.now()+2200>min(cut+DEADLINE,deadline) or time.monotonic()>=end:break
-                st=stores[b];sync(st,feed,ids[b]);gaps=st.missing(cut)
-                if not gaps:continue
-                target=gaps[0]
-                if target+SETTLE_MS>clock.now():continue
+            for b,target in recovery_targets(stores,feed,order,boot_errors,cut,clock.now()):
+                now_mono=time.monotonic()
+                paced_ms=max(0,rest.next_at-now_mono)*1000
+                if (n>=MAX_RECOVERY or now_mono>=end or now_mono<rest.blocked
+                        or clock.now()+paced_ms+REST_REQUEST_MARGIN_MS>min(cut+DEADLINE,deadline)):break
+                st=stores[b];sync(st,feed,ids[b])
+                if target not in st.missing(cut):continue
                 n+=1
                 try:
                     raw,req,receipt=rest.fetch(ids[b],target,1,min(cut+DEADLINE,deadline))
@@ -245,7 +295,7 @@ def main():
                                      "previous_state":before,"state":status,"raw":raw[0]})
                 except Exception as exc:
                     recovery.append({"symbol":b,"cutoff_ms":target,"error":str(exc)[:180]})
-                    if time.monotonic()<rest.blocked:break
+                    if time.monotonic()<rest.blocked or str(exc) in ("REST_DEADLINE_BUDGET","REST_WEIGHT_BUDGET"):break
             for b in order:
                 if b not in results:
                     if clock.now()>=min(cut+DEADLINE,deadline) or time.monotonic()>=end:
