@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**14 Dec 2026 — [Claude Independent Audit 1.1 reconciliation](CLAUDE_INDEPENDENT_AUDIT_1_1.md).** User decision: discontinue Claude consultations; retain existing evidence and independently validate relevant proposals. Read with Dec10 handoff.
+
 **LATEST HANDOFF — [10 Dec 2026: resume Hybrid V3 Windows validation](HANDOFF_2026-12-10.md).** Read first for current branch, completed fixes, and the next justified live trial. This checkpoint is on PR26; main remains unchanged.
 
 **PR26 audit checkpoint (4 Dec 2026)** — [Windows V3 bootstrap, WAIT census and archive repair](PYTHON_WASP_STACK.md#4-dec-2026--windows-v3-bootstrap-and-archive-audit).
