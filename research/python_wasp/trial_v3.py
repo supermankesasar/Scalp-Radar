@@ -11,7 +11,7 @@ from .trial import cooldown_seconds,json_bytes
 from .trial_v2 import atomic
 from .universe_v3 import discover,minute_limit
 from .clock_v3 import calibrate
-from .integrity_v3 import Store,WS_FINAL,REST_HISTORICAL,REST_PROVISIONAL,SETTLE_MS,STEP
+from .integrity_v3 import Store,WS_FINAL,REST_HISTORICAL,REST_PROVISIONAL,VERIFIED,SETTLE_MS,STEP
 from .stream_v3 import Feed
 from .run import snapshot
 from .formulas_v2 import research
@@ -131,6 +131,45 @@ def recovery_targets(stores, feed, order, boot_errors, cut, now):
     candidates.sort(key=lambda candidate: candidate[0])
     return [(symbol, target) for _, symbol, target in candidates]
 
+def collect_ready_until(order, results, checked, stores, feed, cut, until,
+                        now, active, pause, decide):
+    """Keep processing verified arrivals until the existing deadline, not REST completion."""
+    while len(results) < len(order) and now() < until and active():
+        for symbol in order:
+            if now() >= until or not active():
+                break
+            if symbol in results:
+                continue
+            st = stores[symbol]
+            sync(st, feed, symbol)
+            if st.state(cut) not in VERIFIED:
+                continue
+            version = (st.feed_version, st.rows.get(cut))
+            if checked.get(symbol) == version:
+                continue
+            checked[symbol] = version
+            event = decide(symbol, cut)
+            if event["status"] != "WAIT":
+                results[symbol] = event
+        if len(results) < len(order):
+            pause(min(until, now() + 25))
+
+
+def late_previous_census(feed, symbols, cut, prior_missing):
+    """Audit delayed finals without rewriting the previous cycle's decision."""
+    recovered = {}
+    for symbol in symbols:
+        if symbol not in prior_missing:
+            continue
+        item = feed.record(symbol, cut)
+        if item and not item[1]:
+            rec = item[0]
+            recovered[symbol] = {"receipt_ms": rec["receipt_ms"],
+                                 "source_ms": rec["source_ms"],
+                                 "age_ms": rec["receipt_ms"] - cut}
+    return recovered
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--minutes",type=int,choices=range(1,16),default=15)
@@ -240,6 +279,8 @@ def main():
                             cache_ms=cache_ms,formula_ms=formula_ms,verify_ms=verify_ms,formula_start_ms=formula_start,
                             snapshot=s,research=f)
             except Exception as exc:return dict(e,status="ERROR",reason=str(exc)[:180])
+        previous_missing = set()
+        previous_cut = None
         while cut+DEADLINE<=deadline and time.monotonic()<end:
             pause_until(cut)
             if time.monotonic()>=end:break
@@ -248,20 +289,9 @@ def main():
             order=planned[(cycles*97)%len(planned):]+planned[:(cycles*97)%len(planned)]
             checked = {}
             def collect_ready(until):
-                while len(results) < len(planned) and clock.now() < until and time.monotonic() < end:
-                    for b in order:
-                        if clock.now() >= until or time.monotonic() >= end:
-                            break
-                        if b in results:
-                            continue
-                        st = stores[b]
-                        sync(st, feed, ids[b])
-                        if st.state(cut) == WS_FINAL and checked.get(b) != st.feed_version:
-                            checked[b] = st.feed_version
-                            e = decide(b, cut)
-                            if e["status"] != "WAIT":
-                                results[b] = e
-                    pause_until(min(until, clock.now() + 25))
+                collect_ready_until(order, results, checked, stores, feed, cut,
+                                    min(until, deadline), clock.now,
+                                    lambda: time.monotonic() < end, pause_until, decide)
             # Process ready symbols immediately, rotate order to avoid permanent starvation.
             # All universe denominators remain fixed regardless of deadline.
             collect_ready(cut+GRACE)
@@ -296,11 +326,22 @@ def main():
                 except Exception as exc:
                     recovery.append({"symbol":b,"cutoff_ms":target,"error":str(exc)[:180]})
                     if time.monotonic()<rest.blocked or str(exc) in ("REST_DEADLINE_BUDGET","REST_WEIGHT_BUDGET"):break
+
+            # REST may be unavailable/cooldown-blocked or finish before the deadline.
+            # Do not close the cycle early: native finals can arrive during this interval.
+            checked.clear()  # REST may have changed a historical gap without a feed version change.
+            collect_ready(cut+DEADLINE)
             for b in order:
                 if b not in results:
-                    if clock.now()>=min(cut+DEADLINE,deadline) or time.monotonic()>=end:
-                        results[b]=dict(event(b,cut),reason="DEADLINE_UNPROCESSED",source=stores[b].state(cut))
-                    else:results[b]=decide(b,cut)
+                    st=stores[b]
+                    sync(st,feed,b)
+                    kind=st.state(cut)
+                    reason=("CLOCK_UNCERTAIN" if not clock.healthy() else
+                            "UNVERIFIED_WINDOW" if st.signature(cut,clock.now()) is None else
+                            "DEADLINE_UNPROCESSED")
+                    if reason=="UNVERIFIED_WINDOW" and b in boot_errors:
+                        reason="BOOTSTRAP_INCOMPLETE"
+                    results[b]=dict(event(b,cut),reason=reason,source=kind)
             coverage={"eligible":len(ids),"planned":len(planned),"ws_2000":0,"ws_3500":0,"ws_final":0,
                       "cohorts":{k:{"eligible":sum(m["cohort"]==k for m in metadata.values()),"ws_final":0,
                                     "ws_2000":0,"ws_3500":0,"ok":0} for k in ("CRYPTO","GOLD")}}
@@ -317,12 +358,25 @@ def main():
                     c["ws_final"]+=1;c["ws_2000"]+=int(rec["receipt_ms"]<=cut+2000)
                     c["ws_3500"]+=int(rec["receipt_ms"]<=cut+GRACE)
                 coverage["cohorts"][metadata[b]["cohort"]]["ok"]+=int(results[b]["status"]=="OK")
+            late_previous = late_previous_census(feed, planned, previous_cut, previous_missing) if previous_cut is not None else {}
+            late_audit = {"cutoff_ms": previous_cut, "missing_at_census": len(previous_missing),
+                          "recovered_by_next_census": len(late_previous), "arrivals": late_previous}
+            previous_cut = cut
+            previous_missing = {b for b in planned if b not in finals or finals[b]["conflict"]}
+            shard_coverage = []
+            sorted_ids = sorted(ids)
+            for i in range(0,len(sorted_ids),400):
+                lane = sorted_ids[i:i+400]
+                received = [b for b in lane if b in finals and not finals[b]["conflict"]]
+                shard_coverage.append({"lane":i//400,"planned":len(lane),"ws_final":len(received),
+                                       "ws_by_deadline":sum(finals[b]["receipt_ms"]<=cut+DEADLINE for b in received)})
+            coverage["shards"] = shard_coverage
             events=[results[b] for b in planned]
             counts.update(e["status"] for e in events)
             revisions={b:st.revisions[:] for b,st in stores.items() if st.revisions}
             for st in stores.values():st.revisions.clear()
             row={"cycle":cycles,"cutoff_ms":cut,"events":events,"coverage":coverage,"recovery":recovery,
-                 "revisions":revisions,"finals":finals,"clock":clock.report(),"ws":feed.status(),"rest":dict(rest.counts),
+                 "revisions":revisions,"finals":finals,"late_previous":late_audit,"clock":clock.report(),"ws":feed.status(),"rest":dict(rest.counts),
                  "counts":dict(counts),"resources":{"processCpuPct":proc.cpu_percent(None),"rssBytes":proc.memory_info().rss}}
             with (folder/"cycles.jsonl").open("a",encoding="utf-8") as f:f.write(json_bytes(row).decode()+"\n")
             publish({**row,"phase":"COMPLETE"})

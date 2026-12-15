@@ -170,3 +170,49 @@ class V3Test(unittest.TestCase):
         sync(st,f,"BTCUSDT")
         self.assertEqual(st.state(CUT),CONFLICT)
         self.assertNotEqual(st.feed_version,version)
+
+    def test_late_ws_processed_after_settlement_before_deadline(self):
+        from .trial_v3 import collect_ready_until
+        elapsed = CUT + 10000
+        st = Store()
+        for i in range(305,0,-1):
+            st.put(bar(CUT-i*60000),REST_HISTORICAL,CUT-1)
+        class DelayedFeed:
+            def changes(self, symbol, version):
+                if elapsed < CUT + 12500:
+                    return 0,[]
+                return (1,[]) if version==1 else (1,[({"row":bar(),"receipt_ms":CUT+12500,"cutoff_ms":CUT},False)])
+        def pause(t):
+            nonlocal elapsed
+            elapsed=t
+        def decide(symbol,cut):
+            self.assertIsNotNone(st.window(cut,elapsed))
+            return {"status":"OK","decision_ms":elapsed}
+        results={}
+        collect_ready_until(["BTCUSDT"],results,{},{"BTCUSDT":st},DelayedFeed(),CUT,
+                            CUT+15000,lambda:elapsed,lambda:True,pause,decide)
+        self.assertEqual(results["BTCUSDT"]["decision_ms"],CUT+12500)
+
+    def test_late_ws_after_deadline_stays_unprocessed(self):
+        from .trial_v3 import collect_ready_until,late_previous_census
+        from unittest.mock import Mock
+        elapsed=CUT+10000
+        def pause(t):
+            nonlocal elapsed
+            elapsed=t
+        st=Store();decide=Mock()
+        feed=SimpleNamespace(changes=lambda *_:(0,[]),
+                             record=lambda *_:({"receipt_ms":CUT+16000,"source_ms":CUT+15900},False))
+        results={}
+        collect_ready_until(["BTCUSDT"],results,{},{"BTCUSDT":st},feed,CUT,
+                            CUT+15000,lambda:elapsed,lambda:True,pause,decide)
+        self.assertEqual(elapsed,CUT+15000)
+        self.assertEqual(results,{})
+        decide.assert_not_called()
+        self.assertEqual(late_previous_census(feed,["BTCUSDT"],CUT,{"BTCUSDT"})["BTCUSDT"]["age_ms"],16000)
+        self.assertEqual(results,{})
+
+    def test_late_census_excludes_conflicts_and_nonmissing(self):
+        from .trial_v3 import late_previous_census
+        feed=SimpleNamespace(record=lambda s,c: ({"receipt_ms":c+16000,"source_ms":c+15900},s=="B"))
+        self.assertEqual(set(late_previous_census(feed,["A","B","C"],CUT,{"A","B"})),{"A"})
