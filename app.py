@@ -1022,23 +1022,32 @@ def scan_research_loop():
 
 
 def local_seed_pass(symbols,now):
-    """Restore all local timeframes in parallel BEFORE slower network recovery."""
-    asof=now-15000
+    """Bound SQLite readers and refresh cutoff for each symbol, not a whole pass."""
     def restore(symbol):
+        if STREAM.stop.is_set():return 0
+        observed=max(now,int(time.time()*1000))
+        asof=observed-15000
+        limits={tf:WS_LIMIT[tf]-1 for tf in ('5m','1m','15m','1h','4h')
+                if STREAM.candles(symbol,tf,WS_LIMIT[tf]-1,asof) is None}
+        if not limits:return 0
+        local=ARCHIVE.cached_windows(symbol,limits,asof,observed_at=observed)
         count=0
-        for tf in ('1m','5m','15m','1h','4h'):
-            limit=WS_LIMIT[tf]-1
-            if STREAM.candles(symbol,tf,limit,asof) is not None:continue
-            local=ARCHIVE.cached_rows(symbol,tf,limit,asof,observed_at=now)
-            STREAM.seed(symbol,tf,local,now)
-            count+=int(STREAM.candles(symbol,tf,limit,asof) is not None)
+        for tf,rows in local.items():
+            if STREAM.stop.is_set():break
+            STREAM.seed(symbol,tf,rows,observed)
+            count+=int(STREAM.candles(symbol,tf,limits[tf],asof) is not None)
         return count
-    restored=0;errors=[]
-    with ThreadPoolExecutor(max_workers=min(32,max(8,SCAN_CPU_WORKERS))) as pool:
-        futures={pool.submit(restore,s):s for s in symbols}
-        for fut in as_completed(futures):
-            try:restored+=fut.result()
-            except Exception as exc:errors.append(futures[fut]+': '+str(exc)[:100])
+    restored=0;errors=[];processed=0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0,len(symbols),16):
+            if STREAM.stop.is_set():break
+            futures={pool.submit(restore,s):s for s in symbols[start:start+16]}
+            for fut in as_completed(futures):
+                try:restored+=fut.result()
+                except Exception as exc:errors.append(futures[fut]+': '+str(exc)[:100])
+                processed+=1
+            if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=restored,
+                processed=processed,total=len(symbols),errors=errors[:10],errorCount=len(errors))
     return restored,errors
 
 
@@ -1087,7 +1096,7 @@ def minute_seed_loop():
         regular=pick(universe,urgent,12-len(urgent))
         for symbol in urgent+regular:
             last_served[symbol]=time.monotonic()
-            for tf in ('5m','15m','1h','4h','1m'):
+            for tf in ('5m','1m','15m','1h','4h'):
                 step=WS_TF[tf];limit=WS_LIMIT[tf]
                 if STREAM.stop.is_set():return
                 now=int(time.time()*1000);asof=now-15000
@@ -1160,7 +1169,7 @@ def serve():
             ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
             if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
             worker('adaptive-depth-shadow',ADAPTIVE_DEPTH.run)
-        for lane in ('minute','ticker','other'):
+        for lane in ('minute','higher','ticker','other'):
             worker('ws-'+lane,lambda lane=lane:STREAM.run_forever(lane))
         worker('ws-research',minute_research_loop)
         worker('scan-research-writer',scan_research_loop)

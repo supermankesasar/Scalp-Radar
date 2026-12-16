@@ -29,7 +29,7 @@ def stream_groups(symbols):
 def stream_lane(group):
     _,kind,_,streams=group
     if kind=='tickers':return 'ticker'
-    if kind=='candles' and streams[0].endswith('@kline_1m'):return 'minute'
+    if kind=='candles':return 'minute' if streams[0].endswith('@kline_1m') else 'higher'
     return 'other'
 
 class StreamEngine:
