@@ -1096,7 +1096,7 @@ def minute_seed_loop():
         regular=pick(universe,urgent,12-len(urgent))
         for symbol in urgent+regular:
             last_served[symbol]=time.monotonic()
-            for tf in ('5m','1m','15m','1h','4h'):
+            for tf in ('5m','15m','1h','4h','1m'):
                 step=WS_TF[tf];limit=WS_LIMIT[tf]
                 if STREAM.stop.is_set():return
                 now=int(time.time()*1000);asof=now-15000
