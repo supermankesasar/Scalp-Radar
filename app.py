@@ -33,6 +33,7 @@ from live_publish import Publisher
 from adaptive_depth import AdaptiveDepth
 from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
+from hybrid_trial_status import trial_status
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -857,6 +858,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path == '/api/live-config':
             self._reply(200,json.dumps({'enabled':bool(PUBLISHER and PUBLISHER.process.is_alive()),'port':PUBLISH_PORT,
                 'adaptiveDepth':ADAPTIVE_DEPTH.status() if ADAPTIVE_DEPTH else {'enabled':False}}).encode(),'application/json')
+        elif route.path == '/api/hybrid-v3-validation':
+            self._reply(200,json.dumps(trial_status(ROOT),allow_nan=False).encode(),'application/json')
         elif route.path == '/api/health':
             self._reply(200, json.dumps({'ok':True,'version':'0.5','storage':'SQLite','activeTracked':len(STORE.active_symbols())}).encode(), 'application/json')
         elif route.path == '/api/runtime':

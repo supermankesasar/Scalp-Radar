@@ -126,4 +126,19 @@ async function loadHistory(){const box=$('historyRows');if(!box)return;box.textC
 $('historyToggle')?.addEventListener('click',()=>{const box=$('historyRows');const open=box.hidden;box.hidden=!open;if(open)loadHistory()});
 document.querySelectorAll('[data-category]').forEach(b=>b.addEventListener('click',()=>categorySwitch(b.dataset.category)));
 $('allBtn').addEventListener('click',()=>categorySwitch('ALL'));$('search').addEventListener('input',renderRows);$('sort').addEventListener('change',renderRows);$('refresh').addEventListener('click',()=>poll(true));$('mode').addEventListener('change',()=>{updateModeUI();poll()});$('turnover').addEventListener('change',()=>poll());$('minDisplay').addEventListener('change',()=>{if(state){const rows=visibleRows(state.rows||[]);countPanels(rows);hotMovers(rows);renderRows()}});updateModeUI();$('closeDetail').addEventListener('click',()=>{$('detail').classList.remove('open');detailToken++;detailId=null});poll();connectLocalEvents();$('historyFilter')?.addEventListener('change',()=>{if(!$('historyRows').hidden)loadHistory()});setInterval(()=>poll(),5000);pollMovement();setInterval(pollMovement,5000);
+async function loadHybridTrialValidation(){
+  const panel=$('hybridTrialPanel'),status=$('hybridTrialStatus');
+  if(!panel||!status)return;
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),3000);
+  try{
+    const r=await fetch('/api/hybrid-v3-validation',{cache:'no-store',signal:ctl.signal});
+    if(!r.ok)throw Error('validation unavailable');
+    const d=await r.json();
+    if(!d.available||d.mode!=='HISTORICAL_DIAGNOSTIC'||d.signalAvailable!==false)return;
+    status.textContent=`${d.ok}/${d.observations} OK (${d.coveragePct.toFixed(2)}%) · ${d.planned} pair · ${d.cycles} siklus · ${new Date(d.finishedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB · ${d.sourceCommit.slice(0,7)}. Sinyal live tetap memakai engine aktif yang tertera pada dashboard, bukan hasil trial V3.`;
+    panel.hidden=false;panel.style.display='flex';
+  }catch(e){/* optional historical diagnostic must never block live scanner */}
+  finally{clearTimeout(timer)}
+}
+loadHybridTrialValidation();
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('/sw.js').catch(()=>{});

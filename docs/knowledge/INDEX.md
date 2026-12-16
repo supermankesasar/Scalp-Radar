@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**16 Dec 2026 — [TEST 1 Windows V3 and delivery checkpoint](PYTHON_WASP_STACK.md#16-dec-handoff--test-1-complete-operational-fallback-dashboard-bridge).** Coverage 100% sampled; full signal parity remains open. Existing dashboard fallback remains the operational path.
+
 **14 Dec 2026 — [Claude Independent Audit 1.1 reconciliation](CLAUDE_INDEPENDENT_AUDIT_1_1.md).** User decision: discontinue Claude consultations; retain existing evidence and independently validate relevant proposals. Read with Dec10 handoff.
 
 **LATEST HANDOFF — [10 Dec 2026: resume Hybrid V3 Windows validation](HANDOFF_2026-12-10.md).** Read first for current branch, completed fixes, and the next justified live trial. This checkpoint is on PR26; main remains unchanged.
