@@ -126,10 +126,17 @@ class PerformanceTests(unittest.TestCase):
         def local(s,tf,n,asof,observed_at=None):
             end=close_at(asof,TF[tf])
             return [[0,100,101,99,100,0,end-(n-1-i)*TF[tf],0,0,0,0,0] for i in range(n)]
-        a.cached_rows.side_effect=local
-        with patch.object(app,'STREAM',e),patch.object(app,'ARCHIVE',a),patch.object(app,'request_market',side_effect=AssertionError('no REST')):
+        a.cached_windows.side_effect=lambda s,limits,asof,observed_at=None: {
+            tf:local(s,tf,n,asof,observed_at) for tf,n in limits.items()}
+        with patch.object(app,'STREAM',e),patch.object(app,'ARCHIVE',a),patch.object(app.time,'time',return_value=now/1000),patch.object(app,'request_market',side_effect=AssertionError('no REST')):
             count,errors=app.local_seed_pass(['AAA','BBB'],now)
         self.assertEqual(count,10);self.assertEqual(errors,[])
+        self.assertEqual(a.cached_windows.call_count,2)
+        for call in a.cached_windows.call_args_list:
+            self.assertEqual(call.args[1],{tf:n-1 for tf,n in LIMIT.items()})
+            self.assertEqual(call.args[2],now-15000)
+            self.assertEqual(call.kwargs['observed_at'],now)
+        a.cached_rows.assert_not_called()
         for s in ('AAA','BBB'):
             for tf,n in LIMIT.items():self.assertIsNotNone(e.candles(s,tf,n-1,now-15000))
     def test_budget_is_shared_and_bounded(self):
