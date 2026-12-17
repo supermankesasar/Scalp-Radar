@@ -1,6 +1,6 @@
 # 17 Dec 2026 evening — Windows recovery audit and next candidate
 
-**Keputusan untuk sesi berikutnya.** Versi `9672ca6` gagal memenuhi kebutuhan coverage. Jangan mengulang pengumpulan versi itu. Periksa PR26, commit terbaru dan CI sebelum uji versi pengganti. Semua hasil negatif tetap berlaku. Belum ada bukti bahwa coverage live membaik pada versi baru.
+**Lanjut dari sini.** Versi `9672ca6` gagal memenuhi kebutuhan coverage. Uji versi lama sudah selesai. Kode pengganti [`fec3f80`](https://github.com/supermankesasar/Scalp-Radar/commit/fec3f800e4563f473dfa42d2030c13b1a9c32a87) lulus tes otomatis. Yang masih perlu diukur adalah coverage live di Windows dengan versi pengganti. Seluruh hasil negatif tetap berlaku. [Panduan uji di PC](#next-measurement).
 
 ## Provenance and decision
 
@@ -63,4 +63,26 @@ All 24 cases behaved as expected. Restored raw windows and scan math matched in 
 
 ## Next measurement
 
-Require green Windows and Linux CI on the new code. Stop any prior scanner normally. Reuse the existing clean `D:\ScalpRadar-5m-Test` checkout and the existing database. No reset, clean, migration or second collector. Measure 10–15 minutes after initial local restore and backlog recovery, spanning at least two native 5m closes. Report startup separately. If the backlog persists, capture that failure without waiting overnight. Export from the same checkout while the scanner is running. Inspect session ID, commit, preservation flag, per-timeframe readiness, dispatch, WS rejection counters and the final 15 minutes. Keep the 776-session baseline and exact new denominator. This is a coverage test only.
+The tested runtime is `fec3f800e4563f473dfa42d2030c13b1a9c32a87` on [draft PR #26](https://github.com/supermankesasar/Scalp-Radar/pull/26). Six GitHub Actions jobs passed on this commit, two per workflow on Windows and Ubuntu. See [Scalp Radar offline](https://github.com/supermankesasar/Scalp-Radar/actions/runs/50087391170), [Node parity](https://github.com/supermankesasar/Scalp-Radar/actions/runs/50087391154) and [Python Wasp offline](https://github.com/supermankesasar/Scalp-Radar/actions/runs/50087391186). All 28 files in the code and evidence commit were read back from GitHub and matched the local files. The follow-up checkpoint only changes documentation. The existing test checkout was clean at `9672ca6` when inspected. The live runner has not yet switched to the new code.
+
+### Uji satu sesi Windows
+
+Jika scanner lama masih aktif, hentikan secara normal dengan Ctrl+C. Gunakan CMD di folder uji yang sama. Pertahankan database dan riwayat. Jangan menjalankan dua scanner, START-AUTO, reset, atau migrasi.
+
+```bat
+cd /d D:\ScalpRadar-5m-Test
+set "SCANNER_DB=D:\ScalpRadar\data\signals.sqlite3"
+set "SCANNER_PRESERVE_HISTORY=1"
+set "SCANNER_LIVE_UPDATE=0"
+git fetch origin research/gemini-round5-audit && git switch --detach fec3f800e4563f473dfa42d2030c13b1a9c32a87 && START-WINDOWS.bat
+```
+
+Setelah pemuatan awal selesai, ukur 10–15 menit yang mencakup minimal dua penutupan candle 5m. Bila antrean pemulihan masih macet, ekspor hasil pada akhir interval itu juga. Tidak perlu menunggu semalaman. Biarkan scanner aktif dan buka CMD kedua.
+
+```bat
+cd /d D:\ScalpRadar-5m-Test
+set "SCANNER_DB=D:\ScalpRadar\data\signals.sqlite3"
+EXPORT-DAILY.bat
+```
+
+Gunakan ZIP terbaru dan tautan [checkpoint ini](https://github.com/supermankesasar/Scalp-Radar/blob/research/gemini-round5-audit/docs/knowledge/LIVE_RECOVERY_2026-12-17.md) saat pindah chat. Periksa kembali main, PR dan SHA runtime. Cocokkan ID sesi, waktu mulai, batas ekspor, status perlindungan riwayat dan waktu observasi terakhir. Pisahkan startup, periode pengukuran dan 15 menit terakhir jika tersedia. Catat jumlah simbol aktual, sukses termasuk reuse, skip, failed, kesiapan 5m/15m/1h/4h, distribusi WS final dan penolakan, antrean REST dan status 429/418. Bandingkan dengan baseline 776 simbol tanpa mencampur sesi atau menghapus simbol yang gagal. Keputusan masih terbatas pada kesiapan data. Jangan mengubah formula atau menyatakan profitabilitas dari sesi singkat.
