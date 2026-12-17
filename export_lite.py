@@ -4,6 +4,7 @@ from datetime import datetime
 from contextlib import contextmanager
 from pathlib import Path
 from database_location import existing_database,configured
+from candle_recovery import AUDIT_SCHEMA, AUDIT_LIMIT
 ROOT=Path(__file__).resolve().parent
 MAX_ZIP=9*1024*1024
 QUERY_SECONDS=8
@@ -314,6 +315,19 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                                 data=f.read(limit)
                             if data:z.writestr(name,data)
                         except OSError as exc:optional_errors[name]=str(exc)
+                audit_path=source.parent/'candle-recovery-session.json'
+                if audit_path.is_file():
+                    try:
+                        with audit_path.open('rb') as f:raw=f.read(AUDIT_LIMIT+1)
+                        if len(raw)>AUDIT_LIMIT:raise ValueError('recovery audit exceeds limit')
+                        audit=json.loads(raw)
+                        if audit.get('schema')!=AUDIT_SCHEMA:raise ValueError('unknown recovery audit schema')
+                        if scale<.5 and audit.get('lastScan'):
+                            audit['lastScan']['symbols']={}
+                            audit['lastScan']['symbolsTruncated']=True
+                        json_write(z,'candle-recovery-session.json',audit)
+                    except (OSError,ValueError,TypeError,AttributeError) as exc:
+                        optional_errors['candle-recovery-session.json']=str(exc)
                 manifest['omittedDetails']=dict(optional_errors)
                 manifest['sampleScale']=scale
                 json_write(z,'manifest.json',manifest)

@@ -34,6 +34,8 @@ from adaptive_depth import AdaptiveDepth
 from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
 from hybrid_trial_status import trial_status
+from candle_recovery import (GRACE_MS, WINDOW as RECOVERY_WINDOW, RecoveryAudit,
+                             RepairQueue, repair_window, source_identity)
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -61,6 +63,7 @@ RUNTIME = None
 PUBLISHER = None
 ADAPTIVE_DEPTH = None
 PUBLISH_PORT = None
+RECOVERY_AUDIT = None
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
 MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','XAGUSDT','PAXGUSDT','XAUTUSDT')
@@ -98,6 +101,8 @@ PROMOTION_MIN_TURNOVER = 10_000_000
 MAX_CHASE_PCT = 0.30
 CACHE = {}
 CACHE_LOCK = threading.Lock()
+RECOVERY_REST_LOCK = threading.Lock()
+RECOVERY_NEXT_REQUEST = 0.0
 
 
 def request_market(endpoint: str, params: dict, ttl: int = 20):
@@ -133,10 +138,11 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         raise RuntimeError("Gagal menghubungi Binance: %s" % str(e)) from e
     if isinstance(data, dict) and "code" in data and int(data["code"]) < 0:
         raise RuntimeError("Binance API error: %s" % str(data.get("msg", data["code"])))
-    with CACHE_LOCK:
-        CACHE[key] = (time.monotonic() + ttl, data)
+    if ttl>0:
+        with CACHE_LOCK:
+            CACHE[key] = (time.monotonic() + ttl, data)
     if ws_kline and isinstance(data,list):
-        STREAM.seed(sym,tf,data,int(time.time()*1000))
+        STREAM.seed(sym,tf,data,int(time.time()*1000),source='rest')
         with STREAM.lock:STREAM.rest_hits+=1
     return data
 
@@ -273,9 +279,19 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     outside the LIQUID/TOP80 cut, so potential->reached history is not lost.
     """
     validate_scan_options(mode, min_turnover)
-    metadata=usdt_perpetual_metadata(request_market('/fapi/v1/exchangeInfo',{},ttl=3600))
+    exchange=request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
+    metadata=usdt_perpetual_metadata(exchange)
     available=set(metadata)
-    if STREAM is not None:STREAM.set_symbols(available)
+    if STREAM is not None:
+        STREAM.set_symbols(available)
+        listings={}
+        for item in exchange.get('symbols',[]):
+            try:
+                stamp=int(item.get('onboardDate',0))
+                if item.get('symbol') in available and 0<stamp<=int(time.time()*1000):
+                    listings[item['symbol']]=stamp
+            except (ValueError,TypeError,OverflowError):pass
+        STREAM.set_listing_times(listings)
     tickers = request_market('/fapi/v1/ticker/24hr', {}, ttl=120)
     by_symbol = {}
     if not isinstance(tickers, list):
@@ -332,7 +348,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     raw_sets={}
     for tf,limit in (('5m',310),('15m',230),('1h',230),('4h',230)):
         if cache_only:
-            candles=STREAM.candles(symbol,tf,limit-1,now)
+            candles=STREAM.candles(symbol,tf,limit-1,now,observed_at=now+GRACE_MS) if tf=='5m' else STREAM.candles(symbol,tf,limit-1,now)
             if candles is None:raise ValueError('CACHE_GAP '+tf)
         else:
             candles=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':tf,'limit':limit},ttl=140)
@@ -498,12 +514,15 @@ def _same_generation(generation):
 def scan_cached_universe(generation,tickers,tracked,scan_now):
     """Submit all ready coins; publish completed groups without a whole-market barrier."""
     started=time.perf_counter()
-    cold=[];cache_miss={}
+    cold=[];cache_miss={};window_statuses={}
     for t in tickers:
+        symbol=t['symbol']
+        status=window_statuses[symbol]={}
         for tf in ('5m','15m','1h','4h'):
-            if STREAM.candles(t['symbol'],tf,WS_LIMIT[tf]-1,scan_now) is None:
-                cold.append(t['symbol']);cache_miss[tf]=cache_miss.get(tf,0)+1
-                break
+            status[tf]=STREAM.window_status(symbol,tf,WS_LIMIT[tf]-1,scan_now,scan_now+GRACE_MS)
+        first=next((tf for tf,v in status.items() if v['reason']!='READY'),None)
+        if first:
+            cold.append(symbol);cache_miss[first]=cache_miss.get(first,0)+1
     cold_set=set(cold)
     cut=close_at(scan_now,300000)
     for sym,row in list(SCAN_REUSE.items()):
@@ -583,6 +602,10 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
     print('[SCAN] Computed',len(results),'/',len(tickers),'cache skipped',len(cold),'in %.2fs'%(metrics['computeWallMs']/1000),flush=True)
     print('[SCAN] Promotion:',metrics['promotion'],'DB wait %.2fs; publish %.2fs'%(metrics['dbLockWaitMs']/1000,metrics['dbBatchMs']/1000),flush=True)
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='DONE',**metrics)
+    if RECOVERY_AUDIT is not None:
+        try:RECOVERY_AUDIT.scan(cut,scan_now+GRACE_MS,window_statuses,len(published))
+        except (OSError,ValueError,TypeError) as exc:
+            print('Candle recovery audit:',str(exc)[:160],flush=True)
 
 
 def scan_job(generation, mode, min_turnover):
@@ -1021,20 +1044,20 @@ def scan_research_loop():
             STREAM.stop.wait(5)
 
 
-def local_seed_pass(symbols,now):
+def local_seed_pass(symbols,now,timeframes=('5m','1m','15m','1h','4h')):
     """Bound SQLite readers and refresh cutoff for each symbol, not a whole pass."""
     def restore(symbol):
         if STREAM.stop.is_set():return 0
         observed=max(now,int(time.time()*1000))
         asof=observed-15000
-        limits={tf:WS_LIMIT[tf]-1 for tf in ('5m','1m','15m','1h','4h')
+        limits={tf:WS_LIMIT[tf]-1 for tf in timeframes
                 if STREAM.candles(symbol,tf,WS_LIMIT[tf]-1,asof) is None}
         if not limits:return 0
         local=ARCHIVE.cached_windows(symbol,limits,asof,observed_at=observed)
         count=0
         for tf,rows in local.items():
             if STREAM.stop.is_set():break
-            STREAM.seed(symbol,tf,rows,observed)
+            STREAM.seed(symbol,tf,rows,observed,source='archive')
             count+=int(STREAM.candles(symbol,tf,limits[tf],asof) is not None)
         return count
     restored=0;errors=[];processed=0
@@ -1056,13 +1079,51 @@ def local_seed_loop():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
         if symbols:
             try:
-                count,errors=local_seed_pass(symbols,int(time.time()*1000))
+                count,errors=local_seed_pass(symbols,int(time.time()*1000),('1m','15m','1h','4h'))
                 if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=count,errors=errors[:10],errorCount=len(errors))
             except Exception as exc:
                 print('Local cache restore:',str(exc)[:150],flush=True)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',error=str(exc)[:150])
             finally:LOCAL_CACHE_READY.set()
         STREAM.stop.wait(300 if symbols else 1)
+
+
+def paced_recovery_request(params):
+    """Share the existing recovery request pace across both workers."""
+    global RECOVERY_NEXT_REQUEST
+    with RECOVERY_REST_LOCK:
+        delay=max(0.,RECOVERY_NEXT_REQUEST-time.monotonic())
+        if STREAM.stop.wait(delay):raise RuntimeError('Stopping')
+        try:return request_market('/fapi/v1/klines',params,ttl=0)
+        finally:RECOVERY_NEXT_REQUEST=time.monotonic()+.8
+
+
+def five_minute_recovery_loop():
+    """Repair 5m windows independently, sharing the bounded REST pace."""
+    queue=RepairQueue();last_refresh=0.;candidates={}
+    while not STREAM.stop.is_set():
+        now=int(time.time()*1000)
+        if time.monotonic()-last_refresh>=5 or not candidates:
+            with STREAM.lock:symbols=sorted(STREAM.symbols)
+            candidates={s:STREAM.window_status(s,'5m',RECOVERY_WINDOW,now-GRACE_MS,now) for s in symbols}
+            last_refresh=time.monotonic()
+        symbol=queue.choose(candidates,time.monotonic())
+        if symbol is None:
+            if RUNTIME:RUNTIME.beat('five-minute-recovery',state='waiting',
+                universe=len(candidates),pending=sum(v['reason'] not in ('READY','LISTING_TOO_YOUNG') for v in candidates.values()))
+            STREAM.stop.wait(1);continue
+        if REST_GUARD.remaining()>0:
+            queue.finish(symbol,time.monotonic(),False)
+            STREAM.stop.wait(min(30.,REST_GUARD.remaining()));continue
+        result=repair_window(STREAM,ARCHIVE,paced_recovery_request,symbol,now,lambda:int(time.time()*1000))
+        if RECOVERY_AUDIT:RECOVERY_AUDIT.repair(symbol,result,int(time.time()*1000))
+        progress=bool(result['archiveUsed'] or result['restUsed'] or not result.get('remaining',1))
+        queue.finish(symbol,time.monotonic(),progress)
+        current=int(time.time()*1000)
+        candidates[symbol]=STREAM.window_status(symbol,'5m',RECOVERY_WINDOW,current-GRACE_MS,current)
+        if RUNTIME:RUNTIME.beat('five-minute-recovery',state='repairing',symbol=symbol,
+                                remaining=result.get('remaining'),errors=result['errors'][:3])
+        # Archive-only restores can proceed immediately. REST starts remain paced.
 
 
 def minute_seed_loop():
@@ -1102,6 +1163,9 @@ def minute_seed_loop():
                 now=int(time.time()*1000);asof=now-15000
                 if asof<step:continue
                 cached=STREAM.candles(symbol,tf,limit-1,asof)
+                # The dedicated 5m worker owns missing-window repair. Keep the
+                # existing archive write below for already complete windows.
+                if tf=='5m' and cached is None:continue
                 if cached is None:
                     try:
                         if REST_GUARD.remaining()>0:
@@ -1119,12 +1183,11 @@ def minute_seed_loop():
                         if gap:
                             first,last,count=gap
                             params.update(startTime=first-step+1,endTime=last,limit=count)
-                        raw=request_market('/fapi/v1/klines',params,ttl=30)
-                        STREAM.seed(symbol,tf,raw,int(time.time()*1000)) if hasattr(STREAM,'seed') else None
+                        raw=paced_recovery_request(params)
+                        STREAM.seed(symbol,tf,raw,int(time.time()*1000),source='rest') if hasattr(STREAM,'seed') else None
                         if ARCHIVE is not None:
                             received=int(time.time()*1000)
                             ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
-                        if STREAM.stop.wait(.8):return
                     except Exception as exc:
                         print('Cache seed:',symbol,tf,str(exc)[:100],flush=True)
                         if 'rate limit' in str(exc).lower():
@@ -1143,7 +1206,7 @@ def minute_seed_loop():
 
 
 def serve():
-    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT
+    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT, RECOVERY_AUDIT
     DRAIN_REQUEST.clear();APP_STOP.clear()
     host = os.getenv('HOST', '0.0.0.0')
     port = int(os.getenv('PORT', '8765'))
@@ -1165,6 +1228,7 @@ def serve():
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
     if STREAM is not None:
+        RECOVERY_AUDIT=RecoveryAudit(Path(STORE.path).parent/'candle-recovery-session.json',source_identity(ROOT))
         if os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
             ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
             if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
@@ -1181,6 +1245,7 @@ def serve():
             worker('r12-radar',lambda:R12.run(lambda:RUNTIME.beat('r12-radar') if RUNTIME else None))
         if SPOT_FLOW is not None:worker('r12-spot-flow',SPOT_FLOW.run)
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
+        worker('five-minute-recovery',five_minute_recovery_loop)
         worker('r10-minute-seed',minute_seed_loop)
         print('R09 WebSocket enabled; status /api/websocket; research /api/research/1m',flush=True)
     if os.getenv('SCANNER_LOCAL_SSE','1')=='1' and host=='127.0.0.1':

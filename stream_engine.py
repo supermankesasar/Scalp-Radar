@@ -9,6 +9,7 @@ import time
 from collections import defaultdict, deque
 from statistics import median
 from filters import r12_micro
+from candle_recovery import GRACE_MS, valid_kline
 
 BASE='wss://fstream.binance.com'
 TF={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}
@@ -49,6 +50,8 @@ class StreamEngine:
         self.last_depth={}
         self.last_liq={}
         self.candle_received={}
+        self.candle_origins={}  # 5m only, (source, available locally, source receipt)
+        self.listing_times={}
         self.last_prune=0
         self.connected={}
         self.conn={}
@@ -69,32 +72,79 @@ class StreamEngine:
             self.recovery_needed.intersection_update(self.symbols)
             for s in list(self.ticker_samples):
                 if s not in self.symbols:del self.ticker_samples[s]
-            for mapping in (self.bars,self.buckets,self.connected,self.candle_received):
+            for mapping in (self.bars,self.buckets,self.connected,self.candle_received,self.candle_origins):
                 for k in list(mapping):
                     if k[0] not in self.symbols: del mapping[k]
+            self.listing_times={s:t for s,t in self.listing_times.items() if s in self.symbols}
             for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq,self.r12_book,self.r12_hawkes,self.r12_vpin,self.r12_vpin_attempt):
                 for k in list(mapping):
                     if k not in self.symbols: del mapping[k]
-    def seed(self,symbol,tf,rows,now):
+    def set_listing_times(self,times):
         with self.lock:
-            if symbol not in self.symbols:return
+            self.listing_times={s:t for s,t in times.items() if s in self.symbols and isinstance(t,int) and t>0}
+    def seed(self,symbol,tf,rows,now,source='unknown',source_receipts=None):
+        with self.lock:
+            if symbol not in self.symbols:return 0
             key=(symbol,tf)
             d=self.bars.setdefault(key,{})
+            origins=self.candle_origins.setdefault(key,{}) if tf=='5m' else None
+            added=0
             for r in rows:
                 t=int(r[6])
-                if t<now:d.setdefault(t,r)
+                if t<now and t not in d:
+                    if tf=='5m' and not valid_kline(r):continue
+                    d[t]=r;added+=1
+                    if origins is not None:origins[t]=(source,now,(source_receipts or {}).get(t,now))
             self.trim(d,LIMIT[tf]+5)
+            if origins is not None:
+                for t in list(origins):
+                    if t not in d:del origins[t]
+            return added
     @staticmethod
     def trim(d,n):
         if len(d)>n:
             for k in sorted(d)[:-n]:del d[k]
-    def candles(self,symbol,tf,limit,now,require=True):
+    def candles(self,symbol,tf,limit,now,require=True,observed_at=None):
         with self.lock:
             d=self.bars.get((symbol,tf),{})
             step=TF[tf]; end=close_at(now,step)
-            rows=[d[t] for t in range(end-(limit-1)*step,end+1,step) if t in d]
+            origins=self.candle_origins.get((symbol,tf),{})
+            rows=[d[t] for t in range(end-(limit-1)*step,end+1,step) if t in d
+                  and (tf!='5m' or observed_at is None or origins.get(t,('unknown',0,0))[1]<=observed_at)]
             if require and (len(rows)!=limit or int(rows[-1][6])!=end):return None
             return rows or None
+    def window_status(self,symbol,tf,limit,now,observed_at,include_missing=False):
+        """Classify the exact native window at a fixed decision time."""
+        with self.lock:
+            step=TF[tf];end=close_at(now,step);start=end-(limit-1)*step
+            d=self.bars.get((symbol,tf),{})
+            origins=self.candle_origins.get((symbol,tf),{})
+            missing=[];sources={};archive_late=0
+            for t in range(start,end+1,step):
+                origin=origins.get(t,('unknown',0,0))
+                if t not in d or (tf=='5m' and origin[1]>observed_at):
+                    missing.append(t);continue
+                if tf=='5m':
+                    sources[origin[0]]=sources.get(origin[0],0)+1
+                    archive_late+=int(origin[0]=='archive' and origin[2]-t>GRACE_MS)
+            listing=self.listing_times.get(symbol) if tf=='5m' else None
+            if not missing:reason='READY'
+            elif listing and start-step+1 < (listing//step)*step:reason='LISTING_TOO_YOUNG'
+            elif len(missing)==limit:reason='NO_BARS'
+            elif missing==list(range(end-(len(missing)-1)*step,end+1,step)):reason='TAIL_GAP'
+            else:reason='HISTORY_GAP'
+            result={'reason':reason,'end':end,'missingCount':len(missing),
+                    'oldestMissing':missing[0] if missing else None,
+                    'latestMissing':missing[-1] if missing else None}
+            if tf=='5m':
+                receipt=self.candle_received.get((symbol,tf),{}).get(end)
+                if receipt is not None and receipt>observed_at:receipt=None
+                lag=receipt-end if receipt is not None else None
+                result.update(sources=sources,archiveLate=archive_late,
+                              wsFinal='MISSING' if lag is None else 'TIMELY' if 0<=lag<=GRACE_MS else 'LATE',
+                              wsLagMs=lag,listingMs=listing)
+            if include_missing:result['missing']=missing
+            return result
     def missing_span(self,symbol,tf,limit,now):
         """Return close-time bounds of missing bars, not invented observations."""
         with self.lock:
@@ -142,8 +192,18 @@ class StreamEngine:
                 if t>=received or t%TF[tf]!=TF[tf]-1:return
                 raw=[k['t'],k['o'],k['h'],k['l'],k['c'],k['v'],t,k['q'],k['n'],k['V'],k['Q'],'0']
                 if not all(finite(float(raw[i])) for i in (1,2,3,4,5,7,9,10)) or float(raw[4])<=0:return
+                if tf=='5m' and not valid_kline(raw):return
                 d=self.bars.setdefault((s,tf),{})
-                d[t]=raw;self.trim(d,LIMIT[tf]+5)
+                if tf=='5m':
+                    origins=self.candle_origins.setdefault((s,tf),{})
+                    # Preserve the first locally available value for fixed decisions.
+                    if t not in d or received<origins.get(t,('unknown',received,received))[1]:
+                        d[t]=raw;origins[t]=('ws',received,received)
+                else:d[t]=raw
+                self.trim(d,LIMIT[tf]+5)
+                if tf=='5m':
+                    for stamp in list(origins):
+                        if stamp not in d:del origins[stamp]
                 receipts=self.candle_received.setdefault((s,tf),{})
                 receipts.setdefault(t,received);self.trim(receipts,LIMIT[tf]+5)
             return

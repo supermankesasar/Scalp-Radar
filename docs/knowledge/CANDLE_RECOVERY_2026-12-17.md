@@ -1,0 +1,91 @@
+# 17 Dec 2026 - native 5m recovery and session audit
+
+## Status and evidence
+
+Implemented on `research/gemini-round5-audit` for PR26. Main, R08 scoring,
+R12 shadow rules, trading behaviour and the historical database schema remain
+unchanged. The previous [17 Dec handoff](HANDOFF_2026-12-17.md) remains the
+baseline evidence. Its 288-scan window had 169,782 / 222,624 successful scans
+including reuse (76.264%), 52,842 skips, and 45,793 first-missing 5m cases.
+The existing audit could not separate a current tail gap from historical holes.
+The root cause of the persistent gaps remains unproven.
+
+## Implementation
+
+- `candle_recovery.py` checks the exact 309 native closed 5m slots. It restores
+  a missing tail first, then a bounded historical span. It checks original
+  archive receipts before at most one REST request per repair attempt. Two
+  bounded archive reads can cover a tail and a historical gap in one attempt.
+- The dedicated 5m worker prioritizes small tail gaps and reserves one of four
+  selections for the oldest eligible work. Failed attempts back off from 15s
+  to 300s. Recovery REST calls share the existing 0.8s spacing with the other
+  recovery worker. Existing higher-timeframe recovery continues separately.
+- `stream_engine.py` distinguishes `READY`, `NO_BARS`, `TAIL_GAP`,
+  `HISTORY_GAP`, and known `LISTING_TOO_YOUNG`. Exchange listing metadata is
+  used only when available. The denominator still includes those symbols.
+  Invalid or open klines cannot fill a gap. A REST or archive value never
+  creates a WebSocket final receipt. The first local availability time is
+  checked against the scan decision for 5m data.
+- `market_archive.py` reads only the requested bounded range and original
+  receipt times. Recovery may append missing native candles through the
+  existing `INSERT OR IGNORE` path. No new DB migration, deletion or replacement
+  is performed.
+- The latest session audit is atomically written beside the configured DB as
+  `candle-recovery-session.json`, capped at 1 MiB. It includes process start,
+  Git HEAD and runtime file hash, exact scan opportunities and ready/missing
+  counts by timeframe, repair totals, and latest per-symbol source and WS-final
+  freshness. If the cap is reached, symbol details are omitted and explicitly
+  marked truncated while aggregates are retained. `EXPORT-DAILY.bat` includes
+  the audit when available. A fresh process starts fresh session counters.
+
+The 15m, 1h and 4h production windows remain 229 bars each. Existing R08
+calculation and the remaining context requirements are unchanged. Recovery
+readiness is not proof of signal quality or of full-universe live readiness.
+
+## Automated tests and fresh data
+
+Python 3.12.10 offline tests passed 29 root tests and 131 tests under `tests/`
+(160 total). Test databases were isolated in a temporary directory. No CPU or
+RAM benchmark was run. The regression suite covers archive-first repair,
+late receipts, no fabricated WS receipts, invalid bars, listing age, fair
+selection/backoff, session denominators and read-only export behaviour.
+
+Fresh public Binance USD-M native 5m data was captured on 17 Dec 2026 at
+09:56:42 WIB for BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, DOGEUSDT and LINKUSDT.
+Each source response contains 320 rows. Replay uses the latest 309 valid,
+closed bars per symbol, 1,854 distinct bars across the six symbols. The
+[captured sample](../../research/validation_samples/candle-recovery-2026-12-17.json)
+has SHA-256 `10b7b72b5a7e45a914daadd91729304f96556333ae4850f528a47697f09109ad`.
+The [per-symbol result](../../research/results/candle-recovery-2026-12-17.json)
+records 24 / 24 expected outcomes.
+
+| Injected scenario | Cases | REST calls | Requested slots | Archive used | REST used |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tail | 6 | 6 | 6 | 0 | 6 |
+| Scattered history | 6 | 6 | 1,836 | 0 | 36 |
+| Mixed archive | 6 | 12 | 1,206 | 12 | 24 |
+| Unavailable | 6 | 6 | 6 | 0 | 0 |
+
+Restored windows and indicator output matched the source for the three
+recoverable scenarios. Unavailable data remained missing. No replay created
+a WS receipt. Faults, archive receipt times and REST responses were simulated
+from the real closed bars. The test did not measure live WebSocket delivery,
+full-universe recovery, market-direction accuracy, fills or profitability.
+Large requested spans for scattered holes remain a cost of the bounded-span
+strategy and should be monitored in the live audit.
+
+Reproduce the stored replay from the repository root with
+`python research/validate_candle_recovery.py --input research/validation_samples/candle-recovery-2026-12-17.json`.
+Use `--fetch` for a new public-data sample where Binance is reachable.
+
+## Next validation
+
+Verify the exact PR26 head and its offline CI first. After green CI, run one
+targeted Windows session for 10–15 minutes after warmup using the pinned
+tested commit and `START-WINDOWS.bat`. Export with `EXPORT-DAILY.bat` from a
+second CMD without restarting. Compare only the new session's exact
+denominators, missing reasons, source/WS freshness, recovery requests and
+errors. Report startup separately. Preserve `D:\ScalpRadar\data\signals.sqlite3`
+and the existing backup. No main merge or automatic update is needed for this
+trial. Signal outcome validation remains separate and requires its actual
+15/30/60m horizons.

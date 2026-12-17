@@ -1,5 +1,9 @@
 # Known Issues, limitations and conflicts
 
+## 17 Dec 2026 - live 5m recovery still requires validation
+
+The prior 76.264% session coverage remains the baseline. Offline replay does not establish the live root cause or full-universe recovery. A scattered historical span can request substantially more slots than the number missing. New session audit reports readiness, missing reasons and WS freshness separately. Verify after warmup using the pinned CI-tested head. [Details](CANDLE_RECOVERY_2026-12-17.md).
+
 ## Trading validity / false inference
 
 - v0.5 mean net negative on chosen historical sample; score and "Sudah" status do not imply profitable trades.

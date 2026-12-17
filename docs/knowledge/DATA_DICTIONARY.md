@@ -1,5 +1,9 @@
 # Data Dictionary — meaning, provenance, and missingness
 
+## 17 Dec 2026 - candle-recovery-session-v1
+
+The sidecar records `sessionId`, `startedMs`, source Git HEAD and runtime SHA-256, `scans`, `opportunities`, `readyAll`, `readyByTf`, `missingByTf`, `repairTotals` and `lastScan`. Counts are cumulative for the current process only. `lastScan.symbols` contains per-timeframe reasons, 5m stored-source counts, archive lateness, and distinct `wsFinal` / `wsLagMs` values when present. `symbolsTruncated` marks omitted detail. Millisecond times are UTC epoch values. See [full definitions and limits](CANDLE_RECOVERY_2026-12-17.md).
+
 | Term/field | Definition and correct interpretation | Source/cadence | Caveat |
 |---|---|---|---|
 | Pair/symbol | Binance USDⓈ-M USDT perpetual contract | `/fapi/v1/exchangeInfo`; active `TRADING` | Not spot wallet or forex; listing universe changes |

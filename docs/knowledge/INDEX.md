@@ -1,6 +1,6 @@
 # Scalp Radar — Knowledge Base Index
 
-**LATEST HANDOFF — [17 Dec 2026: engine 5m recovery and client/developer responsibilities](HANDOFF_2026-12-17.md).** Read first. Supersedes older checkpoints on current work and collection policy; detailed latest evidence in PYTHON_WASP_STACK.md. Main unchanged.
+**LATEST HANDOFF - [17 Dec 2026: native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md).** Read first for implementation, fresh-data replay and next validation. The [17 Dec baseline](HANDOFF_2026-12-17.md) preserves prior evidence and responsibilities. Main unchanged.
 
 **16 Dec 2026 — [TEST 1 Windows V3 and delivery checkpoint](PYTHON_WASP_STACK.md#16-dec-handoff--test-1-complete-operational-fallback-dashboard-bridge).** Coverage 100% sampled; full signal parity remains open. Existing dashboard fallback remains the operational path.
 

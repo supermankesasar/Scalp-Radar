@@ -148,6 +148,21 @@ class MarketArchive(MarketContextReader):
             finally: db.close()
     def cached_rows(self,symbol,tf,limit,now,observed_at=None):
         return self.cached_windows(symbol,{tf:limit},now,observed_at)[tf]
+    def cached_range(self,symbol,tf,first,last,observed_at):
+        """Read only the requested native range with original receipt times."""
+        step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[tf]
+        if first>last or (last-first)//step>=1500:raise ValueError('invalid candle range')
+        with self.read_db() as db:
+            rows=db.execute("SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",
+                            ('kline_'+tf,symbol,first,last,observed_at)).fetchall()
+        result=[]
+        for row in rows:
+            try:
+                payload=json.loads(row['payload'])
+                if int(payload[6])==row['source_ts'] and row['source_ts']<=row['received_at']:
+                    result.append((payload,row['received_at']))
+            except (ValueError,TypeError,IndexError,KeyError):continue
+        return result
     def cached_windows(self,symbol,limits,now,observed_at=None):
         """One bounded read-only connection per symbol, exact source/receipt limits."""
         out={}

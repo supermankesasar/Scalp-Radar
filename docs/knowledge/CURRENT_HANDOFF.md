@@ -1,6 +1,6 @@
 # CURRENT HANDOFF — 30 November 2026 — R12 / P1–P7 acceleration
 
-**LATEST HANDOFF — [17 Dec 2026: engine 5m recovery and client/developer responsibilities](HANDOFF_2026-12-17.md).** Read first. Supersedes older checkpoints on current work and collection policy; detailed latest evidence in PYTHON_WASP_STACK.md. Main unchanged.
+**LATEST HANDOFF - [17 Dec 2026: native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md).** Read with the [prior checkpoint](HANDOFF_2026-12-17.md). Implementation and isolated offline replay are on PR26. Verify the exact head and CI before the next targeted Windows session. Main unchanged.
 
 **OLDER CHECKPOINT:** [1 Dec 2026 closing-chat handoff](HANDOFF_2026-12-01.md). Read first; supersedes older operational status where explicitly stated. Full prior context retained below.
 

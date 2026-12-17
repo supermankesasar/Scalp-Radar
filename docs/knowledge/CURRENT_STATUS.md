@@ -1,5 +1,9 @@
 # Current Status — verified from main on 2026-11-26
 
+## 17 Dec 2026 - PR26 recovery candidate
+
+The native 5m repair lane and session audit are implemented on the research branch. Isolated Python regression tests and fresh six-symbol fault replay passed. Live Windows full-universe coverage is unverified and the previous baseline remains in force. R08, R12, the DB schema and main are unchanged. [Current checkpoint](CANDLE_RECOVERY_2026-12-17.md).
+
 **Baseline inspected before migration:** `b9e5b2883f958d053ab9db432cb4ddacbf839bbd` — `fix(r10): bound pending evaluation, share API cooldown, add concentration diagnostics` (2026-11-26 02:38 UTC). This SHA identifies the **pre-migration state**, not the knowledge-doc commit. Inspect latest `main` before using operationally.
 
 ## Active application and research

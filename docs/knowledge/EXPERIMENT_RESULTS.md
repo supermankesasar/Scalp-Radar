@@ -1,5 +1,9 @@
 # Experiment Results — preserve failures and denominators
 
+## 17 Dec 2026 - native 5m recovery fault replay
+
+Six fresh Binance USD-M symbols, 309 closed bars each, 24/24 expected outcomes across tail, scattered, mixed-archive and unavailable cases. Restored windows and indicators matched; unavailable data stayed missing. Faults and receipts were simulated. This is operational validation, with no live WS, full-universe or profitability conclusion. [Methods and limits](CANDLE_RECOVERY_2026-12-17.md) · [Per-symbol results](../../research/results/candle-recovery-2026-12-17.json).
+
 **Verification level:** numerical summaries transcribed from existing repository research on 2026-11-26. They are **EXPLORATORY** proxy outcomes, not trades, audited P&L, or validated strategy performance. The complete original files remain authoritative.
 
 ## v0.5 retrospective replay, published 2026-11-22

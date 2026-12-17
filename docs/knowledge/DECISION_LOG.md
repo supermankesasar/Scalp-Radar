@@ -1,5 +1,9 @@
 # Decision Log — versioned, with reasons
 
+## 17 Dec 2026 - bounded native 5m repair
+
+Implement a dedicated, fair 5m recovery lane with archive-first reads, at most one REST request per attempt and existing shared request pacing. Preserve the full denominator, original receipt times, no fabricated WS events, all R08/R12 rules and the existing DB. No main merge or automated orders. [Implementation and fresh validation](CANDLE_RECOVERY_2026-12-17.md).
+
 | Date/stage | Decision and status | Reason / evidence |
 |---|---|---|
 | Oct 2026, early chat | **HISTORICAL proposal:** start with browser dashboard and public market feeds; phase in alert and AI later | User beginner in code/trading and specifically asked to view candles and whale activity without complexity; no successful deployment verified |
