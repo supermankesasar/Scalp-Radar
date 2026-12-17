@@ -78,6 +78,49 @@ Reproduce the stored replay from the repository root with
 `python research/validate_candle_recovery.py --input research/validation_samples/candle-recovery-2026-12-17.json`.
 Use `--fetch` for a new public-data sample where Binance is reachable.
 
+## Follow-up - bounded scan history and second validation
+
+The first implementation at `9afbee81de01450fd969772c6ece3a8140e8442c`
+passed 160 Python tests and all three offline workflows on Windows and Linux.
+[Scalp Radar](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49965059240),
+[Node parity](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49965059222)
+and [Python Wasp](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49965059174)
+completed successfully. That version only held session totals and the latest
+scan. Warmup could not be separated exactly after the fact.
+
+The follow-up adds `scanHistory`, a rolling maximum of 64 scan summaries with
+decision time, cutoff, denominator, readiness, missing reasons, 5m WS-final
+counts and late archive slots. `scanHistoryOmitted` counts older summaries no
+longer retained. Full-session totals remain cumulative. Use the timestamps to
+select the post-warmup interval, and report any omitted scans. No trading rules
+or database schema changed.
+
+The follow-up passed 161 isolated Python tests and 24 / 24 new replay cases.
+The [second fresh capture](../../research/validation_samples/candle-recovery-2026-12-17-session2.json)
+was completed at 10:14:09 WIB for the same six symbols, with 320 rows each.
+Its SHA-256 is `389659cacc1249d9b4d479141bc40f706e66b78c49c358106467c9f6cdebd417`.
+The [second result](../../research/results/candle-recovery-2026-12-17-session2.json)
+retains all cases. Scenario totals match the table above. Faults and receipts
+are still simulated, so live coverage remains unverified.
+
+## Final candidate - preserve existing history by default
+
+Review found that the existing signal writer pruned events older than 30 days
+and stale `last_rows` older than 36 hours. The new default disables those two
+automatic purge statements. Normal event updates and per-symbol `last_rows`
+refreshes continue. Setting `SCANNER_PRESERVE_HISTORY=0` explicitly restores
+the old purge policy. Retained records can increase storage over time. Do not
+disable preservation during validation.
+
+The runtime identity now includes `signals.py` and the active preservation
+setting. Two isolated DB tests cover the default and the legacy opt-out.
+Final local regression passed 163 tests. A third fresh six-symbol capture,
+completed at 10:18:05 WIB, passed 24 / 24 replay cases. The
+[final sample](../../research/validation_samples/candle-recovery-2026-12-17-final.json)
+has SHA-256 `c9dbf2a02fdaec8c6fa74cba97733a880fa01e3074633b262ce5b194271581d9`.
+See the [final result](../../research/results/candle-recovery-2026-12-17-final.json).
+All three captures and the previous limitations remain recorded.
+
 ## Next validation
 
 Verify the exact PR26 head and its offline CI first. After green CI, run one
@@ -87,5 +130,9 @@ second CMD without restarting. Compare only the new session's exact
 denominators, missing reasons, source/WS freshness, recovery requests and
 errors. Report startup separately. Preserve `D:\ScalpRadar\data\signals.sqlite3`
 and the existing backup. No main merge or automatic update is needed for this
-trial. Signal outcome validation remains separate and requires its actual
+trial. If the development checkout has uncommitted changes, use a detached
+Git worktree in a separate sibling folder to keep those changes intact. Set
+`SCANNER_DB` explicitly to the existing database path in both CMD windows and
+leave `SCANNER_PRESERVE_HISTORY=1`. Do not run two collectors against the same
+database. Signal outcome validation remains separate and requires its actual
 15/30/60m horizons.

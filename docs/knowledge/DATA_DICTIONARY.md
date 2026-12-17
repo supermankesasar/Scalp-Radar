@@ -2,6 +2,16 @@
 
 ## 17 Dec 2026 - candle-recovery-session-v1
 
+`scanHistory` retains up to 64 chronological scan summaries with `cutoffMs`,
+`observedMs`, `denominator`, `readyAll`, `successful`, `readyByTf`,
+`missingByTf`, `wsFinal5m` and `archiveLate5m`. `scanHistoryOmitted` counts older
+summaries removed from the rolling list. Use the decision timestamps to separate
+warmup from the measured interval. Session totals include all scans.
+
+`source.preserveHistory` records whether automatic signal-history pruning is
+disabled. The default is true. `SCANNER_PRESERVE_HISTORY=0` restores the old
+30-day event and 36-hour stale-row purge policy.
+
 The sidecar records `sessionId`, `startedMs`, source Git HEAD and runtime SHA-256, `scans`, `opportunities`, `readyAll`, `readyByTf`, `missingByTf`, `repairTotals` and `lastScan`. Counts are cumulative for the current process only. `lastScan.symbols` contains per-timeframe reasons, 5m stored-source counts, archive lateness, and distinct `wsFinal` / `wsLagMs` values when present. `symbolsTruncated` marks omitted detail. Millisecond times are UTC epoch values. See [full definitions and limits](CANDLE_RECOVERY_2026-12-17.md).
 
 | Term/field | Definition and correct interpretation | Source/cadence | Caveat |

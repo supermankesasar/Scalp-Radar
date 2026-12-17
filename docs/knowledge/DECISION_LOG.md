@@ -2,6 +2,17 @@
 
 ## 17 Dec 2026 - bounded native 5m repair
 
+Add up to 64 chronological per-scan summaries to distinguish startup from a
+measured interval. Retain cumulative session totals and explicitly count older
+summaries omitted. The first audit's latest-only view was insufficient for that
+comparison. [Evidence](CANDLE_RECOVERY_2026-12-17.md).
+
+Preserve existing signal history by default. The previous writer deleted
+events older than 30 days and stale `last_rows` older than 36 hours. Explicit
+`SCANNER_PRESERVE_HISTORY=0` restores the old policy. Normal updates remain
+active. The retained data can grow over time. The isolated tests cover both
+settings. [Final validation](CANDLE_RECOVERY_2026-12-17.md).
+
 Implement a dedicated, fair 5m recovery lane with archive-first reads, at most one REST request per attempt and existing shared request pacing. Preserve the full denominator, original receipt times, no fabricated WS events, all R08/R12 rules and the existing DB. No main merge or automated orders. [Implementation and fresh validation](CANDLE_RECOVERY_2026-12-17.md).
 
 | Date/stage | Decision and status | Reason / evidence |

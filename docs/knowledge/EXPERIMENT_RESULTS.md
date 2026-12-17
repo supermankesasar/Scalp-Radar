@@ -2,6 +2,14 @@
 
 ## 17 Dec 2026 - native 5m recovery fault replay
 
+The follow-up added bounded per-scan summaries to separate warmup. 161 tests
+passed locally and a [second fresh capture](../../research/results/candle-recovery-2026-12-17-session2.json)
+passed 24/24 cases. The first replay and its limits remain recorded below.
+
+Final candidate passed 163 local tests, including history preservation, and
+24/24 cases on a [third fresh capture](../../research/results/candle-recovery-2026-12-17-final.json).
+No live WS or signal quality conclusion follows from these replays.
+
 Six fresh Binance USD-M symbols, 309 closed bars each, 24/24 expected outcomes across tail, scattered, mixed-archive and unavailable cases. Restored windows and indicators matched; unavailable data stayed missing. Faults and receipts were simulated. This is operational validation, with no live WS, full-universe or profitability conclusion. [Methods and limits](CANDLE_RECOVERY_2026-12-17.md) · [Per-symbol results](../../research/results/candle-recovery-2026-12-17.json).
 
 **Verification level:** numerical summaries transcribed from existing repository research on 2026-11-26. They are **EXPLORATORY** proxy outcomes, not trades, audited P&L, or validated strategy performance. The complete original files remain authoritative.

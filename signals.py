@@ -5,6 +5,7 @@ by a subsequent CLOSED 5m candle. Live price is for freshness, not target execut
 Existing v0.4 SQLite files are migrated in place without losing events.
 """
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -24,6 +25,7 @@ ROTATION_MARGIN = 1
 class SignalStore:
     def __init__(self, path):
         self.path = str(path)
+        self.preserve_history = os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         with self._conn() as db:
@@ -81,6 +83,13 @@ class SignalStore:
             raise
         finally:
             db.close()
+
+    def _prune_expired_records(self, db, now):
+        # Validation sessions can retain all existing rows in the live DB.
+        if self.preserve_history:
+            return
+        db.execute('DELETE FROM events WHERE started_at<?', (now-MAX_ARCHIVE_MS,))
+        db.execute('DELETE FROM last_rows WHERE updated_at<?', (now-MAX_ROWS_AGE_MS,))
 
     @staticmethod
     def _signed(direction, base, price):
@@ -232,8 +241,7 @@ class SignalStore:
                 self._create_events(db, row, now)
             self._expire_unobserved(db, now)
             payload = self._refresh_payload(db, row, now)
-            db.execute('DELETE FROM events WHERE started_at<?',(now-MAX_ARCHIVE_MS,))
-            db.execute('DELETE FROM last_rows WHERE updated_at<?',(now-MAX_ROWS_AGE_MS,))
+            self._prune_expired_records(db, now)
             return payload
 
     def refresh_ranked_batch(self, records, rank, quotes):
@@ -292,8 +300,7 @@ class SignalStore:
                     diagnostics['PROMOTED']=diagnostics.get('PROMOTED',0)+1
                     row['promotionReasons'][direction]='PROMOTED'
                 payload=[self._refresh_payload(db,r,decision) for r in rows]
-                db.execute('DELETE FROM events WHERE started_at<?',(decision-MAX_ARCHIVE_MS,))
-                db.execute('DELETE FROM last_rows WHERE updated_at<?',(decision-MAX_ROWS_AGE_MS,))
+                self._prune_expired_records(db, decision)
             return payload,{'dbLockWaitMs':1000*(locked-start),'dbBatchMs':1000*(time.perf_counter()-locked),'promotion':diagnostics}
     def dashboard_snapshot(self, now_ms=None, include_rows=True):
         """One WAL read snapshot; no writer lock, expiry UPDATE or per-symbol SELECT."""

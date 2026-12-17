@@ -15,6 +15,7 @@ GRACE_MS = 15_000
 AUDIT_SCHEMA = 'candle-recovery-session-v1'
 AUDIT_LIMIT = 1024 * 1024
 MAX_SYMBOLS = 2048
+SCAN_HISTORY_LIMIT = 64
 
 
 def valid_kline(row, step=STEP):
@@ -162,7 +163,7 @@ def source_identity(root):
     """Record the checked-out commit when available and hash runtime inputs."""
     root = Path(root)
     files = ('app.py', 'stream_engine.py', 'market_archive.py', 'candle_recovery.py',
-             'scan_math.py', 'scan_worker.py')
+             'signals.py', 'scan_math.py', 'scan_worker.py')
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode() + b'\0' + (root / name).read_bytes())
@@ -176,7 +177,8 @@ def source_identity(root):
         dirty = bool(git('status', '--porcelain', '--untracked-files=normal'))
     except (OSError, subprocess.SubprocessError):
         pass
-    return {'commit': commit, 'dirty': dirty, 'runtimeSha256': digest.hexdigest()}
+    return {'commit': commit, 'dirty': dirty, 'runtimeSha256': digest.hexdigest(),
+            'preserveHistory': os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'}
 
 
 class RecoveryAudit:
@@ -187,7 +189,8 @@ class RecoveryAudit:
         self.data = {'schema': AUDIT_SCHEMA, 'sessionId': uuid.uuid4().hex,
                      'startedMs': started_ms if started_ms is not None else int(time.time()*1000),
                      'source': identity, 'scans': 0, 'opportunities': 0, 'readyAll': 0,
-                     'readyByTf': {}, 'missingByTf': {}, 'repairTotals': {}, 'lastScan': None}
+                     'readyByTf': {}, 'missingByTf': {}, 'repairTotals': {}, 'lastScan': None,
+                     'scanHistory': [], 'scanHistoryOmitted': 0}
         self.repairs = {}
 
     def repair(self, symbol, result, at):
@@ -207,14 +210,32 @@ class RecoveryAudit:
             d['opportunities'] += len(statuses)
             ready = sum(all(v['reason'] == 'READY' for v in tfs.values()) for tfs in statuses.values())
             d['readyAll'] += ready
+            scan_ready = {}
+            scan_missing = {}
+            ws_final = {}
+            archive_late = 0
             for tfs in statuses.values():
                 for tf, item in tfs.items():
                     if item['reason'] == 'READY':
                         d['readyByTf'][tf] = d['readyByTf'].get(tf, 0) + 1
+                        scan_ready[tf] = scan_ready.get(tf, 0) + 1
                     else:
                         counts = d['missingByTf'].setdefault(tf, {})
                         reason = item['reason']
                         counts[reason] = counts.get(reason, 0) + 1
+                        local = scan_missing.setdefault(tf, {})
+                        local[reason] = local.get(reason, 0) + 1
+                    if tf == '5m':
+                        final = item.get('wsFinal', 'MISSING')
+                        ws_final[final] = ws_final.get(final, 0) + 1
+                        archive_late += item.get('archiveLate', 0)
+            d['scanHistory'].append({'cutoffMs': cutoff, 'observedMs': observed,
+                'denominator': len(statuses), 'readyAll': ready, 'successful': successful,
+                'readyByTf': scan_ready, 'missingByTf': scan_missing,
+                'wsFinal5m': ws_final, 'archiveLate5m': archive_late})
+            if len(d['scanHistory']) > SCAN_HISTORY_LIMIT:
+                del d['scanHistory'][:-SCAN_HISTORY_LIMIT]
+            d['scanHistoryOmitted'] = d['scans'] - len(d['scanHistory'])
             symbols = {s: {'timeframes': tfs, 'lastRepair': self.repairs.get(s)}
                        for s, tfs in list(statuses.items())[:MAX_SYMBOLS]}
             d['lastScan'] = {'cutoffMs': cutoff, 'observedMs': observed,

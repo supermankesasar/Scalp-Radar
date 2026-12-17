@@ -8,7 +8,7 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
-from candle_recovery import (AUDIT_SCHEMA, GRACE_MS, STEP, WINDOW, RecoveryAudit,
+from candle_recovery import (AUDIT_SCHEMA, GRACE_MS, SCAN_HISTORY_LIMIT, STEP, WINDOW, RecoveryAudit,
                              RepairQueue, gap_ranges, repair_window, select_gap, valid_kline)
 from export_lite import export
 from market_archive import MarketArchive
@@ -162,7 +162,26 @@ class CandleRecoveryTests(unittest.TestCase):
                 self.assertEqual(data['readyByTf'], {'5m':2,'15m':3})
                 self.assertEqual(data['missingByTf'], {'5m':{'TAIL_GAP':1}})
                 self.assertEqual(data['source']['commit'], 'test')
+            self.assertEqual(len(data['scanHistory']), 2)
+            self.assertEqual(data['scanHistory'][0]['denominator'], 2)
+            self.assertEqual(data['scanHistory'][0]['missingByTf'], {'5m':{'TAIL_GAP':1}})
             self.assertEqual(db_path.read_bytes(), before)
+
+    def test_scan_history_is_bounded_and_preserves_session_totals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'audit.json'
+            audit = RecoveryAudit(path, {'commit':'test'}, NOW)
+            statuses = {'AAAUSDT':{'5m':{'reason':'READY', 'wsFinal':'TIMELY', 'archiveLate':2}}}
+            for i in range(SCAN_HISTORY_LIMIT + 3):
+                audit.scan(END+i*STEP, NOW+i*STEP, statuses, 1)
+            data = json.loads(path.read_text())
+            self.assertEqual(data['scans'], SCAN_HISTORY_LIMIT + 3)
+            self.assertEqual(data['readyAll'], SCAN_HISTORY_LIMIT + 3)
+            self.assertEqual(data['scanHistoryOmitted'], 3)
+            self.assertEqual(len(data['scanHistory']), SCAN_HISTORY_LIMIT)
+            self.assertEqual(data['scanHistory'][0]['observedMs'], NOW+3*STEP)
+            self.assertEqual(data['scanHistory'][-1]['wsFinal5m'], {'TIMELY':1})
+            self.assertEqual(data['scanHistory'][-1]['archiveLate5m'], 2)
 
 
 if __name__ == '__main__':
