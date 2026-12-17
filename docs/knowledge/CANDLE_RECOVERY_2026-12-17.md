@@ -121,18 +121,46 @@ has SHA-256 `c9dbf2a02fdaec8c6fa74cba97733a880fa01e3074633b262ce5b194271581d9`.
 See the [final result](../../research/results/candle-recovery-2026-12-17-final.json).
 All three captures and the previous limitations remain recorded.
 
+## Verified code and CI
+
+Code commit `9672ca6da3e5a6aa3230216e982558c81268abab` passed all three
+offline workflows on Windows and Linux. The tested source includes the
+scan-history and preservation changes. The [Scalp Radar run](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49966795229),
+[Node parity run](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49966795094)
+and [Python Wasp run](https://github.com/supermankesasar/Scalp-Radar/actions/runs/49966795139)
+each completed successfully on both operating systems. The subsequent
+documentation commit contains no runtime changes.
+
 ## Next validation
 
-Verify the exact PR26 head and its offline CI first. After green CI, run one
-targeted Windows session for 10–15 minutes after warmup using the pinned
-tested commit and `START-WINDOWS.bat`. Export with `EXPORT-DAILY.bat` from a
-second CMD without restarting. Compare only the new session's exact
+Stop the existing scanner with Ctrl+C first. Run one targeted Windows session
+for 10–15 minutes after warmup using the tested code. Export with
+`EXPORT-DAILY.bat` from a second CMD without restarting. Compare the new session's exact
 denominators, missing reasons, source/WS freshness, recovery requests and
 errors. Report startup separately. Preserve `D:\ScalpRadar\data\signals.sqlite3`
 and the existing backup. No main merge or automatic update is needed for this
-trial. If the development checkout has uncommitted changes, use a detached
-Git worktree in a separate sibling folder to keep those changes intact. Set
-`SCANNER_DB` explicitly to the existing database path in both CMD windows and
-leave `SCANNER_PRESERVE_HISTORY=1`. Do not run two collectors against the same
-database. Signal outcome validation remains separate and requires its actual
-15/30/60m horizons.
+trial. The development checkout has uncommitted work. A detached sibling Git
+worktree keeps it intact. Use CMD from the existing checkout.
+
+```bat
+cd /d D:\ScalpRadar-App
+git fetch origin
+git worktree add --detach D:\ScalpRadar-5m-Test 9672ca6da3e5a6aa3230216e982558c81268abab
+cd /d D:\ScalpRadar-5m-Test
+set "SCANNER_DB=D:\ScalpRadar\data\signals.sqlite3"
+set "SCANNER_PRESERVE_HISTORY=1"
+START-WINDOWS.bat
+```
+
+Stop if a command fails. The launcher refuses a missing configured DB. In a
+second CMD use the same DB selection for the export.
+
+```bat
+cd /d D:\ScalpRadar-5m-Test
+set "SCANNER_DB=D:\ScalpRadar\data\signals.sqlite3"
+set "SCANNER_PRESERVE_HISTORY=1"
+EXPORT-DAILY.bat
+```
+
+Do not run two collectors against the same database. Signal outcome validation
+remains separate and requires its actual 15/30/60m horizons.
