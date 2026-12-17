@@ -154,7 +154,7 @@ class CandleRecoveryTests(unittest.TestCase):
                                  'BBBUSDT':{'5m':{'reason':'TAIL_GAP'},'15m':{'reason':'READY'}}}, 1)
             audit.scan(END, NOW+1, {'AAAUSDT':{'5m':{'reason':'READY'},'15m':{'reason':'READY'}}}, 1)
             dest = root/'export.zip'
-            export(db_path, dest, now=NOW, complete=True, daily_only=True)
+            export(db_path, dest, now=NOW+1, complete=True, daily_only=True)
             with zipfile.ZipFile(dest) as z:
                 data = json.loads(z.read('candle-recovery-session.json'))
                 self.assertEqual(data['schema'], AUDIT_SCHEMA)

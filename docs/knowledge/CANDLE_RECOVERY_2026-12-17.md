@@ -1,5 +1,7 @@
 # 17 Dec 2026 - native 5m recovery and session audit
 
+**17 Dec evening update.** The Windows trial below has finished. [Actual coverage, negative result and replacement candidate](LIVE_RECOVERY_2026-12-17.md). Do not repeat the earlier trial or create another worktree.
+
 ## Status and evidence
 
 Implemented on `research/gemini-round5-audit` for PR26. Main, R08 scoring,

@@ -28,7 +28,7 @@ class RecoveryTests(unittest.TestCase):
             calls.append((params['symbol'],params['interval']))
             if len(calls)==8: stream.stop.done=True
             return []
-        with patch.object(app,'STREAM',stream),patch.object(app,'ARCHIVE',None),patch.object(app,'RUNTIME',None),patch.object(app,'request_market',side_effect=fetch),patch.object(app.STORE,'active_symbols',return_value=set()):
+        with patch.object(app,'STREAM',stream),patch.object(app,'ARCHIVE',None),patch.object(app,'RUNTIME',None),patch.object(app,'request_market',side_effect=fetch),patch.object(app.STORE,'active_symbols',return_value=set()),patch.object(app.RECOVERY_PACER,'reserve',return_value=True):
             app.minute_seed_loop()
         # 5m is owned by the dedicated recovery worker.
         expected=['15m','1h','4h','1m']

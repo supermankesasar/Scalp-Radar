@@ -1,5 +1,9 @@
 # Lite export and per-coin continuity (26 Nov 2026)
 
+## 17 Dec evening — stable runtime snapshot
+
+Capture the audit, heartbeat and bounded runtime log before SQL. Reuse those bytes across ZIP retries. `manifest.runtimeSnapshot` identifies the session, source commit, last observed scan and process start comparison when available. Future or mismatched runtime details are flagged in `omittedDetails`. A rolling 24-hour summary can still mix versions. [Observed failure and fix](LIVE_RECOVERY_2026-12-17.md).
+
 ## 17 Dec 2026 - session recovery sidecar
 
 Daily exports include the bounded `candle-recovery-session.json` when available. The file is read beside the configured DB, with a 1 MiB limit. Small export scales may omit symbol details while retaining exact aggregates and setting `symbolsTruncated`. Malformed or oversized files are reported in `omittedDetails`. The historical DB is unchanged. [Validation](CANDLE_RECOVERY_2026-12-17.md).

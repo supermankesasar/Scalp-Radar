@@ -1,5 +1,9 @@
 # Known Issues, limitations and conflicts
 
+## 17 Dec evening — coverage and export timing
+
+The `170559` export mixed a pre-start DB snapshot with an eight-scan audit. Use the reconciled 530-cycle result. The new candidate freezes files early and reports unmatched starts. Verify dispatch pressure, possible early WS rejections, late finals, and concurrent missing timeframes on fresh data. [Evidence](LIVE_RECOVERY_2026-12-17.md).
+
 ## 17 Dec 2026 - live 5m recovery still requires validation
 
 The prior 76.264% session coverage remains the baseline. Offline replay does not establish the live root cause or full-universe recovery. A scattered historical span can request substantially more slots than the number missing. New session audit reports readiness, missing reasons and WS freshness separately. Verify after warmup using the pinned CI-tested head. [Details](CANDLE_RECOVERY_2026-12-17.md).

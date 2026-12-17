@@ -1,5 +1,7 @@
 # CURRENT HANDOFF — 30 November 2026 — R12 / P1–P7 acceleration
 
+**Read first, 17 Dec evening.** [Windows recovery result and replacement candidate](LIVE_RECOVERY_2026-12-17.md). The previously pending `9672ca6` trial is complete. Coverage was 32.9294% after excluding the first 15 minutes. No further collection of this version is needed.
+
 **LATEST HANDOFF - [17 Dec 2026: native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md).** Read with the [prior checkpoint](HANDOFF_2026-12-17.md). Tested code `9672ca6` passed Windows and Linux offline CI. The next targeted Windows session remains unverified. Main unchanged.
 
 **OLDER CHECKPOINT:** [1 Dec 2026 closing-chat handoff](HANDOFF_2026-12-01.md). Read first; supersedes older operational status where explicitly stated. Full prior context retained below.

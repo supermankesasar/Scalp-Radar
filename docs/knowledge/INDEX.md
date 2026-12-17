@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**Latest checkpoint, 17 Dec evening.** [Windows 530-scan audit and next recovery build](LIVE_RECOVERY_2026-12-17.md). The live result for `9672ca6` is poor. Use the new PR26 candidate only after verifying CI. Preserve the earlier work below.
+
 **LATEST HANDOFF - [17 Dec 2026: native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md).** Read first for implementation, fresh-data replay and next validation. The [17 Dec baseline](HANDOFF_2026-12-17.md) preserves prior evidence and responsibilities. Main unchanged.
 
 **16 Dec 2026 — [TEST 1 Windows V3 and delivery checkpoint](PYTHON_WASP_STACK.md#16-dec-handoff--test-1-complete-operational-fallback-dashboard-bridge).** Coverage 100% sampled; full signal parity remains open. Existing dashboard fallback remains the operational path.

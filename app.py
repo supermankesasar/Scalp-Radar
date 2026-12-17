@@ -35,7 +35,7 @@ from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
 from hybrid_trial_status import trial_status
 from candle_recovery import (GRACE_MS, WINDOW as RECOVERY_WINDOW, RecoveryAudit,
-                             RepairQueue, repair_window, source_identity)
+                             RecoveryPacer, RepairQueue, repair_window, source_identity, valid_kline)
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -101,8 +101,7 @@ PROMOTION_MIN_TURNOVER = 10_000_000
 MAX_CHASE_PCT = 0.30
 CACHE = {}
 CACHE_LOCK = threading.Lock()
-RECOVERY_REST_LOCK = threading.Lock()
-RECOVERY_NEXT_REQUEST = 0.0
+RECOVERY_PACER = RecoveryPacer()
 
 
 def request_market(endpoint: str, params: dict, ttl: int = 20):
@@ -116,7 +115,7 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
     key = endpoint + "?" + urlencode(params)
     with CACHE_LOCK:
         hit = CACHE.get(key)
-        if hit and hit[0] > time.monotonic() and not ws_kline:
+        if ttl>0 and hit and hit[0] > time.monotonic() and not ws_kline:
             return hit[1]
     REST_GUARD.check()
     if REST_GUARD.history_delay(endpoint)>0:raise RuntimeError('Binance history request budget active')
@@ -348,7 +347,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     raw_sets={}
     for tf,limit in (('5m',310),('15m',230),('1h',230),('4h',230)):
         if cache_only:
-            candles=STREAM.candles(symbol,tf,limit-1,now,observed_at=now+GRACE_MS) if tf=='5m' else STREAM.candles(symbol,tf,limit-1,now)
+            candles=STREAM.candles(symbol,tf,limit-1,now,observed_at=now+GRACE_MS)
             if candles is None:raise ValueError('CACHE_GAP '+tf)
         else:
             candles=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':tf,'limit':limit},ttl=140)
@@ -359,7 +358,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     if want_minute:
         try:
             if cache_only:
-                raw=STREAM.candles(symbol,'1m',99,now)
+                raw=STREAM.candles(symbol,'1m',99,now,observed_at=now+GRACE_MS)
                 if raw is None:raise ValueError('CACHE_GAP 1m')
             else:
                 raw=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'1m','limit':100},ttl=30)
@@ -603,7 +602,10 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
     print('[SCAN] Promotion:',metrics['promotion'],'DB wait %.2fs; publish %.2fs'%(metrics['dbLockWaitMs']/1000,metrics['dbBatchMs']/1000),flush=True)
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='DONE',**metrics)
     if RECOVERY_AUDIT is not None:
-        try:RECOVERY_AUDIT.scan(cut,scan_now+GRACE_MS,window_statuses,len(published))
+        try:
+            with STREAM.lock:finals={tf:dict(v) for tf,v in STREAM.final_counts.items()}
+            RECOVERY_AUDIT.scan(cut,scan_now+GRACE_MS,window_statuses,len(published),
+                                finals=finals,dispatch=RECOVERY_PACER.snapshot())
         except (OSError,ValueError,TypeError) as exc:
             print('Candle recovery audit:',str(exc)[:160],flush=True)
 
@@ -1053,11 +1055,13 @@ def local_seed_pass(symbols,now,timeframes=('5m','1m','15m','1h','4h')):
         limits={tf:WS_LIMIT[tf]-1 for tf in timeframes
                 if STREAM.candles(symbol,tf,WS_LIMIT[tf]-1,asof) is None}
         if not limits:return 0
-        local=ARCHIVE.cached_windows(symbol,limits,asof,observed_at=observed)
+        receipts={}
+        local=ARCHIVE.cached_windows(symbol,limits,asof,observed_at=observed,receipts=receipts)
         count=0
         for tf,rows in local.items():
             if STREAM.stop.is_set():break
-            STREAM.seed(symbol,tf,rows,observed,source='archive')
+            available=max(observed,int(time.time()*1000))
+            STREAM.seed(symbol,tf,rows,available,source='archive',source_receipts=receipts.get(tf))
             count+=int(STREAM.candles(symbol,tf,limits[tf],asof) is not None)
         return count
     restored=0;errors=[];processed=0
@@ -1079,7 +1083,10 @@ def local_seed_loop():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
         if symbols:
             try:
-                count,errors=local_seed_pass(symbols,int(time.time()*1000),('1m','15m','1h','4h'))
+                # Read the full 5m archive once at startup, without waiting for
+                # a REST round trip per symbol. Later 5m repairs read gaps only.
+                tfs=('5m','15m','1h','4h','1m') if not LOCAL_CACHE_READY.is_set() else ('1m','15m','1h','4h')
+                count,errors=local_seed_pass(symbols,int(time.time()*1000),tfs)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=count,errors=errors[:10],errorCount=len(errors))
             except Exception as exc:
                 print('Local cache restore:',str(exc)[:150],flush=True)
@@ -1089,120 +1096,150 @@ def local_seed_loop():
 
 
 def paced_recovery_request(params):
-    """Share the existing recovery request pace across both workers."""
-    global RECOVERY_NEXT_REQUEST
-    with RECOVERY_REST_LOCK:
-        delay=max(0.,RECOVERY_NEXT_REQUEST-time.monotonic())
-        if STREAM.stop.wait(delay):raise RuntimeError('Stopping')
-        try:return request_market('/fapi/v1/klines',params,ttl=0)
-        finally:RECOVERY_NEXT_REQUEST=time.monotonic()+.8
+    """Recheck the actual range at dispatch, after any wait for a shared slot."""
+    def needed():
+        if 'endTime' not in params:return True
+        with STREAM.lock:
+            if params['symbol'] not in STREAM.symbols:return False
+        return STREAM.missing_span(params['symbol'],params['interval'],params['limit'],params['endTime']+1) is not None
+    if not RECOVERY_PACER.reserve(params,REST_GUARD,STREAM.stop,needed):return None
+    return request_market('/fapi/v1/klines',params,ttl=0)
+
+
+def wait_for_local_seed():
+    if ARCHIVE is None:return
+    deadline=time.monotonic()+30
+    while not LOCAL_CACHE_READY.wait(1):
+        if STREAM.stop.is_set() or time.monotonic()>=deadline:return
 
 
 def five_minute_recovery_loop():
-    """Repair 5m windows independently, sharing the bounded REST pace."""
-    queue=RepairQueue();last_refresh=0.;candidates={}
-    while not STREAM.stop.is_set():
-        now=int(time.time()*1000)
-        if time.monotonic()-last_refresh>=5 or not candidates:
-            with STREAM.lock:symbols=sorted(STREAM.symbols)
-            candidates={s:STREAM.window_status(s,'5m',RECOVERY_WINDOW,now-GRACE_MS,now) for s in symbols}
-            last_refresh=time.monotonic()
-        symbol=queue.choose(candidates,time.monotonic())
-        if symbol is None:
-            if RUNTIME:RUNTIME.beat('five-minute-recovery',state='waiting',
-                universe=len(candidates),pending=sum(v['reason'] not in ('READY','LISTING_TOO_YOUNG') for v in candidates.values()))
-            STREAM.stop.wait(1);continue
-        if REST_GUARD.remaining()>0:
-            queue.finish(symbol,time.monotonic(),False)
-            STREAM.stop.wait(min(30.,REST_GUARD.remaining()));continue
-        result=repair_window(STREAM,ARCHIVE,paced_recovery_request,symbol,now,lambda:int(time.time()*1000))
-        if RECOVERY_AUDIT:RECOVERY_AUDIT.repair(symbol,result,int(time.time()*1000))
-        progress=bool(result['archiveUsed'] or result['restUsed'] or not result.get('remaining',1))
-        queue.finish(symbol,time.monotonic(),progress)
-        current=int(time.time()*1000)
-        candidates[symbol]=STREAM.window_status(symbol,'5m',RECOVERY_WINDOW,current-GRACE_MS,current)
-        if RUNTIME:RUNTIME.beat('five-minute-recovery',state='repairing',symbol=symbol,
-                                remaining=result.get('remaining'),errors=result['errors'][:3])
-        # Archive-only restores can proceed immediately. REST starts remain paced.
+    """One scheduler owns fairness and reserves each symbol until completion."""
+    wait_for_local_seed()
+    queue=RepairQueue()
+    last_refresh=0.
+    candidates={}
+    busy={}
+    def clock_ms():return int(time.time()*1000)
+    def repair(symbol):
+        return repair_window(STREAM,ARCHIVE,paced_recovery_request,symbol,clock_ms(),clock_ms)
+    with ThreadPoolExecutor(max_workers=3,thread_name_prefix='repair-5m') as pool:
+        while not STREAM.stop.is_set():
+            now=clock_ms()
+            if time.monotonic()-last_refresh>=5 or not candidates:
+                with STREAM.lock:symbols=sorted(STREAM.symbols)
+                candidates={s:STREAM.window_status(s,'5m',RECOVERY_WINDOW,now-GRACE_MS,now) for s in symbols}
+                last_refresh=time.monotonic()
+            while len(busy)<3 and not STREAM.stop.is_set():
+                symbol=queue.choose(candidates,time.monotonic(),busy)
+                if symbol is None:break
+                busy[symbol]=pool.submit(repair,symbol)
+            if not busy:
+                if RUNTIME:RUNTIME.beat('five-minute-recovery',state='waiting',
+                    universe=len(candidates),pending=sum(v['reason'] not in ('READY','LISTING_TOO_YOUNG') for v in candidates.values()))
+                STREAM.stop.wait(1)
+                continue
+            done,_=wait(busy.values(),timeout=1,return_when=FIRST_COMPLETED)
+            for symbol,future in list(busy.items()):
+                if future not in done:continue
+                del busy[symbol]
+                result=future.result()
+                current=clock_ms()
+                if RECOVERY_AUDIT:RECOVERY_AUDIT.repair(symbol,result,current)
+                progress=bool(result['archiveUsed'] or result['restUsed'] or not result['remaining'])
+                queue.finish(symbol,time.monotonic(),progress)
+                if symbol in candidates:
+                    candidates[symbol]=STREAM.window_status(symbol,'5m',RECOVERY_WINDOW,current-GRACE_MS,current)
+                if RUNTIME:RUNTIME.beat('five-minute-recovery',state='repairing',symbol=symbol,
+                                        remaining=result['remaining'],errors=result['errors'][:3])
+
+
+def seed_other_windows(symbol,archived,last_attempt):
+    for tf in ('5m','15m','1h','4h','1m'):
+        step=WS_TF[tf];limit=WS_LIMIT[tf]
+        if STREAM.stop.is_set():return
+        now=int(time.time()*1000);asof=now-15000
+        if asof<step:continue
+        cached=STREAM.candles(symbol,tf,limit-1,asof)
+        # The dedicated 5m worker owns missing-window repair. Keep the
+        # existing archive write below for already complete windows.
+        if tf=='5m' and cached is None:continue
+        if cached is None:
+            try:
+                key=(symbol,tf)
+                if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
+                last_attempt[key]=time.monotonic()
+                gap=STREAM.missing_span(symbol,tf,limit-1,asof) if hasattr(STREAM,'missing_span') else None
+                if ARCHIVE is not None:
+                    if not gap:continue
+                    if STREAM.window_status(symbol,tf,limit-1,asof,now)['reason']=='LISTING_TOO_YOUNG':continue
+                    local=ARCHIVE.cached_range(symbol,tf,gap[0],gap[1],now)
+                    if local:
+                        receipts={int(r[6]):at for r,at in local}
+                        STREAM.seed(symbol,tf,[r for r,_ in local if valid_kline(r,step)],
+                                    int(time.time()*1000),source='archive',source_receipts=receipts)
+                    gap=STREAM.missing_span(symbol,tf,limit-1,asof)
+                    if not gap:continue
+                params={'symbol':symbol,'interval':tf,'limit':limit}
+                if gap:
+                    first,last,count=gap
+                    params.update(startTime=first-step+1,endTime=last,limit=count)
+                raw=paced_recovery_request(params)
+                if raw is None:continue
+                received=int(time.time()*1000)
+                raw=[r for r in raw if valid_kline(r,step) and int(r[6])<received
+                     and (not gap or first<=int(r[6])<=last)]
+                if hasattr(STREAM,'seed'):STREAM.seed(symbol,tf,raw,received,source='rest')
+                if ARCHIVE is not None:
+                    ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
+            except Exception as exc:
+                print('Cache seed:',symbol,tf,str(exc)[:100],flush=True)
+                if 'rate limit' in str(exc).lower():
+                    if STREAM.stop.wait(30):return
+                elif STREAM.stop.wait(1):return
+        elif ARCHIVE is not None and tf!='1m':
+            key=(symbol,tf);cut=int(cached[-1][6])
+            if archived.get(key)!=cut:
+                try:
+                    ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in cached[-12:]],now)
+                    archived[key]=cut
+                except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
+        if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
+    if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
 
 
 def minute_seed_loop():
-    """Network recovery stays paced and independent of local all-timeframe restore."""
-    if ARCHIVE is not None:
-        # Bound the initial wait; a failed/slow local restore must not block REST recovery.
-        deadline=time.monotonic()+30
-        while not LOCAL_CACHE_READY.wait(1):
-            if STREAM.stop.is_set():return
-            if time.monotonic()>=deadline:break
+    """Independent symbol jobs share the same paced starts as 5m recovery."""
+    wait_for_local_seed()
     archived={}
     last_attempt={};last_served={}
-    while not STREAM.stop.is_set():
-        with STREAM.lock:symbols=sorted(STREAM.symbols)
-        # Recover complete pairs rather than filling a single timeframe for the entire market.
-        # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
-        majors=set(MAJOR_SYMBOLS)
-        tracked=STORE.active_symbols()
-        recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
-        # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
-        universe=set(symbols)
-        for key in list(last_served):
-            if key not in universe:last_served.pop(key,None)
-        for key in list(last_attempt):
-            if key[0] not in universe:last_attempt.pop(key,None)
-        def pick(pool,excluded,n):
-            return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
-        urgent=pick(tracked,[],2)
-        urgent+=pick(majors,urgent,2)
-        urgent+=pick(recovery,urgent,2)
-        regular=pick(universe,urgent,12-len(urgent))
-        for symbol in urgent+regular:
-            last_served[symbol]=time.monotonic()
-            for tf in ('5m','15m','1h','4h','1m'):
-                step=WS_TF[tf];limit=WS_LIMIT[tf]
-                if STREAM.stop.is_set():return
-                now=int(time.time()*1000);asof=now-15000
-                if asof<step:continue
-                cached=STREAM.candles(symbol,tf,limit-1,asof)
-                # The dedicated 5m worker owns missing-window repair. Keep the
-                # existing archive write below for already complete windows.
-                if tf=='5m' and cached is None:continue
-                if cached is None:
-                    try:
-                        if REST_GUARD.remaining()>0:
-                            if STREAM.stop.wait(min(30.,REST_GUARD.remaining())):return
-                            if REST_GUARD.remaining()>0:break
-                        key=(symbol,tf)
-                        if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
-                        last_attempt[key]=time.monotonic()
-                        if ARCHIVE is not None:
-                            local=ARCHIVE.cached_rows(symbol,tf,limit-1,asof,observed_at=now)
-                            STREAM.seed(symbol,tf,local,now)
-                            if STREAM.candles(symbol,tf,limit-1,asof) is not None:continue
-                        gap=STREAM.missing_span(symbol,tf,limit-1,asof) if hasattr(STREAM,'missing_span') else None
-                        params={'symbol':symbol,'interval':tf,'limit':limit}
-                        if gap:
-                            first,last,count=gap
-                            params.update(startTime=first-step+1,endTime=last,limit=count)
-                        raw=paced_recovery_request(params)
-                        STREAM.seed(symbol,tf,raw,int(time.time()*1000),source='rest') if hasattr(STREAM,'seed') else None
-                        if ARCHIVE is not None:
-                            received=int(time.time()*1000)
-                            ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
-                    except Exception as exc:
-                        print('Cache seed:',symbol,tf,str(exc)[:100],flush=True)
-                        if 'rate limit' in str(exc).lower():
-                            if STREAM.stop.wait(30):return
-                        elif STREAM.stop.wait(1):return
-                elif ARCHIVE is not None and tf!='1m':
-                    key=(symbol,tf);cut=int(cached[-1][6])
-                    if archived.get(key)!=cut:
-                        try:
-                            ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in cached[-12:]],now)
-                            archived[key]=cut
-                        except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
-                if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
-            if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
-        STREAM.stop.wait(2 if symbols else 1)
+    with ThreadPoolExecutor(max_workers=3 if ARCHIVE is not None else 1,thread_name_prefix='repair-context') as pool:
+        while not STREAM.stop.is_set():
+            with STREAM.lock:symbols=sorted(STREAM.symbols)
+            # Recover complete pairs rather than filling a single timeframe for the entire market.
+            # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
+            majors=set(MAJOR_SYMBOLS)
+            tracked=STORE.active_symbols()
+            recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
+            # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
+            universe=set(symbols)
+            for key in list(last_served):
+                if key not in universe:last_served.pop(key,None)
+            for key in list(last_attempt):
+                if key[0] not in universe:last_attempt.pop(key,None)
+            def pick(pool,excluded,n):
+                return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
+            urgent=pick(tracked,[],2)
+            urgent+=pick(majors,urgent,2)
+            urgent+=pick(recovery,urgent,2)
+            regular=pick(universe,urgent,12-len(urgent))
+            selected=urgent+regular
+            for symbol in selected:
+                last_served[symbol]=time.monotonic()
+            # A symbol occurs once per batch. Finish the batch before pruning its state.
+            jobs=[pool.submit(seed_other_windows,s,archived,last_attempt) for s in selected]
+            for job in as_completed(jobs):job.result()
+            STREAM.stop.wait(.25 if symbols else 1)
 
 
 def serve():
@@ -1228,12 +1265,16 @@ def serve():
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
     if STREAM is not None:
-        RECOVERY_AUDIT=RecoveryAudit(Path(STORE.path).parent/'candle-recovery-session.json',source_identity(ROOT))
+        LOCAL_CACHE_READY.clear()
+        started_ms=int(RUNTIME.started*1000) if RUNTIME else int(time.time()*1000)
+        RECOVERY_AUDIT=RecoveryAudit(Path(STORE.path).parent/'candle-recovery-session.json',source_identity(ROOT),started_ms)
+        try:RECOVERY_AUDIT.start()
+        except OSError as exc:print('Candle audit startup:',str(exc)[:160],flush=True)
         if os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
             ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
             if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
             worker('adaptive-depth-shadow',ADAPTIVE_DEPTH.run)
-        for lane in ('minute','higher','ticker','other'):
+        for lane in ('minute','five','higher','ticker','other'):
             worker('ws-'+lane,lambda lane=lane:STREAM.run_forever(lane))
         worker('ws-research',minute_research_loop)
         worker('scan-research-writer',scan_research_loop)

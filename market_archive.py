@@ -163,7 +163,7 @@ class MarketArchive(MarketContextReader):
                     result.append((payload,row['received_at']))
             except (ValueError,TypeError,IndexError,KeyError):continue
         return result
-    def cached_windows(self,symbol,limits,now,observed_at=None):
+    def cached_windows(self,symbol,limits,now,observed_at=None,receipts=None):
         """One bounded read-only connection per symbol, exact source/receipt limits."""
         out={}
         if not limits:return out
@@ -171,9 +171,17 @@ class MarketArchive(MarketContextReader):
             for tf,limit in limits.items():
                 step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[tf]
                 end=now//step*step-1
-                rows=db.execute("SELECT payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",
+                rows=db.execute("SELECT payload,source_ts,received_at FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? AND source_ts<received_at ORDER BY source_ts",
                     ('kline_'+tf,symbol,end-(limit-1)*step,end,now if observed_at is None else observed_at)).fetchall()
-                out[tf]=[json.loads(r[0]) for r in rows]
+                out[tf]=[]
+                if receipts is not None:receipts[tf]={}
+                for payload,stamp,received in rows:
+                    try:
+                        row=json.loads(payload)
+                        if int(row[6])!=stamp or stamp%step!=step-1:continue
+                    except (ValueError,TypeError,IndexError,KeyError,OverflowError):continue
+                    out[tf].append(row)
+                    if receipts is not None:receipts[tf][stamp]=received
         return out
     def fetch(self,endpoint,params=None):
         # Shared pacing across workers. A restricted endpoint is not bypassed.

@@ -213,6 +213,48 @@ def csv_dict(data):
     buf=io.StringIO(newline='');w=csv.DictWriter(buf,fieldnames=list(data[0]));w.writeheader();w.writerows(data)
     return buf.getvalue().encode('utf-8')
 
+def freeze_runtime(folder, now, errors):
+    """Capture bounded runtime files once before long SQL queries and ZIP retries."""
+    files={}
+    info={}
+    for name in ('candle-recovery-session.json','r10-heartbeat.json','r10-runtime.jsonl'):
+        path=folder/name
+        if not path.is_file():continue
+        try:
+            limit=AUDIT_LIMIT if name=='candle-recovery-session.json' else 128*1024
+            with path.open('rb') as handle:
+                if name.endswith('.jsonl'):
+                    handle.seek(max(0,os.fstat(handle.fileno()).st_size-limit))
+                    if handle.tell():handle.readline(limit)
+                raw=handle.read(limit+1)
+            if len(raw)>limit:raise ValueError('runtime file exceeds limit')
+            if name.endswith('.jsonl'):
+                files[name]=b''.join(line for line in raw.splitlines(keepends=True)
+                                    if line.strip() and float(json.loads(line)['time'])*1000<=now)
+                continue
+            data=json.loads(raw)
+            if name=='candle-recovery-session.json':
+                if data.get('schema')!=AUDIT_SCHEMA:raise ValueError('unknown recovery audit schema')
+                start=int(data['startedMs'])
+                last=(data.get('lastScan') or {}).get('observedMs')
+                if start>now or (last is not None and not start<=int(last)<=now):
+                    raise ValueError('session or scan outside export cutoff')
+                info.update(sessionStartMs=start,sessionId=data['sessionId'],lastScanMs=last,
+                            commit=data['source'].get('commit'))
+            else:
+                if float(data['time'])*1000>now:raise ValueError('heartbeat after export cutoff')
+                info['heartbeatStartMs']=int(data['started']*1000)
+            files[name]=data
+        except (OSError,ValueError,KeyError,OverflowError,TypeError,AttributeError) as exc:
+            errors[name]=str(exc)
+    if 'heartbeatStartMs' in info and 'sessionStartMs' in info:
+        same=info['sessionStartMs']==info['heartbeatStartMs']
+        info['matchingProcessStart']=same
+        if not same:
+            files.pop('r10-heartbeat.json',None)
+            errors['r10-heartbeat.json']='heartbeat belongs to a different process start'
+    return files,info
+
 def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False):
     source=Path(source).resolve();dest=Path(dest).resolve()
     if source==dest or dest.exists():raise RuntimeError('Destination exists or equals database')
@@ -225,6 +267,8 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         fd,name=tempfile.mkstemp(prefix='lite-',suffix='.tmp',dir=dest.parent)
         os.close(fd);tmp=Path(name)
         db.execute('PRAGMA query_only=ON');db.execute('BEGIN')
+        optional_errors={}
+        runtime_files,runtime_info=freeze_runtime(source.parent,now,optional_errors)
         # Reserve a separate continuity budget so heavy rule history cannot starve it.
         summary,tables=collect(db,now,None if complete else time.monotonic()+SUMMARY_SECONDS,notify,daily_only=daily_only)
         summary['databaseBytes']=source.stat().st_size
@@ -235,7 +279,6 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         cont=coverage_fn(db,now,None if complete else time.monotonic()+25,summary['unavailable']) if 'market_observations' in tables else []
         if 'market_observations' not in tables:summary['unavailable']['continuity']='missing market_observations'
         detail_deadline=None if complete else time.monotonic()+DETAIL_SECONDS
-        optional_errors={}
         def optional(name,fn):
             try:
                 with query_budget(db,detail_deadline):return fn()
@@ -305,29 +348,18 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                         if data is not None:
                             z.writestr('sample_candles.csv',data)
                             manifest['rawSample']={'symbols':symbols,'fromMs':start,'toMs':now}
-                for name in ('r10-heartbeat.json','r10-runtime.jsonl'):
-                    p=source.parent/name;limit=int(128*1024*scale)
-                    if p.is_file() and limit:
-                        try:
-                            with p.open('rb') as f:
-                                f.seek(max(0,p.stat().st_size-limit))
-                                if f.tell():f.readline()
-                                data=f.read(limit)
-                            if data:z.writestr(name,data)
-                        except OSError as exc:optional_errors[name]=str(exc)
-                audit_path=source.parent/'candle-recovery-session.json'
-                if audit_path.is_file():
-                    try:
-                        with audit_path.open('rb') as f:raw=f.read(AUDIT_LIMIT+1)
-                        if len(raw)>AUDIT_LIMIT:raise ValueError('recovery audit exceeds limit')
-                        audit=json.loads(raw)
-                        if audit.get('schema')!=AUDIT_SCHEMA:raise ValueError('unknown recovery audit schema')
-                        if scale<.5 and audit.get('lastScan'):
-                            audit['lastScan']['symbols']={}
-                            audit['lastScan']['symbolsTruncated']=True
-                        json_write(z,'candle-recovery-session.json',audit)
-                    except (OSError,ValueError,TypeError,AttributeError) as exc:
-                        optional_errors['candle-recovery-session.json']=str(exc)
+                manifest['runtimeSnapshot']=runtime_info
+                for name,data in runtime_files.items():
+                    if name=='candle-recovery-session.json':
+                        if scale<.5 and data.get('lastScan'):
+                            data=dict(data,lastScan=dict(data['lastScan'],symbols={},symbolsTruncated=True))
+                        json_write(z,name,data)
+                    elif name.endswith('.jsonl'):
+                        limit=int(128*1024*scale)
+                        if limit and data:
+                            tail=data if len(data)<=limit else data[-limit:].partition(b'\n')[2]
+                            if tail:z.writestr(name,tail)
+                    elif scale:json_write(z,name,data)
                 manifest['omittedDetails']=dict(optional_errors)
                 manifest['sampleScale']=scale
                 json_write(z,'manifest.json',manifest)

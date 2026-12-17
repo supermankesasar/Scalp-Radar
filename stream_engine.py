@@ -6,7 +6,7 @@ import json
 import math
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from statistics import median
 from filters import r12_micro
 from candle_recovery import GRACE_MS, valid_kline
@@ -22,7 +22,8 @@ def chunks(values,n):
 def stream_groups(symbols):
     syms=sorted(s.lower() for s in symbols)
     return [('market','candles',g,[s+'@kline_1m' for s in g]) for g in chunks(syms,60)]+[
-      ('market','candles',g,[s+'@kline_'+tf for s in g for tf in TF if tf!='1m']) for g in chunks(syms,45)]+[
+      ('market','candles',g,[s+'@kline_5m' for s in g]) for g in chunks(syms,120)]+[
+      ('market','candles',g,[s+'@kline_'+tf for s in g for tf in ('15m','1h','4h')]) for g in chunks(syms,60)]+[
       ('market','trades',g,[s+'@aggTrade' for s in g]) for g in chunks(syms,50)]+[
       ('public','depth',g,[s+'@depth5@500ms' for s in g]) for g in chunks(syms,60)]+[
       ('market','liquidations',syms,['!forceOrder@arr']),('market','tickers',syms,['!ticker@arr'])]
@@ -30,7 +31,10 @@ def stream_groups(symbols):
 def stream_lane(group):
     _,kind,_,streams=group
     if kind=='tickers':return 'ticker'
-    if kind=='candles':return 'minute' if streams[0].endswith('@kline_1m') else 'higher'
+    if kind=='candles':
+        if streams[0].endswith('@kline_1m'):return 'minute'
+        if streams[0].endswith('@kline_5m'):return 'five'
+        return 'higher'
     return 'other'
 
 class StreamEngine:
@@ -50,7 +54,8 @@ class StreamEngine:
         self.last_depth={}
         self.last_liq={}
         self.candle_received={}
-        self.candle_origins={}  # 5m only, (source, available locally, source receipt)
+        self.candle_origins={}  # (source, available locally, original source receipt)
+        self.final_counts={tf:Counter() for tf in TF}
         self.listing_times={}
         self.last_prune=0
         self.connected={}
@@ -87,18 +92,19 @@ class StreamEngine:
             if symbol not in self.symbols:return 0
             key=(symbol,tf)
             d=self.bars.setdefault(key,{})
-            origins=self.candle_origins.setdefault(key,{}) if tf=='5m' else None
+            origins=self.candle_origins.setdefault(key,{})
             added=0
             for r in rows:
+                if tf=='5m' and not valid_kline(r):continue
                 t=int(r[6])
                 if t<now and t not in d:
-                    if tf=='5m' and not valid_kline(r):continue
+                    receipt=(source_receipts or {}).get(t,now)
+                    if not t<receipt<=now:continue
                     d[t]=r;added+=1
-                    if origins is not None:origins[t]=(source,now,(source_receipts or {}).get(t,now))
+                    origins[t]=(source,now,receipt)
             self.trim(d,LIMIT[tf]+5)
-            if origins is not None:
-                for t in list(origins):
-                    if t not in d:del origins[t]
+            for t in list(origins):
+                if t not in d:del origins[t]
             return added
     @staticmethod
     def trim(d,n):
@@ -110,7 +116,7 @@ class StreamEngine:
             step=TF[tf]; end=close_at(now,step)
             origins=self.candle_origins.get((symbol,tf),{})
             rows=[d[t] for t in range(end-(limit-1)*step,end+1,step) if t in d
-                  and (tf!='5m' or observed_at is None or origins.get(t,('unknown',0,0))[1]<=observed_at)]
+                  and (observed_at is None or (t in origins and origins[t][1]<=observed_at))]
             if require and (len(rows)!=limit or int(rows[-1][6])!=end):return None
             return rows or None
     def window_status(self,symbol,tf,limit,now,observed_at,include_missing=False):
@@ -122,12 +128,12 @@ class StreamEngine:
             missing=[];sources={};archive_late=0
             for t in range(start,end+1,step):
                 origin=origins.get(t,('unknown',0,0))
-                if t not in d or (tf=='5m' and origin[1]>observed_at):
+                if t not in d or t not in origins or origin[1]>observed_at:
                     missing.append(t);continue
                 if tf=='5m':
                     sources[origin[0]]=sources.get(origin[0],0)+1
                     archive_late+=int(origin[0]=='archive' and origin[2]-t>GRACE_MS)
-            listing=self.listing_times.get(symbol) if tf=='5m' else None
+            listing=self.listing_times.get(symbol)
             if not missing:reason='READY'
             elif listing and start-step+1 < (listing//step)*step:reason='LISTING_TOO_YOUNG'
             elif len(missing)==limit:reason='NO_BARS'
@@ -171,6 +177,10 @@ class StreamEngine:
     def ingest(self,msg,received=None):
         received=ms() if received is None else received
         data=msg.get('data',msg) if isinstance(msg,dict) else msg
+        # Open updates never contribute to a closed-candle decision. Avoid
+        # acquiring the shared book/trade lock for each one.
+        if isinstance(data,dict) and data.get('e')=='kline' and isinstance(data.get('k'),dict) and data['k'].get('x') is False:
+            return
         events=data if isinstance(data,list) else [data]
         with self.lock:
             for e in events:
@@ -187,24 +197,29 @@ class StreamEngine:
         if kind=='kline':
             k=e['k'];tf=k['i']
             if tf not in TF:return
-            if k['x']:
+            if k['x'] is True:
                 t=int(k['T'])
-                if t>=received or t%TF[tf]!=TF[tf]-1:return
+                counts=self.final_counts[tf]
+                if t>=received:
+                    counts['beforeLocalClose']+=1
+                    return
+                if t%TF[tf]!=TF[tf]-1 or k.get('s',s)!=s:
+                    counts['invalid']+=1
+                    return
                 raw=[k['t'],k['o'],k['h'],k['l'],k['c'],k['v'],t,k['q'],k['n'],k['V'],k['Q'],'0']
-                if not all(finite(float(raw[i])) for i in (1,2,3,4,5,7,9,10)) or float(raw[4])<=0:return
-                if tf=='5m' and not valid_kline(raw):return
+                if not valid_kline(raw,TF[tf]) or not all(finite(float(raw[i])) for i in (7,9,10)):
+                    counts['invalid']+=1
+                    return
                 d=self.bars.setdefault((s,tf),{})
-                if tf=='5m':
-                    origins=self.candle_origins.setdefault((s,tf),{})
-                    # Preserve the first locally available value for fixed decisions.
-                    if t not in d or received<origins.get(t,('unknown',received,received))[1]:
-                        d[t]=raw;origins[t]=('ws',received,received)
-                else:d[t]=raw
+                origins=self.candle_origins.setdefault((s,tf),{})
+                # Preserve the first locally available value for fixed decisions.
+                if t not in d or received<origins.get(t,('unknown',received,received))[1]:
+                    d[t]=raw;origins[t]=('ws',received,received)
                 self.trim(d,LIMIT[tf]+5)
-                if tf=='5m':
-                    for stamp in list(origins):
-                        if stamp not in d:del origins[stamp]
+                for stamp in list(origins):
+                    if stamp not in d:del origins[stamp]
                 receipts=self.candle_received.setdefault((s,tf),{})
+                counts['duplicate' if t in receipts else 'timely' if received-t<=GRACE_MS else 'late']+=1
                 receipts.setdefault(t,received);self.trim(receipts,LIMIT[tf]+5)
             return
         if kind=='24hrTicker':
@@ -479,7 +494,8 @@ class StreamEngine:
         label=kind+':'+group[0]+(':'+streams[0].split('@')[-1] if kind=='candles' else '')
         url=BASE+'/'+route+'/stream?streams='+'/'.join(streams)
         is_minute=stream_lane((route,kind,group,streams))=='minute'
-        connection_kind='candles_1m' if is_minute else kind
+        connection_kind=('candles_1m' if is_minute else
+                         'candles_5m' if stream_lane((route,kind,group,streams))=='five' else kind)
         backoff=2
         while not self.stop.is_set():
             try:

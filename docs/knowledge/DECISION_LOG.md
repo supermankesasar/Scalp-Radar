@@ -1,5 +1,9 @@
 # Decision Log — versioned, with reasons
 
+## 17 Dec evening — reject the previous recovery build for release
+
+Treat simultaneous 5m and 15m gaps as an operational blocker. Restore partial 5m windows at startup, isolate WS 5m, bound concurrent repairs using observed weight, retain all symbols, and freeze the session before SQL. No main merge or signal changes. [Rationale and limitations](LIVE_RECOVERY_2026-12-17.md).
+
 ## 17 Dec 2026 - bounded native 5m repair
 
 Add up to 64 chronological per-scan summaries to distinguish startup from a

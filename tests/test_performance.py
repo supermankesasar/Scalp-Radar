@@ -127,7 +127,7 @@ class PerformanceTests(unittest.TestCase):
         def local(s,tf,n,asof,observed_at=None):
             end=close_at(asof,TF[tf])
             return [[end-(n-1-i)*TF[tf]-TF[tf]+1,100,101,99,100,0,end-(n-1-i)*TF[tf],0,0,0,0,0] for i in range(n)]
-        a.cached_windows.side_effect=lambda s,limits,asof,observed_at=None: {
+        a.cached_windows.side_effect=lambda s,limits,asof,observed_at=None,receipts=None: {
             tf:local(s,tf,n,asof,observed_at) for tf,n in limits.items()}
         with patch.object(app,'STREAM',e),patch.object(app,'ARCHIVE',a),patch.object(app.time,'time',return_value=now/1000),patch.object(app,'request_market',side_effect=AssertionError('no REST')):
             count,errors=app.local_seed_pass(['AAA','BBB'],now)

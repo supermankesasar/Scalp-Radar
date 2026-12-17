@@ -1,5 +1,9 @@
 # Current Status — verified from main on 2026-11-26
 
+## 17 Dec evening — Windows trial completed
+
+`9672ca6` reached 129,780 / 411,280 successes including reuse, 31.5551% overall. The candidate on PR26 changes startup restore, recovery scheduling, WS isolation and export timing. Its live coverage remains unknown. [Evidence and next steps](LIVE_RECOVERY_2026-12-17.md).
+
 ## 17 Dec 2026 - PR26 recovery candidate
 
 The native 5m repair lane and session audit are implemented on the research branch. Isolated Python regression tests and fresh six-symbol fault replay passed. Live Windows full-universe coverage is unverified and the previous baseline remains in force. R08, R12, the DB schema and main are unchanged. [Current checkpoint](CANDLE_RECOVERY_2026-12-17.md).

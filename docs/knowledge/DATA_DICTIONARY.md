@@ -1,5 +1,9 @@
 # Data Dictionary — meaning, provenance, and missingness
 
+## 17 Dec evening — additive recovery fields
+
+`successful` includes reused publications. `readyAll` counts complete core windows. `wsFinalCounters` counts received finals by timeframe, including `beforeLocalClose`, `timely`, `late`, `duplicate` and selected `invalid` cases. `recoveryDispatch` records weight reservations and starts by interval, pacing mode and deferrals across recovery workers. `repairTotals` still describes 5m attempts. The open kline fast path no longer increments the global message count. [Details](LIVE_RECOVERY_2026-12-17.md).
+
 ## 17 Dec 2026 - candle-recovery-session-v1
 
 `scanHistory` retains up to 64 chronological scan summaries with `cutoffMs`,

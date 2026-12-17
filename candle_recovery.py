@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import Counter, deque
 from pathlib import Path
 
 STEP = 300_000
@@ -25,6 +26,7 @@ def valid_kline(row, step=STEP):
         op, high, low, close, volume = (float(row[i]) for i in (1, 2, 3, 4, 5))
         return (len(row) >= 12 and opened % step == 0 and closed == opened + step - 1
                 and all(math.isfinite(x) for x in (op, high, low, close, volume))
+                and all(math.isfinite(float(row[i])) and float(row[i]) >= 0 for i in (7, 8, 9, 10))
                 and 0 < low <= min(op, close) <= max(op, close) <= high and volume >= 0)
     except (IndexError, KeyError, TypeError, ValueError, OverflowError):
         return False
@@ -87,14 +89,17 @@ def repair_window(engine, archive, fetch, symbol, now, clock_ms):
             rows = [row for row, received in records if valid_kline(row)
                     and first <= int(row[6]) <= last and int(row[6]) <= received <= now]
             receipts = {int(row[6]): received for row, received in records if valid_kline(row)}
-            used = engine.seed(symbol, '5m', rows, now, source='archive', source_receipts=receipts)
+            used = engine.seed(symbol, '5m', rows, clock_ms(), source='archive', source_receipts=receipts)
             result['archiveUsed'] += used
         except Exception as exc:
             result['errors'].append('archive: ' + str(exc)[:120])
             break
-        state = engine.window_status(symbol, '5m', WINDOW, cutoff, now, include_missing=True)
+        state = engine.window_status(symbol, '5m', WINDOW, cutoff, clock_ms(), include_missing=True)
         next_gap = select_gap(state['missing'], state['end'])
-        if not used or next_gap == gap:
+        if next_gap == gap:break
+        # One archive query already covered any smaller subrange.
+        if next_gap and first<=next_gap[0] and next_gap[1]<=last:
+            gap=next_gap
             break
         gap = next_gap
     if gap:
@@ -105,6 +110,10 @@ def repair_window(engine, archive, fetch, symbol, now, clock_ms):
         try:
             result['restRequested'] = True
             raw = fetch(params)
+            if raw is None:
+                # The range was filled while queued, or requests are paused.
+                result['restRequested'] = False
+                raw = []
             received = clock_ms()
             if not isinstance(raw, list):
                 raise ValueError('invalid kline response')
@@ -132,12 +141,12 @@ class RepairQueue:
         self.failures = {}
         self.turn = 0
 
-    def choose(self, candidates, now):
+    def choose(self, candidates, now, busy=()):
         # candidates maps symbol to its current window status.
         for mapping in (self.served, self.due, self.failures):
             for symbol in set(mapping) - set(candidates):
                 mapping.pop(symbol, None)
-        eligible = [s for s, v in candidates.items() if v['reason'] not in
+        eligible = [s for s, v in candidates.items() if s not in busy and v['reason'] not in
                     ('READY', 'LISTING_TOO_YOUNG') and self.due.get(s, 0) <= now]
         if not eligible:
             return None
@@ -157,6 +166,70 @@ class RepairQueue:
             n = self.failures.get(symbol, 0) + 1
             self.failures[symbol] = n
             self.due[symbol] = now + min(300, 15 * 2 ** min(n - 1, 5))
+
+
+class RecoveryPacer:
+    """Share start slots across recovery lanes. Never hold the lock during HTTP."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.turn = threading.Lock()
+        self.next_start = 0.
+        self.starts = deque()
+        self.totals = Counter()
+
+    @staticmethod
+    def weight(limit):
+        if not 1 <= limit <= 1500:
+            raise ValueError('invalid kline request size')
+        return 1 if limit < 100 else 2 if limit < 500 else 5 if limit <= 1000 else 10
+
+    def reserve(self, params, guard, stop, needed):
+        weight = self.weight(params['limit'])
+        # Only waiting callers share this turn. A scan reading the counters
+        # must not block behind sleeping dispatchers or network I/O.
+        with self.turn:
+            while not stop.is_set():
+                now = time.monotonic()
+                delay = self.next_start - now
+                if delay > 0:
+                    if stop.wait(delay):return False
+                    continue
+                with self.lock:
+                    return self._reserve_now(params, weight, now, guard, needed)
+        return False
+
+    def _reserve_now(self, params, weight, now, guard, needed):
+        status = guard.status()
+        limit, used, stamp = (status[k] for k in ('limit1m', 'weight1m', 'observedAt'))
+        if status['cooldownSeconds'] > 0:
+            self.totals['paused'] += 1
+            return False
+        fresh = limit and used is not None and stamp is not None and 0 <= time.time()-stamp <= 10
+        # At most 15% of the observed minute budget, capped at 360.
+        # Without fresh headers, retain conservative single-slot spacing.
+        budget = min(360, int(limit*.15)) if limit else 75
+        fast = fresh and used+weight <= .60*limit
+        if fresh and used+weight >= .75*limit:
+            self.totals['headroomDeferred'] += 1
+            return False
+        while self.starts and now-self.starts[0][0] >= 60:
+            self.starts.popleft()
+        if sum(w for _,w in self.starts)+weight > budget:
+            self.totals['minuteDeferred'] += 1
+            return False
+        if not needed():
+            self.totals['alreadyFilled'] += 1
+            return False
+        self.starts.append((now, weight))
+        self.next_start = now + max(60*weight/budget, 0 if fast else .8)
+        self.totals['weight'] += weight
+        self.totals[params['interval']] += 1
+        self.totals['pacedFast' if fast else 'pacedConservative'] += 1
+        return True
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.totals)
 
 
 def source_identity(root):
@@ -188,10 +261,15 @@ class RecoveryAudit:
         self.lock = threading.RLock()
         self.data = {'schema': AUDIT_SCHEMA, 'sessionId': uuid.uuid4().hex,
                      'startedMs': started_ms if started_ms is not None else int(time.time()*1000),
-                     'source': identity, 'scans': 0, 'opportunities': 0, 'readyAll': 0,
+                     'source': identity, 'scans': 0, 'opportunities': 0, 'readyAll': 0, 'successful': 0,
                      'readyByTf': {}, 'missingByTf': {}, 'repairTotals': {}, 'lastScan': None,
                      'scanHistory': [], 'scanHistoryOmitted': 0}
         self.repairs = {}
+
+    def start(self):
+        """Publish the new session identity before the first completed scan."""
+        with self.lock:
+            self._write()
 
     def repair(self, symbol, result, at):
         with self.lock:
@@ -203,11 +281,14 @@ class RecoveryAudit:
             if len(self.repairs) < MAX_SYMBOLS or symbol in self.repairs:
                 self.repairs[symbol] = dict(result, at=at)
 
-    def scan(self, cutoff, observed, statuses, successful):
+    def scan(self, cutoff, observed, statuses, successful, *, finals=None, dispatch=None):
         with self.lock:
             d = self.data
             d['scans'] += 1
             d['opportunities'] += len(statuses)
+            d['successful'] += successful
+            d['wsFinalCounters'] = finals or {}
+            d['recoveryDispatch'] = dispatch or {}
             ready = sum(all(v['reason'] == 'READY' for v in tfs.values()) for tfs in statuses.values())
             d['readyAll'] += ready
             scan_ready = {}
@@ -247,7 +328,7 @@ class RecoveryAudit:
     def _write(self):
         # Retain exact aggregates if an unusually large universe exceeds the cap.
         payload = json.dumps(self.data, separators=(',', ':'), allow_nan=False).encode('utf-8')
-        if len(payload) > AUDIT_LIMIT:
+        if len(payload) > AUDIT_LIMIT and self.data['lastScan']:
             self.data['lastScan']['symbols'] = {}
             self.data['lastScan']['symbolsTruncated'] = True
             payload = json.dumps(self.data, separators=(',', ':'), allow_nan=False).encode('utf-8')
