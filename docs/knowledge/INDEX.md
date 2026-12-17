@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**LATEST HANDOFF — [17 Dec 2026: engine 5m recovery and client/developer responsibilities](HANDOFF_2026-12-17.md).** Read first. Supersedes older checkpoints on current work and collection policy; detailed latest evidence in PYTHON_WASP_STACK.md. Main unchanged.
+
 **16 Dec 2026 — [TEST 1 Windows V3 and delivery checkpoint](PYTHON_WASP_STACK.md#16-dec-handoff--test-1-complete-operational-fallback-dashboard-bridge).** Coverage 100% sampled; full signal parity remains open. Existing dashboard fallback remains the operational path.
 
 **14 Dec 2026 — [Claude Independent Audit 1.1 reconciliation](CLAUDE_INDEPENDENT_AUDIT_1_1.md).** User decision: discontinue Claude consultations; retain existing evidence and independently validate relevant proposals. Read with Dec10 handoff.
