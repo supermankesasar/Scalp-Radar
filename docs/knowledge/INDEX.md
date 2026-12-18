@@ -1,6 +1,6 @@
 # Scalp Radar — Knowledge Base Index
 
-**Latest checkpoint.** [Handoff 18 Desember](HANDOFF_2026-12-18.md). The 172-scan trial is complete. Start here for the native recovery changes, first-pass coverage, R08/R12 target study and portable daily ZIP. Stay on draft PR #26. No repeat of the 17–18 Dec trials is needed.
+**Latest checkpoint.** [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md) and [Handoff 18 Desember](HANDOFF_2026-12-18.md). Build `3a94186` adds a closed-minute dashboard and R08 persistence evidence. Delayed follow-through was negative in the fixed panel. No trading rule change or repeat PC trial.
 
 **Earlier checkpoint.** [17 Dec native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md). The [17 Dec baseline](HANDOFF_2026-12-17.md) preserves prior evidence and responsibilities.
 

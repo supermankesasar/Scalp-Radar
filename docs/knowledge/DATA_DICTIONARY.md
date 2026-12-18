@@ -1,5 +1,9 @@
 # Data Dictionary — meaning, provenance, and missingness
 
+## 18 Dec 2026 — move persistence v1
+
+`GET /api/movement/held?minutes=30` accepts 15, 30 or 60. `universe` is the full exchange-metadata count and `focus` the crypto/gold subset. `ready` requires every closed 1m candle, `touchedSymbols` counts unique instruments and `counts` counts directions. `endPct` and `peakPct` use direction-relative signs internally. UI prices use actual signs. `HELD` means two latest qualifying closes, `FADED` an earlier qualifying run without two at the end, `BRIEF` one or more isolated qualifying closes, `WICK_ONLY` a touch with no qualifying close. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+
 ## 18 Dec 2026 — receipt and outcome conventions
 
 - `firstScanByClose` keeps at most 64 first observations of distinct increasing 5m cutoffs. `ageMs` measures time from the last millisecond of the candle. `afterLaunch` excludes an inherited cutoff. `scanHistory` remains the latest 64 individual scan summaries.

@@ -1,6 +1,6 @@
 # Current handoff — 18 December 2026 — recovery and session outcomes
 
-**Current.** [Handoff 18 Desember](HANDOFF_2026-12-18.md). The 18 Dec trial of `fec3f80` is complete. Review `8510b30` for held finals and `ec50458` for portable R08 evidence. No manual rerun requested. Measure the new engine on the next normal session. Keep all older negative results.
+**Current.** [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md). Tested candidate `3a94186` adds the rolling 5% panel and portable persistence labels. Resume from [Handoff 18 Desember](HANDOFF_2026-12-18.md) for the scanner baseline and pinned launch command. No further manual run requested. The live first-pass effect is still unverified. Keep earlier negatives.
 
 **Earlier checkpoint.** [17 Dec native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md) and the [prior handoff](HANDOFF_2026-12-17.md). Main unchanged.
 

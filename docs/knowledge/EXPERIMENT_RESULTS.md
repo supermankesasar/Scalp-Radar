@@ -1,5 +1,9 @@
 # Experiment Results — preserve failures and denominators
 
+## 18 Dec 2026 — 5% persistence
+
+Fixed 63-symbol replay, 9,765 native 1m candles, 75 rolling checkpoints. Held at end for 11/44, 21/82 and 39/133 touched directional windows over 15/30/60 minutes. Delayed endpoint after a two-close confirmation and assumed 20 bp cost averaged −0.877%, −1.374%, −1.215% on 18/43/77 evaluable paths respectively. All touches occurred in the high-ATR sample. Windows overlap. The earlier R08 evidence gets new labels only. EDEN faded, INIT had one qualifying close. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+
 ## 18 Dec 2026 — per-session price paths
 
 `fec3f80` recorded 93.059% successful opportunities after 15 minutes including reuse, 75.8652% at the first pass across seven retained transitions. Of 41 R08 events in the crypto/gold subset, one touched 5% within 30 minutes on subsequent public data. Zero ended 5% ahead. No 5% directional touch on the R12 focus paths complete in the original local archive. The denominators and source windows differ. The 90-bar held-final replay checks timing logic only. [Handoff 18 Desember](HANDOFF_2026-12-18.md) preserves all counts and caveats.

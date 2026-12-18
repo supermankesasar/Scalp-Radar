@@ -1,5 +1,9 @@
 # Decision Log — versioned, with reasons
 
+## 18 Dec 2026 — observe persistence, keep current rules
+
+Use the first open of a complete rolling window and two consecutive 1m closes at least 5% away in the same direction for the observation panel. The rule was fixed before retrieval. Retain adverse and negative results. Do not promote the post-confirmation scenario into trading logic. Use a separate crypto/gold scope without changing full scanner counts. Keep live and retrospective data sources separate. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+
 ## 18 Dec 2026 — retain the recovery gain and measure the first scan
 
 Keep the 776-symbol denominator. Measure new 5m cutoffs separately from reuse. Hold validated finals within a two-second bound, release only after the local clock reaches the exchange event, and keep the 1m receipt gate strict. Archive recent native minutes even when the current minute is missing. Include compact R08 outcomes in the daily export so another chat can work without the DB. Keep R08 unchanged and R12 in shadow. No release or dedicated repeat trial. See [Handoff 18 Desember](HANDOFF_2026-12-18.md).

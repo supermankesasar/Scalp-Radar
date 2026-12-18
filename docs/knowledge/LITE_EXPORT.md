@@ -1,5 +1,9 @@
 # Lite export and per-coin continuity (26 Nov 2026)
 
+## 18 Dec 2026 — additional R08 path fields
+
+Daily `r08-session-reach-v1` with `path5Version=1` adds `path5` to observed horizons, null for no 5% touch. Missing and pending outcomes remain separate strings. `states5` reconciles to the second value in `touch`. The delayed cost scenario uses `delayedObserved`, `delayedPositive`, and `meanDelayedNetPct`. A null mean has no observations. Older exports lack this extension. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+
 ## 18 Dec 2026 — portable R08 session evidence
 
 Daily LITE for all symbols includes `r08-session-reach.json` when a matched heartbeat, completed audit, commit and requisite tables are available. The query runs once per frozen ZIP snapshot. It reads up to 256 newest R08_MULTI_CORE events from this process within the last 24 hours through the audited decision cutoff, preserving the older-session exclusion on baseline time. It uses the original research snapshot at the baseline available by decision time. Unknown metadata stays UNKNOWN. The report is independent of the legacy rolling summary. It never fetches later public prices or writes to the live DB.

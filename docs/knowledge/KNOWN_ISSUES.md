@@ -1,5 +1,9 @@
 # Known Issues, limitations and conflicts
 
+## 18 Dec 2026 — rolling move limits
+
+A 5% move can last one wick or retrace after two closes. Rolling reference prices change, so count windows separately from unique alerts. Missed minutes remain unscored. Clock and recovery effects require normal usage data. Browser rendering was not verified because the isolated Edge process failed to capture a screenshot. Node interaction tests passed. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+
 ## 18 Dec 2026 — delayed recovery at close
 
 The final 750/776 readiness on `fec3f80` hides 4,121/5,432 successes on seven witnessed first passes. Three groups of 120 late 5m packets suggest checking shard timing. Early arrivals were discarded before recording E. Individual causes and recoverable share are unknown. No live evidence yet for held finals. A 1m hole invalidates a whole future path. R08 target touches can reverse before the deadline. See [Handoff 18 Desember](HANDOFF_2026-12-18.md).
