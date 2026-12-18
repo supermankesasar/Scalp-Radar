@@ -214,9 +214,52 @@ function control(label,pressed,action){
  b.addEventListener('click',action);
  return b;
 }
+// The detail WATCH setup is independent of the R08 ranked signal.
+// Never manufacture levels for WAIT or draw today's setup as a historical signal.
+function detailPlan(d){
+ const status=d.analysis?.status,r=d.analysis?.riskIllustration;
+ const side=status==='WATCH LONG'?'LONG':status==='WATCH SHORT'?'SHORT':null;
+ if(!side||!r||(r.direction&&r.direction!==side))return null;
+ const entry=r.referenceClose,tp=r.targetCandidate,sl=r.stopCandidate,sign=side==='LONG'?1:-1;
+ if(![entry,tp,sl].every(v=>Number.isFinite(v)&&v>0)||
+    !(sign*(tp-entry)>0&&sign*(entry-sl)>0))return null;
+ const riskPct=Math.abs(entry-sl)/entry*100,rewardPct=Math.abs(tp-entry)/entry*100,rr=rewardPct/riskPct;
+ if(![riskPct,rewardPct,rr].every(v=>Number.isFinite(v)&&v>0))return null;
+ const quote=Number.isFinite(d.lastPrice)&&d.lastPrice>0?d.lastPrice:null;
+ const outside=quote!==null&&(quote<=Math.min(sl,tp)||quote>=Math.max(sl,tp));
+ return {side,entry,tp,sl,riskPct,rewardPct,rr,quote,outside};
+}
+function levelPrice(v){return Number.isFinite(v)?v.toLocaleString('en-US',{maximumSignificantDigits:10,useGrouping:false}):'-'}
+function renderPlan(d){
+ const box=$('levels'),p=detailPlan(d);
+ box.replaceChildren();
+ const title=el('div',undefined,'plan-title');
+ title.append(el('h3','Rencana entry'),el('strong',p&&!p.outside?'WATCH '+p.side:'WAIT',p&&!p.outside?(p.side==='LONG'?'up':'down'):'flat'));
+ box.append(title);
+ if(!p){
+  box.append(el('p','Setup detail belum lengkap atau level tidak valid. Tidak ada entry, TP atau SL.','detail-help'));
+  return;
+ }
+ const grid=el('div',undefined,'plan-grid');
+ for(const [label,value,sub,cls] of [
+  ['Entry acuan',p.entry,'Close 5m','plan-entry'],
+  ['Take Profit',p.tp,pc(p.rewardPct)+' bruto','plan-tp'],
+  ['Stop Loss',p.sl,pc(-p.riskPct)+' bruto','plan-sl']
+ ]){
+  const card=el('div',undefined,'plan-tile '+cls);
+  card.append(el('span',label),el('strong',levelPrice(value)),el('small',sub));grid.append(card);
+ }
+ box.append(grid,el('p','R:R bruto 1 : '+nm(p.rr,2)+'  |  USDT  |  Acuan '+tm(d.indicators['5m'].time+1)+' WIB','plan-rr'));
+ const quoteNote=p.outside?'WAIT: harga snapshot berada di luar batas TP/SL. Level lama tidak aktif.':
+  p.quote===null?'Harga terakhir tidak tersedia. Level hanya ilustrasi.':
+  'Harga snapshot '+levelPrice(p.quote)+' ('+pc(100*(p.quote/p.entry-1))+' dari entry). Entry adalah harga acuan, bukan harga market.';
+ box.append(el('p',quoteNote,p.outside?'plan-alert':'detail-help'),
+  el('p','Setup detail 5m terpisah dari R08; SL 1.5 ATR, TP 1.5 kali risiko. Belum diuji, belum termasuk biaya/slippage atau tick size. Buka ulang detail untuk snapshot baru.','detail-help'));
+}
 function plot(){
  const svg=$('chart'),tools=$('chartTools'),info=$('chartInfo');
- const {data,tf,offset,zoom,showEma}=detailView,all=chartBars(data,tf),step=periods[tf];
+ const {data,tf,offset,zoom,showEma,showPlan}=detailView,all=chartBars(data,tf),step=periods[tf];
+ const p=detailPlan(data);
  const w=Math.max(296,Math.round(svg.getBoundingClientRect().width)||620),h=w<470?280:330;
  const right=w-88,top=18,bottom=h-91,base=h-26;
  const count=Math.max(10,Math.min(120,Math.floor((right-8)/[5,8,13,20][zoom])));
@@ -234,6 +277,10 @@ function plot(){
  const emaButton=control('EMA 21',showEma,()=>{detailView.showEma=!showEma;plot()});
  emaButton.className='ema-switch';
  tools.append(emaButton);
+ const planButton=control('Entry / TP / SL',showPlan&&!!p&&!p.outside,()=>{detailView.showPlan=!showPlan;plot()});
+ planButton.disabled=!p||p.outside;
+ planButton.className='plan-switch';
+ tools.append(planButton);
  for(const delta of [-1,1]){
   const b=control(delta<0?'−':'+',null,()=>{detailView.zoom+=delta;plot()});
   b.setAttribute('aria-label',delta<0?'Perkecil candle':'Perbesar candle');
@@ -254,7 +301,9 @@ function plot(){
  svg.setAttribute('viewBox','0 0 '+w+' '+h);
  svg.setAttribute('aria-label','Candlestick '+tf+' dan volume USDT. Gunakan panah kiri dan kanan untuk membaca harga.');
  const averages=showEma?bars.map(c=>c.ema21).filter(Number.isFinite):[];
- const low=Math.min(...bars.map(c=>c.low),...averages),high=Math.max(...bars.map(c=>c.high),...averages);
+ const overlay=showPlan&&p&&!p.outside&&end===all.length?p:null;
+ const priceLevels=overlay?[overlay.entry,overlay.tp,overlay.sl]:[];
+ const low=Math.min(...bars.map(c=>c.low),...averages,...priceLevels),high=Math.max(...bars.map(c=>c.high),...averages,...priceLevels);
  const range=Math.max(high-low,high*.00001),mid=(high+low)/2;
  const vmax=Math.max(1,...bars.map(c=>Number.isFinite(c.quoteVolume)?c.quoteVolume:0));
  const gaps=[],slots=[];
@@ -274,6 +323,12 @@ function plot(){
  }
  function line(x1,y1,x2,y2,cls){return add('line',{x1,y1,x2,y2,class:cls})}
  const last=bars.at(-1),lastY=y(last.close),lastColor=dir(last.close-last.open);
+ if(overlay){
+  for(const [value,cls] of [[overlay.tp,'plan-tp'],[overlay.sl,'plan-sl']]){
+   add('rect',{x:6,y:Math.min(y(value),y(overlay.entry)),width:right-6,
+    height:Math.abs(y(value)-y(overlay.entry)),class:'plan-zone '+cls});
+  }
+ }
  for(let j=0;j<=4;j++){
   const value=mid+range*(.5-j/4),cy=y(value);
   line(6,cy,right,cy,'gridline');
@@ -304,6 +359,26 @@ function plot(){
    const prev=bars[i-1],cur=bars[i];
    if(cur.t-prev.t===step&&Number.isFinite(prev.ema21)&&Number.isFinite(cur.ema21))
     line(x(slots[i-1]),y(prev.ema21),x(slots[i]),y(cur.ema21),'ema-line');
+  }
+ }
+ // Keep badge labels separate even when levels lie within a few pixels.
+ if(overlay){
+  const labels=[
+   ['TP',overlay.tp,'plan-tp'],['ENTRY',overlay.entry,'plan-entry'],['SL',overlay.sl,'plan-sl']
+  ].map(([label,price,cls])=>({label,price,cls,raw:y(price)})).sort((a,b)=>a.raw-b.raw);
+  const gap=19,minY=top+8,maxY=bottom-8;
+  let nextY=minY;
+  for(const l of labels){l.labelY=Math.max(nextY,Math.min(maxY,l.raw));nextY=l.labelY+gap}
+  if(labels.at(-1).labelY>maxY){
+   labels.at(-1).labelY=maxY;
+   for(let j=labels.length-2;j>=0;j--)labels[j].labelY=Math.min(labels[j].labelY,labels[j+1].labelY-gap);
+  }
+  for(const l of labels){
+   const label=l.label+' '+levelPrice(l.price),badgeW=Math.min(right-12,Math.max(44,label.length*6.3+12));
+   line(6,l.raw,right,l.raw,'plan-line '+l.cls);
+   if(Math.abs(l.labelY-l.raw)>1)line(9,l.raw,9,l.labelY,'plan-line '+l.cls);
+   add('rect',{x:9,y:l.labelY-8,width:badgeW,height:16,rx:3,class:'plan-badge'});
+   add('text',{x:14,y:l.labelY+3,class:'plan-label '+l.cls},label);
   }
  }
  add('text',{x:right+5,y:base},'Vol · USDT');
@@ -337,7 +412,8 @@ function plot(){
  };
  inspect(bars.length-1);
  $('chartNote').textContent='Candle tertutup · jam buka WIB. Sentuh atau arahkan kursor untuk membaca harga.'+
-  (gaps.length?' Tanda ! menunjukkan jeda data.':'')+(end<all.length?' Menampilkan riwayat. Indikator tetap terkini.':'');
+  (gaps.length?' Tanda ! menunjukkan jeda data.':'')+(end<all.length?' Menampilkan riwayat. Indikator tetap terkini.':'')+
+  (overlay?' Garis entry, TP, SL adalah acuan setup 5m saat snapshot; bukan sinyal historis.':'');
 }
 function renderIndicators(){
  const {data:d,tf,filter}=detailView,oi=d.openInterest,a=d.analysis,ind=d.indicators;
@@ -394,7 +470,7 @@ function rsiBias(value){
  return Number.isFinite(value)&&value>=30&&value<=70?value-50:null;
 }
 function renderDetail(d){
- detailView={data:d,tf:'5m',offset:0,filter:'all',zoom:1,showEma:true};
+ detailView={data:d,tf:'5m',offset:0,filter:'all',zoom:1,showEma:true,showPlan:true};
  $('detailGrid').hidden=false;
  $('detailTime').textContent='Penutupan 5m terakhir '+tm(d.indicators['5m'].time+1)+' WIB';
  $('priceDetail').textContent=px(d.lastPrice??d.indicators['5m'].close)+' USDT';
@@ -402,8 +478,7 @@ function renderDetail(d){
  $('statusDetail').textContent=d.analysis.status+' · '+d.analysis.marketRegime+' · analisis 5m';
  const ul=$('reasons');ul.replaceChildren();
  for(const line of d.analysis.reasons)ul.append(el('li',line));
- const risk=d.analysis.riskIllustration;
- $('levels').textContent=risk?'Ilustrasi SL '+px(risk.stopCandidate)+' · TP '+px(risk.targetCandidate)+' · R:R '+nm(risk.rr,1)+'. Belum termasuk biaya.':'Belum ada setup lengkap untuk ilustrasi TP/SL.';
+ renderPlan(d);
  $('issues').textContent=d.issues?.length?'Catatan API · '+d.issues.join(' | '):'Data read-only. Belum divalidasi backtest.';
  plot();renderIndicators();
 }

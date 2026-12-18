@@ -73,4 +73,43 @@ assert.equal(sandbox.pressure({quoteVolume:10,takerBuyQuote:11}),null);
 data.charts['4h'].splice(115,1);
 tool('4h').click();
 assert.match(nodes.chartNote.textContent,/jeda/);
-console.log('OK: closed bars, colors, filters, pressure, gaps, EMA, keyboard, zoom, paging');
+// WAIT has no fabricated plan. Watch levels use the same reference in all intervals.
+assert.equal(items('plan-line').length,0);
+assert.equal(tool('Entry / TP / SL').disabled,true);
+assert.match(nodes.levels.children[1].textContent,/Tidak ada entry/);
+data.analysis={status:'WATCH LONG',marketRegime:'BULLISH',reasons:[],
+ riskIllustration:{direction:'LONG',referenceClose:100,stopCandidate:90,targetCandidate:115,rr:1.5}};
+data.lastPrice=101;
+sandbox.renderDetail(data);
+assert.equal(tool('Entry / TP / SL').disabled,false);
+assert.equal(nodes.levels.children[0].children[1].textContent,'WATCH LONG');
+assert.deepEqual(nodes.levels.children[1].children.map(c=>c.children[1].textContent),['100','115','90']);
+assert.equal(items('plan-zone').length,2);
+assert.equal(items('plan-label').length,3);
+assert.deepEqual(items('plan-label').map(c=>c.textContent),['TP 115','ENTRY 100','SL 90']);
+assert.ok(items('plan-line').every(l=>Number(l.attrs.y1)>=18&&Number(l.attrs.y1)<=189));
+tool('Entry / TP / SL').click();
+assert.equal(items('plan-label').length,0);
+tool('Entry / TP / SL').click();
+tool('15m').click();
+assert.equal(items('plan-label').length,3);
+nodes.chartTools.children.find(c=>c.attrs['aria-label']==='Candle lebih lama').click();
+assert.equal(items('plan-label').length,0);
+tool('Kini').click();
+assert.equal(items('plan-label').length,3);
+data.analysis={status:'WATCH SHORT',marketRegime:'BEARISH',reasons:[],
+ riskIllustration:{direction:'SHORT',referenceClose:100,stopCandidate:110,targetCandidate:85,rr:1.5}};
+sandbox.renderDetail(data);
+assert.deepEqual(items('plan-label').map(c=>c.textContent),['SL 110','ENTRY 100','TP 85']);
+data.lastPrice=85;
+sandbox.renderDetail(data);
+assert.equal(nodes.levels.children[0].children[1].textContent,'WAIT');
+assert.equal(items('plan-label').length,0);
+assert.equal(tool('Entry / TP / SL').disabled,true);
+data.lastPrice=100;
+data.analysis.riskIllustration.stopCandidate=80; // invalid order
+sandbox.renderDetail(data);
+assert.equal(items('plan-label').length,0);
+assert.match(nodes.levels.children[1].textContent,/Tidak ada entry/);
+assert.notEqual(sandbox.levelPrice(0.000000001), '0');
+console.log('OK: closed bars, colors, filters, pressure, gaps, EMA, keyboard, zoom, paging, entry/TP/SL');

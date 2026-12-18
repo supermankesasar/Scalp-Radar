@@ -170,6 +170,27 @@ def interest_metrics(hist):
     }
 
 
+def detail_risk_levels(close, atr5, side):
+    """Illustrative 5m close-based plan; no orders or R08 promotion."""
+    if side not in ("LONG", "SHORT") or not all(
+            isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+            for v in (close, atr5)):
+        return None
+    sign = 1 if side == "LONG" else -1
+    distance = atr5 * 1.5
+    sl = close - sign * distance
+    tp = close + sign * distance * 1.5
+    if not all(math.isfinite(v) and v > 0 for v in (sl, tp)):
+        return None
+    if not (sl < close < tp if sign == 1 else tp < close < sl):
+        return None
+    return {
+        "direction": side, "referenceClose": close, "stopCandidate": sl,
+        "targetCandidate": tp, "rr": 1.5,
+        "warning": "Acuan candle 5m tertutup; level indikatif, belum diuji sebagai aturan entry."
+    }
+
+
 def build_analysis(data):
     ind = data['indicators']
     trend1 = regime(ind['1h'])
@@ -203,14 +224,7 @@ def build_analysis(data):
         reasons.append("Data OI tidak tersedia, hindari menyimpulkan arah posisi futures.")
     state = "WATCH LONG" if long_ok else "WATCH SHORT" if short_ok else "WAIT"
     atr5 = i5['atr14']
-    risk = None
-    if state != "WAIT" and atr5:
-        distance = atr5 * 1.5
-        risk = {
-            "referenceClose": close, "stopCandidate": close - distance if long_ok else close + distance,
-            "targetCandidate": close + distance*1.5 if long_ok else close - distance*1.5,
-            "rr": 1.5, "warning": "Level indikatif dari candle 5m tertutup; bukan order atau rekomendasi eksekusi."
-        }
+    risk = detail_risk_levels(close, atr5, "LONG" if long_ok else "SHORT" if short_ok else None)
     return {"trend1h":trend1,"trend4h":trend4,"marketRegime":mode,"status":state,"reasons":reasons,"riskIllustration":risk}
 
 

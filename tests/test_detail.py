@@ -131,6 +131,20 @@ class DailyDetail(unittest.TestCase):
 
 
 class CoinDetail(unittest.TestCase):
+    def test_indicative_risk_levels_long_and_short(self):
+        for direction, sl, tp in [('LONG', 97, 104.5), ('SHORT', 103, 95.5)]:
+            risk = app.detail_risk_levels(100, 2, direction)
+            self.assertEqual(risk['direction'], direction)
+            self.assertEqual(risk['referenceClose'], 100)
+            self.assertEqual(risk['stopCandidate'], sl)
+            self.assertEqual(risk['targetCandidate'], tp)
+            self.assertEqual(risk['rr'], 1.5)
+        for close, atr, side in [(100, None, 'LONG'), (100, -1, 'SHORT'),
+                                 (1, 1, 'LONG'), (1, 1, 'SHORT'),
+                                 (100, 2, None), (100, float('nan'), 'LONG'),
+                                 (float('inf'), 2, 'SHORT'), (100, 0, 'LONG')]:
+            self.assertIsNone(app.detail_risk_levels(close, atr, side))
+
     def test_stale_5m_prevents_watch_even_when_indicators_warm(self):
         with patch.object(app,'request_market',side_effect=fake_market):
             data = app.snapshot('AAAUSDT')
