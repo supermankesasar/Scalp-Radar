@@ -260,7 +260,7 @@ def freeze_runtime(folder, now, errors):
             errors['r10-heartbeat.json']='heartbeat belongs to a different process start'
     return files,info
 
-def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False,detail=False):
+def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False,detail=False,expected_session=None):
     if detail and (coin or not daily_only):
         raise ValueError('Detail requires a daily report without --coin')
     source=Path(source).resolve();dest=Path(dest).resolve()
@@ -276,6 +276,9 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         db.execute('PRAGMA query_only=ON');db.execute('BEGIN')
         optional_errors={}
         runtime_files,runtime_info=freeze_runtime(source.parent,now,optional_errors)
+        if expected_session is not None and (runtime_info.get('matchingProcessStart') is not True or
+                (runtime_info.get('sessionId'),runtime_info.get('commit'))!=expected_session):
+            raise RuntimeError('Scanner session changed since source selection; run the export again.')
         # Reserve a separate continuity budget so heavy rule history cannot starve it.
         summary,tables=collect(db,now,None if complete else time.monotonic()+SUMMARY_SECONDS,notify,daily_only=daily_only)
         summary['databaseBytes']=source.stat().st_size
@@ -409,17 +412,25 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--database');p.add_argument('--output');p.add_argument('--coin');p.add_argument('--hours',type=int,default=24);p.add_argument('--complete',action='store_true',help='No SQL time budget; may take longer');p.add_argument('--daily',action='store_true',help='Rolling 24h report; skip cumulative queries');p.add_argument('--open-folder',action='store_true')
     p.add_argument('--detail',action='store_true',help='Include detailed daily CSVs, up to 96 MB in one ZIP')
+    p.add_argument('--latest-session',action='store_true',help='Read the newest verified session among known local project database paths; never changes scanner configuration')
     a=p.parse_args()
     detailed=a.detail and not a.coin
     label='DETAIL' if detailed else 'LITE'
-    source=Path(a.database).resolve() if a.database else existing_database(ROOT)
-    out=source.parent.parent/'exports' if a.database or configured() is not None else ROOT/'exports'
+    expected_session=None
+    if a.latest_session:
+        if a.database or a.coin or not detailed:
+            p.error('--latest-session requires DETAIL without --database or --coin')
+        from export_source import select_latest
+        source,expected_session=select_latest(ROOT,int(time.time()*1000),freeze_runtime,progress)
+    else:
+        source=Path(a.database).resolve() if a.database else existing_database(ROOT)
+    out=source.parent.parent/'exports' if a.latest_session or a.database or configured() is not None else ROOT/'exports'
     out.mkdir(parents=True,exist_ok=True)
     dest=(Path(a.output) if a.output else out/('scalp-radar-'+label+'-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')).resolve()
     progress('Database: '+str(source))
     progress('Output: '+str(dest))
     progress('Creating '+label+' analysis report...')
-    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily or detailed,detail=detailed)
+    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily or detailed,detail=detailed,expected_session=expected_session)
     with zipfile.ZipFile(dest) as z:
         summary=json.loads(z.read('summary.json'))
         manifest=json.loads(z.read('manifest.json'))
@@ -427,7 +438,20 @@ def main():
     progress('Size: %.2f MiB'%(dest.stat().st_size/1024/1024))
     if summary['unavailable'] or manifest['omittedDetails']:
         progress('Some sections unavailable or timed out; see summary.json and manifest.json. Use --complete for unbounded SQL queries.')
-    progress('Upload this ZIP; full database stays local.')
+    if detailed:
+        from missed_moves import write_audit_packet
+        packet=dest.with_name(dest.stem+'-AUDIT.json')
+        try:
+            evidence=write_audit_packet(dest,packet)
+            progress('AUDIT JSON: '+str(packet))
+            progress('Audit evidence: '+evidence['status'])
+            if evidence['lastScanAgeMinutes'] is not None:
+                progress('Last recorded scan age at export: %.1f minutes'%evidence['lastScanAgeMinutes'])
+            progress('Upload AUDIT JSON for review; retain the full ZIP locally.')
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile) as exc:
+            progress('ZIP is intact; compact JSON could not be written: '+str(exc))
+            progress('Use missed_moves.py on this ZIP to create the audit packet.')
+    else:progress('Upload this ZIP; full database stays local.')
     if a.open_folder and os.name=='nt':
         try:os.startfile(str(dest.parent))
         except OSError as exc:progress('Cannot open Explorer: '+str(exc))

@@ -1,4 +1,3 @@
-
 """Offline census of directional 5% opportunities in disjoint clock windows.
 
 All input comes from the exact DETAIL archive. The census is diagnostic: the
@@ -241,10 +240,49 @@ def audit_packet(archive, manifest, moves):
         recovery = {k:v for k,v in recovery.items() if k!='scanHistory'}
         if 'lastScan' in recovery:
             recovery['lastScan'] = {k:v for k,v in recovery['lastScan'].items() if k!='symbols'}
+    runtime = root.get('runtimeSnapshot',{})
+    sections = manifest.get('sections',{})
+    now = manifest.get('snapshotMs')
+    def age(stamp):
+        return round((now-stamp)/60000,2) if isinstance(now,int) and isinstance(stamp,int) and stamp<=now else None
+    steady = [g for g in moves.get('groups',[]) if g['scope']=='steady_session' and g['group']=='FOCUS']
+    complete = {str(g['minutes']):g['freshTechnical'] for g in steady}
+    if moves.get('status')!='ok':
+        status='partial_sources'
+    elif moves.get('steadySession',{}).get('status')!='matched':
+        status='unverified_session'
+    elif not any(complete.values()):
+        status='no_fresh_complete_session_windows'
+    else:
+        status='session_windows_present'
+    evidence=dict(status=status,lastScanAgeMinutes=age(runtime.get('lastScanMs')),
+                  latestMinuteAgeMinutes=age(sections.get('candles_1m',{}).get('latestMs')),
+                  latestTechnicalAgeMinutes=age(sections.get('technical',{}).get('latestMs')),
+                  freshSessionWindows=complete,r12Rows=sections.get('r12',{}).get('rows'),
+                  note='Window availability is not proof of predictive value. Empty R12 rows do not establish why no entries were recorded.')
     return dict(schema='scalp-radar-audit-packet-v1',manifest=root,detailManifest=manifest,
                 formulaAudit=formula,missedMoves=moves,recovery=recovery,
+                evidence=evidence,
                 notes=['Summary of the exact ZIP; raw price paths are not included.',
                        'Do not interpret missing or partial sections as zero events.'])
+
+
+def write_audit_packet(archive_path, output_path):
+    """Use the finished ZIP's stored replay; no second market scan or DB query."""
+    with zipfile.ZipFile(archive_path) as archive:
+        manifest=json.loads(archive.read('detail/manifest.json'))
+        move_file=manifest.get('missedMoves',{}).get('file')
+        if move_file and move_file in archive.namelist():
+            moves=json.loads(archive.read(move_file))
+            if moves.get('schema')!='scalp-radar-missed-moves-v1' or moves.get('snapshotMs')!=manifest['snapshotMs']:
+                raise ValueError('Stored missed-move audit does not match archive cutoff')
+        else:
+            moves=census(archive,manifest['sections'],manifest['snapshotMs'])
+        packet=audit_packet(archive,manifest,moves)
+    with Path(output_path).open('x',encoding='utf-8') as out:
+        json.dump(packet,out,indent=2,ensure_ascii=True)
+        out.write('\n')
+    return packet['evidence']
 
 
 if __name__=='__main__':
@@ -253,6 +291,11 @@ if __name__=='__main__':
     parser.add_argument('--packet',action='store_true',help='Include compact formula audit and runtime summary')
     parser.add_argument('--output',type=Path,help='Write new JSON file without overwriting an existing file')
     args=parser.parse_args()
+    if args.packet and args.output:
+        evidence=write_audit_packet(args.zip,args.output)
+        print('Audit saved: '+str(args.output.resolve()))
+        print('Audit evidence: '+evidence['status'])
+        raise SystemExit(0)
     with zipfile.ZipFile(args.zip) as archive:
         manifest=json.loads(archive.read('detail/manifest.json'))
         result=census(archive,manifest['sections'],manifest['snapshotMs'])
