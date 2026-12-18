@@ -4,20 +4,10 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from candle_recovery import valid_kline
 
-# Same symbol exceptions as research/python_wasp/universe_v3.py.
-GOLD={'XAUUSDT','XAUUSDUSDT','XAUTUSDT','PAXGUSDT'}
+from move_path import COST_PP, GOLD, HORIZONS, MINUTE, STATES, classify, path5
+
 EVENT_LIMIT=256
-MINUTE = 60_000
-TARGETS = (3, 5, 8, 10)
-HORIZONS = (15, 30, 60)
-
-
-def classify(symbol, contract, underlying):
-    if symbol in GOLD and contract in ('PERPETUAL', 'TRADIFI_PERPETUAL'):
-        return 'GOLD'
-    if contract == 'PERPETUAL' and underlying in ('COIN', 'CRYPTO'):
-        return 'CRYPTO'
-    return 'OTHER'
+TARGETS=(3,5,8,10)
 
 
 def path_outcome(bars, decision, horizon, freeze):
@@ -113,20 +103,36 @@ def portable_r08(db, runtime, freeze):
             opposite='DOWN' if side=='UP' else 'UP'
             base=bars[first][0]
             change=(bars[first+(h-1)*MINUTE][3]-base)*100*(1 if side=='UP' else -1)
+            profile=None
+            if result[side][5] is not None:
+                profile=path5([bars[first+i*MINUTE] for i in range(h)],side)
+                c[profile['state']]+=1
+                if profile['delayedNetPct'] is not None:
+                    c['delayedObserved']+=1
+                    c['delayedNetSum']+=profile['delayedNetPct']
+                    c['delayedPositive']+=int(profile['delayedNetPct']>0)
             c['endAt5']+=int(change>=5*base)
             c['touch5ThenNegative']+=int(result[side][5] is not None and change<0)
-            event['horizons'][str(h)]=dict(touchMinute=[minute_number(result[side][n]) for n in TARGETS],
+            event['horizons'][str(h)]=dict(path5=profile,touchMinute=[minute_number(result[side][n]) for n in TARGETS],
                 adverse3Minute=minute_number(result[opposite][3]),grossEndPct=round(float(change/base),6))
         events.append(event)
     summary=[]
     for (group,h),c in sorted(totals.items()):
+        if sum(c[key] for key in STATES)!=c['touch5']:
+            raise ValueError('5% state counts do not reconcile')
         summary.append(dict(group=group,horizon=h,total=c['total'],observed=c['observed'],
+            states5={key:c[key] for key in STATES},delayedObserved=c['delayedObserved'],
+            delayedPositive=c['delayedPositive'],
+            meanDelayedNetPct=round(c['delayedNetSum']/c['delayedObserved'],6) if c['delayedObserved'] else None,
             gapped=c['gapped'],pending=c['pending'],touch=[c[f'touch{n}'] for n in TARGETS],
             first=[c[f'first{n}'] for n in TARGETS],ambiguous=[c[f'ambiguous{n}'] for n in TARGETS],
             endAt5=c['endAt5'],touch5ThenNegative=c['touch5ThenNegative']))
     return dict(schema='r08-session-reach-v1',commit=runtime['commit'],sessionStartMs=start,
+                path5Version=1,confirmationCloses=2,delayMinutes=1,assumedCostPp=float(COST_PP),
                 fromMs=since,throughDecisionMs=end,freezeMs=freeze,eventLimit=EVENT_LIMIT,
                 truncated=len(found)>EVENT_LIMIT,targetsPct=list(TARGETS),summary=summary,events=events,
                 note='Newest R08 alerts in the session within 24h. FOCUS is crypto and gold. '
                      'Next whole minute open, full native paths, 1-based minutes. First excludes '
-                     'same-minute ties with adverse 3%. Observations can overlap. No actual fills.')
+                     'same-minute ties with adverse 3%. HELD requires two final consecutive closes '
+                     'at 5%. Delayed scenario uses the open one minute after confirmation and '
+                     'subtracts 0.20 percentage points at horizon. Observations can overlap. No actual fills.')

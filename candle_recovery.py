@@ -236,7 +236,7 @@ def source_identity(root):
     """Record the checked-out commit when available and hash runtime inputs."""
     root = Path(root)
     files = ('app.py', 'stream_engine.py', 'market_archive.py', 'candle_recovery.py',
-             'signals.py', 'scan_math.py', 'scan_worker.py')
+             'signals.py', 'scan_math.py', 'scan_worker.py', 'move_path.py')
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode() + b'\0' + (root / name).read_bytes())

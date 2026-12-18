@@ -95,6 +95,29 @@
   td::before{color:var(--dim)}
 }
 .asset-tag{display:inline-block;vertical-align:middle;margin-left:6px;padding:2px 5px;border:1px solid var(--stroke);border-radius:5px;font-size:9px;font-weight:750;color:var(--dim);white-space:nowrap}.asset-tag.equity{color:var(--cyan)}.asset-tag.commodity{color:var(--yellow)}.asset-tag.venue.binance{color:#b98c19}.asset-tag.venue.mexc{color:#4389ed}
+.move5{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:13px 15px;margin-bottom:16px}
+.move5-head,.move5-ctrl,.move5-stat,.move5-row{display:flex;align-items:center;gap:9px}
+.move5-head{justify-content:space-between;flex-wrap:wrap}
+.move5 h2{font-size:16px;letter-spacing:-.35px}
+.move5-ctrl{gap:3px;border:1px solid var(--stroke);border-radius:10px;padding:3px;background:var(--bg)}
+.move5 button{border:0;background:transparent;color:var(--dim);border-radius:7px;padding:7px 12px;font-weight:600;cursor:pointer}
+.move5 button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.move5-ctrl button[aria-pressed=true]{background:var(--soft);color:var(--cyan)}
+.move5-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:10px 0}
+.move5 .move5-stat{background:var(--soft);justify-content:space-between;text-align:left;font-size:12px;border:1px solid transparent;gap:4px}
+.move5-stat b{font-size:19px;color:var(--text);font-variant-numeric:tabular-nums}
+.move5 .move5-stat[aria-pressed=true],.move5-stat:hover{border-color:var(--cyan);color:var(--text)}
+.move5-stat:first-child b{color:var(--green)}
+.move5-list{max-height:222px;overflow:auto}
+.move5 .move5-row{width:100%;padding:10px 4px;border-radius:0;border-top:1px solid var(--stroke);font-size:12px;text-align:left;display:grid;grid-template-columns:minmax(140px,1.3fr) 1fr 1fr 1fr 1fr}
+.move5-row:hover{background:var(--soft)}
+.move5-row strong{color:var(--text);overflow-wrap:anywhere}
+.move5-row span{font-variant-numeric:tabular-nums}
+.move5-row .rise{color:var(--green)}.move5-row .fall{color:var(--red)}
+.move5-row .persist{color:var(--cyan)}
+.move5 p{line-height:1.5;font-size:12px;color:var(--dim)}
+.move5 .move5-note{font-size:11px;margin-top:6px}
+@media(max-width:740px){.move5{padding:11px}.move5 .move5-row{grid-template-columns:1fr 1fr;gap:5px 12px}.move5-row strong{grid-column:1/-1}.move5-stats{grid-template-columns:1fr 1fr}.move5 button{padding:7px 9px}.move5-head>div:first-child{flex:1 1 170px}}
 </style>
 </head>
 <body>
@@ -120,6 +143,19 @@
  <button class="tab down" data-category="POTENSI_TURUN"><div class="top"><span class="name">↘ Potensi Turun</span><span class="tiny">WATCH</span></div><div class="number" id="countPT">0</div><div class="bottom" id="topPT">Menunggu sinyal</div></button>
  <button class="tab done" data-category="SUDAH_TURUN"><div class="top"><span class="name">↓ Sudah Turun</span><span class="tiny">REACHED</span></div><div class="number" id="countST">0</div><div class="bottom" id="topST">Dari potensi turun</div></button>
 </div>
+<section class="move5" id="move5Panel" aria-labelledby="move5Title">
+  <div class="move5-head">
+    <div><h2 id="move5Title">Gerak 5% · Kripto &amp; emas</h2><p id="move5Coverage" role="status">Menunggu candle 1 menit…</p></div>
+    <div class="move5-ctrl" role="group" aria-label="Rentang pengamatan">
+      <button type="button" data-move-window="15" aria-pressed="false">15m</button>
+      <button type="button" data-move-window="30" aria-pressed="true">30m</button>
+      <button type="button" data-move-window="60" aria-pressed="false">60m</button>
+    </div>
+  </div>
+  <div class="move5-stats" id="move5States" role="group" aria-label="Filter status gerakan"></div>
+  <div class="move5-list" id="move5List"></div>
+  <p class="move5-note" id="move5Note">Diukur dari harga buka awal rentang. Bertahan jika dua candle 1 menit terakhir ditutup minimal 5% searah. Hanya observasi harga.</p>
+</section>
 <div class="movers"><strong>LIVE MOVE · 1M/5M</strong><div class="mover-items" id="liveMovers"><span class="tiny">Menunggu ticker live…</span></div></div>
 <div class="movers"><strong>⚡ HIGH MOVE · 1H</strong><div class="mover-items" id="movers"><span class="tiny">Memantau pergerakan…</span></div></div>
 <section>

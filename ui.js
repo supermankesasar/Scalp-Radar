@@ -38,6 +38,76 @@ function selectedEvent(row){const e=row.journeys||[];if(keys.includes(active))re
 function categorySwitch(c){active=c;document.querySelectorAll('[data-category]').forEach(z=>z.classList.toggle('active',z.dataset.category===c));$('allBtn').classList.toggle('active',c==='ALL');renderRows()}
 function addCell(tr,label,value,cls){const td=el('td',value,cls);td.dataset.label=label;tr.append(td);return td}
 function countPanels(rows){for(const [k,n,t] of [['POTENSI_NAIK','countPN','topPN'],['SUDAH_NAIK','countSN','topSN'],['POTENSI_TURUN','countPT','topPT'],['SUDAH_TURUN','countST','topST']]){const list=rows.filter(r=>r.categories?.includes(k));$(n).textContent=list.length;$(t).textContent=list.length?list.slice(0,3).map(r=>r.symbol.replace('USDT','')).join(' · '):k.startsWith('SUDAH')?'Belum ada yang mencapai target':'Belum ada sinyal'}}
+// Native minute observations are independent of the ranked R08 watchlist.
+const moveLabels={HELD:'Bertahan',FADED:'Mereda',BRIEF:'Tutup singkat',WICK_ONLY:'Hanya sentuh'};
+const moveNotes={
+ HELD:'Dua candle 1 menit terakhir ditutup minimal 5% searah.',
+ FADED:'Pernah bertahan dua penutupan beruntun, tetapi dua penutupan terakhir tidak lagi memenuhi syarat.',
+ BRIEF:'Ada penutupan di 5% atau lebih, belum pernah dua kali beruntun.',
+ WICK_ONLY:'Harga menyentuh 5% tanpa satu pun penutupan di ambang itu.'
+};
+let moveWindow=30,moveFilter=null,moveReport=null,moveRequest=null;
+function renderMove5(){
+ const d=moveReport,stats=$('move5States'),list=$('move5List');
+ list.replaceChildren();
+ const note=moveFilter?moveNotes[moveFilter]:'Bertahan jika dua penutupan 1 menit terakhir tetap di ambang 5% atau lebih. Pilih status untuk menyaring.';
+ $('move5Note').textContent=note+' Acuan harga buka awal rentang. Observasi harga saja.';
+ for(const [key,label] of Object.entries(moveLabels)){
+  let b=stats.querySelector('[data-state="'+key+'"]');
+  if(!b){
+   b=el('button',label,'move5-stat');b.type='button';b.dataset.state=key;b.title=moveNotes[key];
+   b.append(el('b','–'));b.addEventListener('click',()=>{moveFilter=moveFilter===key?null:key;renderMove5()});
+   stats.append(b);
+  }
+  b.setAttribute('aria-pressed',String(moveFilter===key));
+  b.querySelector('b').textContent=d?.ready?String(d.counts[key]):'–';
+ }
+ if(!d)return;
+ if(!d.ready){list.append(el('p','Belum ada rentang dengan data lengkap.'));return}
+ const matches=d.moves.filter(row=>!moveFilter||row.state===moveFilter);
+ if(!matches.length){list.append(el('p',moveFilter?'Tidak ada gerakan dengan status ini.':'Belum ada pergerakan 5% pada data lengkap.'));return}
+ for(const row of matches){
+  const up=row.side==='UP',sign=up?1:-1,b=el('button',undefined,'move5-row');b.type='button';
+  b.append(el('strong',row.symbol+' '+(up?'↑':'↓')),
+           el('span',moveLabels[row.state],row.state==='HELD'?'persist':''),
+           el('span',(up?'Puncak ':'Dasar ')+pc(sign*row.peakPct),up?'rise':'fall'),
+           el('span','Tutup '+pc(sign*row.endPct),sign*row.endPct>=0?'rise':'fall'),
+           el('span',row.closes+' tutup · '+row.longestRun+' beruntun'));
+  b.title='Buka '+px(Number(row.reference))+' · Tutup '+px(Number(row.last))+' · Sentuh pertama menit ke-'+row.touchMinute+' · Lihat detail '+row.symbol;
+  b.addEventListener('click',()=>openDetail(row.symbol));list.append(b);
+ }
+}
+async function pollMove5(){
+ if(moveRequest||document.hidden)return;
+ const ctl=new AbortController(),mins=moveWindow;
+ moveRequest=ctl;
+ const timer=setTimeout(()=>ctl.abort(),8000);
+ try{
+  const res=await fetch('/api/movement/held?minutes='+mins,{cache:'no-store',signal:ctl.signal});
+  if(!res.ok)throw Error('unavailable');
+  const d=await res.json();if(moveRequest!==ctl)return;
+  if(!d.enabled){moveReport=null;$('move5Coverage').textContent='Pemantauan candle live tidak aktif.'}
+  else{
+   if(d.minutes!==mins||!Number.isFinite(d.cutoffMs)||d.observedMs-d.cutoffMs>75000||!Array.isArray(d.moves))throw Error('invalid window');
+   moveReport=d;
+   const time=new Date(d.cutoffMs+1).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'});
+   $('move5Coverage').textContent=time+' WIB · '+d.ready+'/'+d.focus+' pair lengkap · '+d.touchedSymbols+' pair menyentuh 5%';
+  }
+  renderMove5();
+ }catch(e){
+  if(moveRequest===ctl){moveReport=null;renderMove5();$('move5Coverage').textContent='Data gerak 5% belum tersedia.'}
+ }finally{clearTimeout(timer);if(moveRequest===ctl)moveRequest=null}
+}
+if($('move5Panel')){
+ const options=document.querySelectorAll('[data-move-window]');
+ options.forEach(b=>b.addEventListener('click',()=>{
+  moveWindow=Number(b.dataset.moveWindow);moveRequest?.abort();moveRequest=null;moveReport=null;moveFilter=null;
+  options.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  $('move5Coverage').textContent='Memuat '+moveWindow+' menit…';renderMove5();pollMove5();
+ }));
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollMove5()});
+ renderMove5();pollMove5();setInterval(pollMove5,15000);
+}
 let moveBusy=false;
 async function pollMovement(){
  if(moveBusy)return;moveBusy=true;const node=$('liveMovers');if(!node){moveBusy=false;return}

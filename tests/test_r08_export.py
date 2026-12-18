@@ -54,6 +54,11 @@ class PortableTests(unittest.TestCase):
             self.assertEqual(event['horizons']['60'],'pending')
             self.assertEqual(data['summary'][0]['ambiguous'],[1,1,0,0])
             self.assertEqual(data['summary'][0]['touch5ThenNegative'],1)
+            self.assertEqual(data['path5Version'],1)
+            self.assertEqual(data['summary'][0]['states5']['WICK_ONLY'],1)
+            self.assertEqual(event['horizons']['15']['path5']['state'],'WICK_ONLY')
+            self.assertEqual(data['summary'][0]['delayedObserved'],0)
+            self.assertIsNone(data['summary'][0]['meanDelayedNetPct'])
             self.assertEqual(data['summary'][0]['first'],[0]*4)
             with self.assertRaises(ValueError):
                 portable_r08(db,dict(self.runtime,matchingProcessStart=False),self.freeze)

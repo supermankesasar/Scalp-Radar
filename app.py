@@ -23,6 +23,7 @@ from research_history import ResearchHistory
 from market_archive import MarketArchive, crypto_universe, usdt_perpetual_metadata
 from scan_worker import compute_full_scan,evaluate_scan_features
 from stream_engine import StreamEngine, LIMIT as WS_LIMIT, TF as WS_TF, close_at
+from move_path import MoveWatch, HORIZONS as MOVE_HORIZONS
 from stream_research import StreamResearch
 from research_r10 import ResearchR10
 from radar_r11 import RadarR11
@@ -64,6 +65,7 @@ PUBLISHER = None
 ADAPTIVE_DEPTH = None
 PUBLISH_PORT = None
 RECOVERY_AUDIT = None
+MOVE_WATCH = MoveWatch()
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
 MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','XAGUSDT','PAXGUSDT','XAUTUSDT')
@@ -283,6 +285,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     available=set(metadata)
     if STREAM is not None:
         STREAM.set_symbols(available)
+        MOVE_WATCH.set_market(metadata)
         listings={}
         for item in exchange.get('symbols',[]):
             try:
@@ -909,6 +912,13 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200,json.dumps(R10.status() if R10 else {'enabled':False}).encode(),'application/json')
         elif route.path == '/api/majors':
             result=STREAM.major_status(MAJOR_SYMBOLS) if STREAM is not None else {'enabled':False,'rows':[]}
+            self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/movement/held':
+            values=parse_qs(route.query,keep_blank_values=True).get('minutes',['30'])
+            if len(values)!=1 or values[0] not in {str(h) for h in MOVE_HORIZONS}:
+                self._reply(400,b'{"error":"minutes must be 15, 30 or 60"}','application/json')
+                return
+            result=MOVE_WATCH.snapshot(STREAM,int(values[0]))
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/movement':
             result=STREAM.movement_status() if STREAM is not None else {'enabled':False}

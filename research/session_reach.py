@@ -15,6 +15,7 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from candle_recovery import valid_kline
+from move_path import path5, STATES, COST_PP
 from r08_session import MINUTE, TARGETS, HORIZONS, classify, path_outcome, tally
 
 
@@ -68,6 +69,7 @@ def followup(public, events, prices, freeze):
             for side in ('UP','DOWN'):
                 c=Counter()
                 endpoints=[]
+                delayed=[]
                 for symbol,decision,direction in events:
                     if side!=direction:
                         continue
@@ -81,15 +83,24 @@ def followup(public, events, prices, freeze):
                         endpoints.append(change/start)
                         c['endAt5']+=int(change>=5*start)
                         c['reversed5']+=int(outcome[side][5] is not None and change<0)
+                        if outcome[side][5] is not None:
+                            profile=path5([data[symbol][first+i*MINUTE] for i in range(h)],side)
+                            c[profile['state']]+=1
+                            if profile['delayedNetPct'] is not None:
+                                delayed.append(profile['delayedNetPct'])
                 if c['gapped']:
                     raise ValueError('incomplete follow-up path')
                 cells.append(dict(asOfMs=at,horizon=h,side=side,total=c['total'],observed=c['observed'],
+                                  states5={k:c[k] for k in STATES},delayedObserved=len(delayed),
+                                  delayedPositive=sum(v>0 for v in delayed),
+                                  meanDelayedNetPct=round(sum(delayed)/len(delayed),6) if delayed else None,
                                   pending=c['pending'],touch=[c[f'touch{i}'] for i in TARGETS],
                                   endAt5=c['endAt5'],touch5ThenNegative=c['reversed5'],
                                   meanGrossEndPct=round(float(sum(endpoints)/len(endpoints)),6) if endpoints else None,
                                   first=[c[f'first{i}'] for i in TARGETS],
                                   ambiguous=[c[f'ambiguous{i}'] for i in TARGETS]))
     return dict(symbols=len(wanted),events=len(events),rows=sum(map(len,data.values())),
+                path5Version=1,confirmationCloses=2,delayMinutes=1,assumedCostPp=float(COST_PP),
                 overlappingOpenHighLow=overlap,rowsSha256=digest.hexdigest(),cells=cells,
                 source='Binance USD-M 1m refetch, after decisions. Research only. No DB writes.')
 
