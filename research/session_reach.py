@@ -15,60 +15,7 @@ from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from candle_recovery import valid_kline
-from research.python_wasp.universe_v3 import GOLD
-
-MINUTE = 60_000
-TARGETS = (3, 5, 8, 10)
-HORIZONS = (15, 30, 60)
-
-
-def classify(symbol, contract, underlying):
-    if symbol in GOLD and contract in ('PERPETUAL', 'TRADIFI_PERPETUAL'):
-        return 'GOLD'
-    if contract == 'PERPETUAL' and underlying in ('COIN', 'CRYPTO'):
-        return 'CRYPTO'
-    return 'OTHER'
-
-
-def path_outcome(bars, decision, horizon, freeze):
-    # Start with the next complete minute. Never use high/low of the decision bar.
-    first = (decision // MINUTE + 1) * MINUTE
-    if first + horizon * MINUTE - 1 > freeze:
-        return 'pending'
-    path = [bars.get(first+i*MINUTE) for i in range(horizon)]
-    if None in path:
-        return 'gapped'
-    base = path[0][0]
-    hits = {}
-    for direction, col, sign in (('UP', 1, 1), ('DOWN', 2, -1)):
-        # Integer percent comparisons on Decimal prices include exact touches.
-        distances = [(bar[col]-base)*sign*100 for bar in path]
-        hits[direction] = {target: next((i for i,d in enumerate(distances) if d >= base*target), None)
-                           for target in TARGETS}
-    return hits
-
-
-def tally(counts, result, direction):
-    counts['total'] += 1
-    if isinstance(result, str):
-        counts[result] += 1
-        return
-    counts['observed'] += 1
-    for target in TARGETS:
-        if direction == 'ANY':
-            if any(result[d][target] is not None for d in ('UP','DOWN')):
-                counts[f'touch{target}'] += 1
-            continue
-        hit = result[direction][target]
-        adverse = result['DOWN' if direction=='UP' else 'UP'][3]
-        if hit is not None:
-            counts[f'touch{target}'] += 1
-            if adverse is None or hit < adverse:
-                counts[f'first{target}'] += 1
-            elif hit == adverse:
-                counts[f'ambiguous{target}'] += 1
-            else:
-                counts[f'adverseBefore{target}'] += 1
+from r08_session import MINUTE, TARGETS, HORIZONS, classify, path_outcome, tally
 
 
 def fetch_public(events, freeze):

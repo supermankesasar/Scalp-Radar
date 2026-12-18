@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from database_location import existing_database,configured
 from candle_recovery import AUDIT_SCHEMA, AUDIT_LIMIT
+from r08_session import portable_r08
 ROOT=Path(__file__).resolve().parent
 MAX_ZIP=9*1024*1024
 QUERY_SECONDS=8
@@ -286,6 +287,12 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                 optional_errors[name]=str(exc);return None
         specs=[('scan_live_cycles',288),('r111_cycles',360),('r11_cycles',360),('r10_cycles',720),('r111_moves',2000),
                ('r111_events',1500),('r11_events',1000),('r111_ready',1500),('r111_outcomes',1500),('r11_ready',1000),('r11_outcomes',1000)]
+        reach=None
+        if (daily_only and not coin and runtime_info.get('matchingProcessStart')
+                and runtime_info.get('lastScanMs') and runtime_info.get('commit')
+                and {'events','research_snapshots','market_observations'}<=tables):
+            # Compute once from the frozen read transaction, even across size retries.
+            reach=optional('r08-session-reach.json',lambda:portable_r08(db,runtime_info,now))
         def write(scale):
             manifest={'schema':summary['schema'],'snapshotMs':now,'detailLimits':{},'coin':coin,'hours':hours if coin else None,
                 'note':'Not a restorable backup. Per-coin continuity is computed from all stored aligned candle timestamps, not the raw sample. Recent window ends at the last expected closed candle. Unknown listing dates/delisting can affect missing counts. Raw optional details are not representative.'}
@@ -349,6 +356,14 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                             z.writestr('sample_candles.csv',data)
                             manifest['rawSample']={'symbols':symbols,'fromMs':start,'toMs':now}
                 manifest['runtimeSnapshot']=runtime_info
+                if reach is not None:
+                    block=reach if scale>=.5 else dict(reach,events=[],eventsOmittedForSize=True)
+                    json_write(z,'r08-session-reach.json',block)
+                    manifest['r08SessionReach']={'eventsIncluded':len(block['events']),
+                        'eventsAnalyzed':len(reach['events']),'truncated':reach['truncated']}
+                elif daily_only and not coin:
+                    manifest['r08SessionReach']={'unavailable':optional_errors.get(
+                        'r08-session-reach.json','requires matching runtime, completed scan, commit and R08 archive tables')}
                 for name,data in runtime_files.items():
                     if name=='candle-recovery-session.json':
                         if scale<.5 and data.get('lastScan'):
