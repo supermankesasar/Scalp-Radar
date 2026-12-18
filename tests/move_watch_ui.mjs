@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const html=read('index.html'), js=read('ui.js');
 class Element{
- constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.attrs={};this.textContent='';}
+ constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.attrs={};this.textContent='';this.style={};}
  append(...nodes){this.children.push(...nodes)}
  replaceChildren(){this.children=[]}
  setAttribute(k,v){this.attrs[k]=v}
@@ -51,6 +51,8 @@ faded.click();assert.equal(ids.move5List.children.length,1);
 const row=ids.move5List.children[0];
 assert.match(row.children[2].textContent,/-7.00%/);
 assert.match(row.children[3].textContent,/\+2.00%/);
+assert.match(row.children[5].className,/reversal/);
+assert.match(row.children[5].children[1].textContent,/Berbalik/);
 row.click();assert.equal(selected,'AAA1USDT');
 faded.click();assert.equal(ids.move5List.children.length,2);
 const poll=callback();requests[2].resolve({ok:false});await poll;
