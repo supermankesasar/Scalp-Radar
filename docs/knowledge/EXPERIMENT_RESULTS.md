@@ -1,5 +1,9 @@
 # Experiment Results — preserve failures and denominators
 
+## 18 Dec 2026 — per-session price paths
+
+`fec3f80` recorded 93.059% successful opportunities after 15 minutes including reuse, 75.8652% at the first pass across seven retained transitions. Of 41 R08 events in the crypto/gold subset, one touched 5% within 30 minutes on subsequent public data. Zero ended 5% ahead. No 5% directional touch on the R12 focus paths complete in the original local archive. The denominators and source windows differ. The 90-bar held-final replay checks timing logic only. [Handoff 18 Desember](HANDOFF_2026-12-18.md) preserves all counts and caveats.
+
 ## 17 Dec evening — negative live result and fresh replay
 
 530 Windows scans, 31.5551% successful overall and 32.9294% after the first 15 minutes. Latest 15 minutes 27.8541%. Offline startup reconstruction found zero complete 5m windows despite 97.56% of native slots available. New candidate passed 172 local tests and 24/24 expected outcomes across 6,570 fresh native candles. [Methods, data and limitations](LIVE_RECOVERY_2026-12-17.md).

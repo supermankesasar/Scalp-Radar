@@ -1,6 +1,8 @@
 # 17 Dec 2026 evening — Windows recovery audit and next candidate
 
-**Lanjut dari sini.** Versi `9672ca6` gagal memenuhi kebutuhan coverage. Uji versi lama sudah selesai. Kode pengganti [`fec3f80`](https://github.com/supermankesasar/Scalp-Radar/commit/fec3f800e4563f473dfa42d2030c13b1a9c32a87) lulus tes otomatis. Yang masih perlu diukur adalah coverage live di Windows dengan versi pengganti. Seluruh hasil negatif tetap berlaku. [Panduan uji di PC](#next-measurement).
+**Pembaruan 18 Desember.** [Handoff 18 Desember](HANDOFF_2026-12-18.md) memuat hasil uji pengganti `fec3f80`. Petunjuk menjalankan versi tersebut di bawah ini sudah selesai dilaksanakan. Lanjutkan dari checkpoint 18 Desember.
+
+**Catatan 17 Desember.** Versi `9672ca6` gagal memenuhi kebutuhan coverage. Uji versi lama sudah selesai. Kode pengganti [`fec3f80`](https://github.com/supermankesasar/Scalp-Radar/commit/fec3f800e4563f473dfa42d2030c13b1a9c32a87) lulus tes otomatis. Yang masih perlu diukur adalah coverage live di Windows dengan versi pengganti. Seluruh hasil negatif tetap berlaku. [Panduan uji di PC](#next-measurement).
 
 ## Provenance and decision
 

@@ -1,6 +1,6 @@
-# Current handoff — 17 December 2026 — Windows recovery
+# Current handoff — 18 December 2026 — recovery and session outcomes
 
-**Read first.** [Windows recovery result and tested replacement `fec3f80`](LIVE_RECOVERY_2026-12-17.md). All six CI jobs passed. Only the new version needs a targeted live coverage trial. The previous `9672ca6` trial reached 32.9294% after excluding the first 15 minutes. No further collection of that version is needed.
+**Current.** [Handoff 18 Desember](HANDOFF_2026-12-18.md). The 18 Dec trial of `fec3f80` is complete. Review `8510b30` for held finals and `ec50458` for portable R08 evidence. No manual rerun requested. Measure the new engine on the next normal session. Keep all older negative results.
 
 **Earlier checkpoint.** [17 Dec native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md) and the [prior handoff](HANDOFF_2026-12-17.md). Main unchanged.
 

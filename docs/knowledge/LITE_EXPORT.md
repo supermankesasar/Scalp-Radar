@@ -1,5 +1,11 @@
 # Lite export and per-coin continuity (26 Nov 2026)
 
+## 18 Dec 2026 — portable R08 session evidence
+
+Daily LITE for all symbols includes `r08-session-reach.json` when a matched heartbeat, completed audit, commit and requisite tables are available. The query runs once per frozen ZIP snapshot. It reads up to 256 newest R08_MULTI_CORE events from this process within the last 24 hours through the audited decision cutoff, preserving the older-session exclusion on baseline time. It uses the original research snapshot at the baseline available by decision time. Unknown metadata stays UNKNOWN. The report is independent of the legacy rolling summary. It never fetches later public prices or writes to the live DB.
+
+Read `manifest.r08SessionReach` first. Check `unavailable`, `truncated`, `eventsAnalyzed`, and `eventsIncluded`. A small ZIP retry below half scale can drop event details while retaining the aggregate. Coin exports retain their existing scope. Details include decision time, reference open and 15/30/60 minute paths. See [Handoff 18 Desember](HANDOFF_2026-12-18.md) and [field definitions](DATA_DICTIONARY.md).
+
 ## 17 Dec evening — stable runtime snapshot
 
 Capture the audit, heartbeat and bounded runtime log before SQL. Reuse those bytes across ZIP retries. `manifest.runtimeSnapshot` identifies the session, source commit, last observed scan and process start comparison when available. Future or mismatched runtime details are flagged in `omittedDetails`. A rolling 24-hour summary can still mix versions. [Observed failure and fix](LIVE_RECOVERY_2026-12-17.md).

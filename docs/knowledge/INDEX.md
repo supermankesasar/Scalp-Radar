@@ -1,6 +1,6 @@
 # Scalp Radar — Knowledge Base Index
 
-**Latest checkpoint, 17 Dec evening.** [Windows 530-scan audit and recovery build `fec3f80`](LIVE_RECOVERY_2026-12-17.md). Six CI jobs passed. A fresh Windows coverage measurement is pending. Keep main unchanged.
+**Latest checkpoint.** [Handoff 18 Desember](HANDOFF_2026-12-18.md). The 172-scan trial is complete. Start here for the native recovery changes, first-pass coverage, R08/R12 target study and portable daily ZIP. Stay on draft PR #26. No repeat of the 17–18 Dec trials is needed.
 
 **Earlier checkpoint.** [17 Dec native 5m recovery and session audit](CANDLE_RECOVERY_2026-12-17.md). The [17 Dec baseline](HANDOFF_2026-12-17.md) preserves prior evidence and responsibilities.
 

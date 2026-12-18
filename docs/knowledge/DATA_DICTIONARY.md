@@ -1,5 +1,12 @@
 # Data Dictionary — meaning, provenance, and missingness
 
+## 18 Dec 2026 — receipt and outcome conventions
+
+- `firstScanByClose` keeps at most 64 first observations of distinct increasing 5m cutoffs. `ageMs` measures time from the last millisecond of the candle. `afterLaunch` excludes an inherited cutoff. `scanHistory` remains the latest 64 individual scan summaries.
+- `ws_held` is the internal origin for a validated final received before local close, made available later. Scanner rows use `websocket_held`. `HELD` appears in 5m status without a normal receipt. `heldReceiptMs` and `heldAvailableMs` retain both clocks. A subsequent normal packet may supply a separate TIMELY or LATE receipt. `beforeLocalClose` includes ineligible packets. Counters track held, heldDuplicate, heldConflict, heldReleased, heldSuperseded and heldExpired.
+- `r08-session-reach-v1` uses price changes in percent and one-based touch minutes ordered by `targetsPct`. A null touch means no hit in an observed horizon. `gapped` and `pending` are unscored. `first` counts target strictly before adverse 3% or target alone. `ambiguous` is a same-minute tie. `endAt5` and `touch5ThenNegative` distinguish touching from ending at the target. The horizon endpoint uses directional gross price change without costs.
+- [Handoff 18 Desember](HANDOFF_2026-12-18.md) includes source bounds, group definitions and prior negative evidence.
+
 ## 17 Dec evening — additive recovery fields
 
 `successful` includes reused publications. `readyAll` counts complete core windows. `wsFinalCounters` counts received finals by timeframe, including `beforeLocalClose`, `timely`, `late`, `duplicate` and selected `invalid` cases. `recoveryDispatch` records weight reservations and starts by interval, pacing mode and deferrals across recovery workers. `repairTotals` still describes 5m attempts. The open kline fast path no longer increments the global message count. [Details](LIVE_RECOVERY_2026-12-17.md).

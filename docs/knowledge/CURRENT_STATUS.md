@@ -1,5 +1,9 @@
 # Current Status — verified from main on 2026-11-26
 
+## 18 Dec 2026 — recovery timing and session outcomes
+
+The Windows run on `fec3f80` is closed. Candidate `ec50458` includes the `8510b30` runtime and a portable session report for daily LITE. Live improvement at the first scan remains unverified. No formula promotion. See [Handoff 18 Desember](HANDOFF_2026-12-18.md).
+
 ## 17 Dec evening — Windows trial completed
 
 `9672ca6` reached 129,780 / 411,280 successes including reuse, 31.5551% overall. The candidate `fec3f80` on PR26 changes startup restore, recovery scheduling, WS isolation and export timing. All six CI jobs passed. Its live coverage remains unknown. [Evidence and next steps](LIVE_RECOVERY_2026-12-17.md).

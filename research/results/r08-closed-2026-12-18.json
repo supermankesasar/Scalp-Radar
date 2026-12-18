@@ -1,0 +1,373 @@
+{
+  "symbols": 37,
+  "events": 41,
+  "rows": 2329,
+  "overlappingOpenHighLow": 1568,
+  "rowsSha256": "289a76be3af989c23f2323b6b63fede14d9b03c54665b9365899d08bb7b8c2f3",
+  "cells": [
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 15,
+      "side": "UP",
+      "total": 21,
+      "observed": 20,
+      "pending": 1,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": -0.08418,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 15,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 16,
+      "pending": 4,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.244435,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 30,
+      "side": "UP",
+      "total": 21,
+      "observed": 16,
+      "pending": 5,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.082934,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 30,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 16,
+      "pending": 4,
+      "touch": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.220742,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 60,
+      "side": "UP",
+      "total": 21,
+      "observed": 8,
+      "pending": 13,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": -0.351617,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797559718062,
+      "horizon": 60,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 8,
+      "pending": 12,
+      "touch": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.272942,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 15,
+      "side": "UP",
+      "total": 21,
+      "observed": 21,
+      "pending": 0,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.009953,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 15,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 20,
+      "pending": 0,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.28809,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 30,
+      "side": "UP",
+      "total": 21,
+      "observed": 21,
+      "pending": 0,
+      "touch": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 1,
+      "meanGrossEndPct": -0.214417,
+      "first": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 30,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 20,
+      "pending": 0,
+      "touch": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.362635,
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 60,
+      "side": "UP",
+      "total": 21,
+      "observed": 21,
+      "pending": 0,
+      "touch": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 1,
+      "meanGrossEndPct": -0.316102,
+      "first": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "asOfMs": 1797563099999,
+      "horizon": 60,
+      "side": "DOWN",
+      "total": 20,
+      "observed": 20,
+      "pending": 0,
+      "touch": [
+        3,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0,
+      "meanGrossEndPct": 0.837096,
+      "first": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "source": "Binance USD-M 1m refetch, after decisions. Research only. No DB writes.",
+  "sourceCommit": "fec3f800e4563f473dfa42d2030c13b1a9c32a87",
+  "sessionStartMs": 1797553920294,
+  "zipSha256": "201b5aafcea2269dce433b309a7c6005a08f14d46fcba9c5fbb91292aa71cd46",
+  "priceThroughMs": 1797563099999,
+  "previousThroughMs": 1797561959999,
+  "extraBars": 80,
+  "previousRowsSha256": "5043a820890c31dedc22fbd1e7b72525b960ed33d8cfcfbfd983b2cd72eb929f",
+  "targetsPct": [
+    3,
+    5,
+    8,
+    10
+  ],
+  "adversePct": 3,
+  "scope": "Same 41 alerts, same 37 crypto/gold symbols. New closed public 1m rows appended to the earlier follow-up only. No database writes or extra signals. Horizon starts at the next full minute open."
+}

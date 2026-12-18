@@ -1,5 +1,9 @@
 # Decision Log — versioned, with reasons
 
+## 18 Dec 2026 — retain the recovery gain and measure the first scan
+
+Keep the 776-symbol denominator. Measure new 5m cutoffs separately from reuse. Hold validated finals within a two-second bound, release only after the local clock reaches the exchange event, and keep the 1m receipt gate strict. Archive recent native minutes even when the current minute is missing. Include compact R08 outcomes in the daily export so another chat can work without the DB. Keep R08 unchanged and R12 in shadow. No release or dedicated repeat trial. See [Handoff 18 Desember](HANDOFF_2026-12-18.md).
+
 ## 17 Dec evening — reject the previous recovery build for release
 
 Treat simultaneous 5m and 15m gaps as an operational blocker. Restore partial 5m windows at startup, isolate WS 5m, bound concurrent repairs using observed weight, retain all symbols, and freeze the session before SQL. No main merge or signal changes. [Rationale and limitations](LIVE_RECOVERY_2026-12-17.md).

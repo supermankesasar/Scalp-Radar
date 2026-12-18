@@ -1,5 +1,9 @@
 # Known Issues, limitations and conflicts
 
+## 18 Dec 2026 — delayed recovery at close
+
+The final 750/776 readiness on `fec3f80` hides 4,121/5,432 successes on seven witnessed first passes. Three groups of 120 late 5m packets suggest checking shard timing. Early arrivals were discarded before recording E. Individual causes and recoverable share are unknown. No live evidence yet for held finals. A 1m hole invalidates a whole future path. R08 target touches can reverse before the deadline. See [Handoff 18 Desember](HANDOFF_2026-12-18.md).
+
 ## 17 Dec evening — coverage and export timing
 
 The `170559` export mixed a pre-start DB snapshot with an eight-scan audit. Use the reconciled 530-cycle result. The new candidate freezes files early and reports unmatched starts. Verify dispatch pressure, possible early WS rejections, late finals, and concurrent missing timeframes on fresh data. [Evidence](LIVE_RECOVERY_2026-12-17.md).
