@@ -1,4 +1,4 @@
-"""Join the exported session to its later local snapshot and read-only cycle ledger."""
+"""Reconcile the session with a read-only ledger, optionally frozen at ZIP creation."""
 import argparse
 import csv
 import hashlib
@@ -25,13 +25,42 @@ def summarize(rows):
                 firstMissing=dict(missing), successfulPct=round(100*totals['successful']/totals['universe'], 4))
 
 
+def first_pass(history, session):
+    # Earlier builds retained only the most recent 64 scans. Their first
+    # cutoff can be left-truncated, so require a witnessed transition.
+    if 'firstScanByClose' in session:
+        rows=[v for v in session['firstScanByClose'] if v['afterLaunch']]
+        method='direct'
+    else:
+        rows=[v for prev,v in zip(history,history[1:])
+              if v['cutoffMs']-prev['cutoffMs']==300000 and v['cutoffMs']>=session['startedMs']]
+        method='adjacent transitions only'
+    if not rows:
+        return None
+    total=sum(v['denominator'] for v in rows)
+    successes=sum(v['successful'] for v in rows)
+    return dict(method=method,closes=len(rows),opportunities=total,successful=successes,
+                successfulPct=round(100*successes/total,4),
+                passes=[dict(cutoffMs=v['cutoffMs'],ageMs=v['observedMs']-v['cutoffMs'],
+                             successful=v['successful'],denominator=v['denominator'],
+                             readyByTf=v['readyByTf'],wsFinal5m=v['wsFinal5m']) for v in rows])
+
+
 def audit(archive, snapshot, database, cycles=None):
     with zipfile.ZipFile(archive) as z:
         if z.testzip() is not None:
             raise ValueError('invalid ZIP CRC')
         manifest = json.loads(z.read('manifest.json'))
-        initial = json.loads(z.read('candle-recovery-session.json'))
-    raw = snapshot.read_bytes()
+        frozen = z.read('candle-recovery-session.json')
+        initial = json.loads(frozen)
+    raw = snapshot.read_bytes() if snapshot else frozen
+    if snapshot is None:
+        runtime=manifest['runtimeSnapshot']
+        if (runtime['sessionId']!=initial['sessionId'] or runtime['commit']!=initial['source']['commit']
+                or runtime['sessionStartMs']!=initial['startedMs'] or not runtime['matchingProcessStart']
+                or runtime['lastScanMs']!=initial['lastScan']['observedMs']
+                or runtime['lastScanMs']>manifest['snapshotMs']):
+            raise ValueError('mismatched ZIP runtime')
     current = json.loads(raw)
     for key in ('sessionId', 'source', 'startedMs', 'schema'):
         if initial[key] != current[key]:
@@ -47,7 +76,8 @@ def audit(archive, snapshot, database, cycles=None):
             (since, last['observedMs']))]
     full = summarize(rows)
     if (len(rows) != current['scans'] or full['universe'] != current['opportunities'] or
-            full['universe'] - full['cacheSkipped'] != current['readyAll']):
+            full['universe'] - full['cacheSkipped'] != current['readyAll'] or
+            full['successful'] != current.get('successful',full['successful'])):
         raise ValueError('incomplete ledger or mismatched session')
     history = current['scanHistory']
     if len(history) + current['scanHistoryOmitted'] != len(rows):
@@ -63,11 +93,11 @@ def audit(archive, snapshot, database, cycles=None):
         with cycles.open('x',encoding='utf-8',newline='') as out:
             writer=csv.writer(out,lineterminator='\n')
             writer.writerow([*fields,*('firstMissing_'+tf for tf in tfs),'cutoffMs','observedMs',
-                             *('ready_'+tf for tf in tfs),'wsTimely5m','wsLate5m','wsMissing5m'])
+                             *('ready_'+tf for tf in tfs),'wsTimely5m','wsLate5m','wsMissing5m','wsHeld5m'])
             for r,h in zip(rows,[None]*(len(rows)-len(history))+history):
                 miss=r['phaseMetrics']['cacheFirstMissingTf']
                 tail=([h['cutoffMs'],h['observedMs'],*(h['readyByTf'].get(tf,0) for tf in tfs),
-                       *(h['wsFinal5m'].get(k,0) for k in ('TIMELY','LATE','MISSING'))] if h else [None]*9)
+                       *(h['wsFinal5m'].get(k,0) for k in ('TIMELY','LATE','MISSING','HELD'))] if h else [None]*10)
                 writer.writerow([*(r[k] for k in fields),*(miss.get(tf,0) for tf in tfs),*tail])
     closes = {h['cutoffMs']: h for h in history}
     ws = Counter()
@@ -80,6 +110,8 @@ def audit(archive, snapshot, database, cycles=None):
                           'missingNewest': sum(v['latestMissing'] == v['end'] for v in items)}
     return {
         'zip': archive.name, 'zipSha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+        'frozen':snapshot is None,'firstPass5m':first_pass(history,current),
+        'wsFinalCounters':current.get('wsFinalCounters'),'recoveryDispatch':current.get('recoveryDispatch'),
         'zipSnapshotMs': manifest['snapshotMs'], 'zipAuditScans': initial['scans'],
         'zipAuditOpportunities': initial['opportunities'], 'zipAuditReady': initial['readyAll'],
         'zipAuditLastMs': initial['lastScan']['observedMs'], 'sessionStartMs': since,
@@ -97,7 +129,8 @@ def audit(archive, snapshot, database, cycles=None):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('archive', 'snapshot', 'database'):
-        p.add_argument(name, type=Path)
+    p.add_argument('archive',type=Path)
+    p.add_argument('snapshot',type=Path,nargs='?',help='Omit for the frozen ZIP session')
+    p.add_argument('database',type=Path)
     p.add_argument('--cycles',type=Path,help='new aggregate CSV path, never overwritten')
     print(json.dumps(audit(**vars(p.parse_args())), indent=2, sort_keys=True))

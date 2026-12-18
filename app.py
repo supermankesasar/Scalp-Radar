@@ -444,7 +444,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
         'v2Breakdown':evaluation['v2'], 'liveFilter':LIVE_FILTER,
         'minuteError':minute_error, 'contextError':context_error,
         'r08Breakdown':evaluation['r08'], 'r09Breakdown':hybrid,
-        'candleSource':'websocket' if STREAM is not None and STREAM.receipt(symbol,'5m',i5['time']) is not None else 'rest',
+        'candleSource':STREAM.candle_source(symbol,'5m',i5['time']) if cache_only else 'rest',
         'volumePhase':evaluation['volumePhase'], 'vwapDistanceATR':evaluation['vwapDistanceATR'],
         'computedAt':int(time.time()*1000),
         'cpuCalcMs':result['calcMs'],'cpuElapsedMs':cpu_elapsed,'cpuFallback':cpu_fallback,

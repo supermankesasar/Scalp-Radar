@@ -263,7 +263,7 @@ class RecoveryAudit:
                      'startedMs': started_ms if started_ms is not None else int(time.time()*1000),
                      'source': identity, 'scans': 0, 'opportunities': 0, 'readyAll': 0, 'successful': 0,
                      'readyByTf': {}, 'missingByTf': {}, 'repairTotals': {}, 'lastScan': None,
-                     'scanHistory': [], 'scanHistoryOmitted': 0}
+                     'scanHistory': [], 'scanHistoryOmitted': 0, 'firstScanByClose': []}
         self.repairs = {}
 
     def start(self):
@@ -314,6 +314,13 @@ class RecoveryAudit:
                 'denominator': len(statuses), 'readyAll': ready, 'successful': successful,
                 'readyByTf': scan_ready, 'missingByTf': scan_missing,
                 'wsFinal5m': ws_final, 'archiveLate5m': archive_late})
+            # Measure one first pass per distinct close, independent of the
+            # many subsequent reuses. The initial cutoff may predate startup.
+            first = d['firstScanByClose']
+            if not first or cutoff > first[-1]['cutoffMs']:
+                first.append(dict(d['scanHistory'][-1], ageMs=observed-cutoff,
+                                  afterLaunch=cutoff>=d['startedMs']))
+                del first[:-SCAN_HISTORY_LIMIT]
             if len(d['scanHistory']) > SCAN_HISTORY_LIMIT:
                 del d['scanHistory'][:-SCAN_HISTORY_LIMIT]
             d['scanHistoryOmitted'] = d['scans'] - len(d['scanHistory'])
