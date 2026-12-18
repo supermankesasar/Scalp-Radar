@@ -144,12 +144,25 @@ function renderTop(signals,source,at){
  const list=(signals||[]).filter(e=>e.status==='PENDING'&&e.setupActive&&Number.isFinite(e.lastSeen)&&Date.now()-e.lastSeen<=8*60000&&e.lastSeen<=Date.now()).slice(0,3);
  if(!list.length){box.append(el('p','Tidak ada sinyal aktif segar.','tiny'));return}
  for(const e of list){
-  const up=e.direction==='UP',card=el('article',undefined,'live-card '+(up?'rise':'fall'));
-  card.tabIndex=0;card.role='button';card.addEventListener('click',()=>openDetail(e.symbol));card.addEventListener('keydown',k=>{if(k.key==='Enter')openDetail(e.symbol)});
-  const head=el('div',undefined,'live-card-head');const symbol=el('strong',e.symbol);symbol.append(assetTag(e));head.append(symbol,el('span',up?'POTENSI NAIK':'POTENSI TURUN','chip '+(up?'POTENSI_NAIK':'POTENSI_TURUN')));
-  const body=el('div',undefined,'live-card-body'),score=el('div',nm(e.lastScore,0),'live-score '+(up?'up':'down')),info=el('div');
-  info.append(el('p','Harga sinyal: '+px(e.baselinePrice),'tiny'),el('p','Harga terakhir: '+px(e.lastPrice),'tiny'),el('p','Gerak: '+pc(e.currentMarketPct),dir(e.currentMarketPct)));
-  body.append(score,info);card.append(head,body,el('span','Skor '+(e.filterId||'heuristik')+' · '+relTime(e.lastSeen),'tiny'));box.append(card);
+  const up=e.direction==='UP',card=el('button',undefined,'live-card '+(up?'rise':'fall'));
+  card.type='button';card.setAttribute('aria-label','Lihat detail '+e.symbol+' - '+(up?'Potensi naik':'Potensi turun'));
+  card.addEventListener('click',()=>openDetail(e.symbol));
+  const head=el('span',undefined,'live-card-head'),identity=el('span',undefined,'live-card-identity');
+  const symbol=el('strong',e.symbol,'live-symbol'),tags=el('span',undefined,'live-tags');
+  tags.append(assetTag(e));identity.append(symbol,tags);
+  head.append(identity,el('span',up?'POTENSI NAIK':'POTENSI TURUN','chip '+(up?'POTENSI_NAIK':'POTENSI_TURUN')));
+  const metric=(label,value,cls='')=>{
+   const m=el('span',undefined,'live-metric');
+   m.append(el('span',label,'live-label'),el('strong',value,cls));return m;
+  };
+  const body=el('span',undefined,'live-card-body');
+  body.append(metric('Skor',nm(e.lastScore,0),'live-score '+(up?'up':'down')),
+   metric('Gerak sejak sinyal',pc(e.currentMarketPct),'live-change '+dir(e.currentMarketPct)));
+  const prices=el('span',undefined,'live-prices');
+  prices.append(metric('Harga sinyal',px(e.baselinePrice)),metric('Harga terakhir',px(e.lastPrice)));
+  const foot=el('span',undefined,'live-card-foot');
+  foot.append(el('span',e.filterId||'Heuristik'),el('span',relTime(e.lastSeen)));
+  card.append(head,body,prices,foot);box.append(card);
  }
 }
 async function connectLocalEvents(){
