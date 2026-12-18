@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**Latest audit.** [Missed 5% opportunities and compact packet](MISSED_MOVES_2026-12-18.md). Office census shows low matched coverage even during fresh scans. Home recovery log is healthy after warmup; home formula audit not yet accessible. No formula promotion.
+
 **18 Dec 2026.** [DETAIL and candle dashboard](DETAIL_2026-12-18.md). Latest checkpoint with the daily ZIP schema, candlestick UI, R08 outcomes, R12 reconciliation and first-pass figures from the active 3a94186 session.
 
 **Latest checkpoint.** [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md) and [Handoff 18 Desember](HANDOFF_2026-12-18.md). Build `3a94186` adds a closed-minute dashboard and R08 persistence evidence. Delayed follow-through was negative in the fixed panel. No trading rule change or repeat PC trial.

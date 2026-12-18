@@ -186,9 +186,12 @@ def append_detail(path, db, now, tables, notify):
                 ['symbol', 'closeMs', 'observedMs', 'close', 'lagMs', *MICRO], micro, symbols)
     db.rollback()  # Audit only the exact rows delivered. Release the live WAL reader first.
     from formula_audit import replay
+    from missed_moves import census
     notify('Replaying formula decisions against exported 1m candles ...')
     with zipfile.ZipFile(path) as source:
         report, audit = replay(source, sections, now)
+        notify('Checking all-market 5% moves against recorded signals ...')
+        moves = census(source, sections, now)
     with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         if report:
             if len(report) <= LIMIT - path.stat().st_size - 100_000:
@@ -196,8 +199,15 @@ def append_detail(path, db, now, tables, notify):
                 z.writestr(audit['file'], report)
             else:
                 audit['status'] = 'size_limit'
+        move_bytes = json.dumps(moves, ensure_ascii=False, indent=2).encode('utf-8')
+        move_info = {'status':moves['status']}
+        if len(move_bytes) < LIMIT-z.fp.tell()-100_000:
+            move_info['file'] = 'detail/missed_moves.json'
+            z.writestr(move_info['file'], move_bytes)
+        else:
+            move_info['status'] = 'size_limit'
         index = dict(schema='scalp-radar-detail-v1', snapshotMs=now, maxZipBytes=LIMIT,
-                     symbols5m=len(symbols), sections=sections, formulaAudit=audit,
+                     symbols5m=len(symbols), sections=sections, formulaAudit=audit, missedMoves=move_info,
                      notes=['UTF-8 CSV. Unix ms UTC. Join candles by symbol + closeMs. Check receivedMs, recordedMs and observedMs before replay.',
                             'Taker net USDT = 2 * takerBuyQuote - quoteVolume. Missing or zero volume has no direction.',
                             'Latest stored observations only. Missing rows and size_limit do not mean zero activity. See coin_continuity.csv.',

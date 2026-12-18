@@ -1,5 +1,7 @@
 # Current handoff — 18 December 2026 — recovery and session outcomes
 
+**Latest audit.** [Missed 5% opportunities and compact packet](MISSED_MOVES_2026-12-18.md). Office census shows low matched coverage even during fresh scans. Home recovery log is healthy after warmup; home formula audit not yet accessible. No formula promotion.
+
 **18 Dec 2026.** [DETAIL and candle dashboard](DETAIL_2026-12-18.md). Resume from the daily DETAIL export and candle UI. The active PC snapshot came from 3a94186. Keep R08 and shadow R12 unchanged. No main release or scanner restart.
 
 **Current.** [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md). Tested candidate `3a94186` adds the rolling 5% panel and portable persistence labels. Resume from [Handoff 18 Desember](HANDOFF_2026-12-18.md) for the scanner baseline and pinned launch command. No further manual run requested. The live first-pass effect is still unverified. Keep earlier negatives.
