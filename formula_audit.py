@@ -11,6 +11,8 @@ from move_path import COST_PP, MINUTE
 HORIZONS = (5, 15, 30, 60)
 COUNTS = ('decisions', 'pending', 'incomplete', 'observed', 'touch5', 'first5',
           'tie5', 'end5', 'positiveNet', 'ledgerObserved', 'compared', 'mismatched')
+EXTRA_COUNTS = ('positiveGross', 'adverseTouch5', 'bothTouch5', 'firstFavorable5vs5',
+                'firstAdverse5vs5', 'tie5vs5', 'endAdverse5')
 
 
 def results(window, entry, side):
@@ -18,7 +20,7 @@ def results(window, entry, side):
     sign = 1 if side == 'UP' else -1
     base = window[0][1]
     best = worst = 0
-    hit = adverse = None
+    hit = adverse = adverse5 = None
     out = {}
     for i, (opened, _, high, low, close) in enumerate(window, 1):
         if opened != entry + (i-1)*MINUTE:
@@ -29,9 +31,11 @@ def results(window, entry, side):
             hit = i
         if adverse is None and worst <= -3*base:
             adverse = i
+        if adverse5 is None and worst <= -5*base:
+            adverse5 = i
         if i in HORIZONS:
             gross = (close-base)*sign*100/base
-            out[i] = (gross, best/base, worst/base, hit, adverse)
+            out[i] = (gross, best/base, worst/base, hit, adverse, adverse5)
     return out
 
 
@@ -49,6 +53,10 @@ def replay(archive, sections, now):
                     'from this ZIP, including truncation. Means and positiveNet use observed only.',
                     'touch5 uses high/low. first5 requires a touch before adverse 3%. tie5 is same-bar ambiguity. '
                     'end5 uses the final close. No stop or target is applied to the return.',
+                    'adverseTouch5 is a 5% adverse excursion. bothTouch5 counts both barriers, '
+                    'firstFavorable5vs5 and firstAdverse5vs5 count exclusive first touches, '
+                    'tie5vs5 is same-minute ambiguity at symmetric 5% barriers. '
+                    'endAdverse5 uses the final close. positiveGross excludes zero.',
                     'Compared checks R12 recorded gross/MFE/MAE against replay within 0.000001 percentage points. '
                     'Events use a different live rule and are not compared. Counts are not independent trials.'
                 ])
@@ -126,7 +134,7 @@ def replay(archive, sections, now):
                 if h not in by_side[side]:
                     c['incomplete'] += 1
                     continue
-                gross, mfe, mae, hit, adverse = by_side[side][h]
+                gross, mfe, mae, hit, adverse, adverse5 = by_side[side][h]
                 coins[group].add(symbol)
                 c['observed'] += 1
                 c['gross'] += gross
@@ -134,6 +142,13 @@ def replay(archive, sections, now):
                 c['mae'] += mae
                 c['positiveNet'] += gross > COST_PP
                 c['end5'] += gross >= 5
+                c['positiveGross'] += gross > 0
+                c['endAdverse5'] += gross <= -5
+                c['adverseTouch5'] += adverse5 is not None
+                c['bothTouch5'] += hit is not None and adverse5 is not None
+                c['firstFavorable5vs5'] += hit is not None and (adverse5 is None or hit < adverse5)
+                c['firstAdverse5vs5'] += adverse5 is not None and (hit is None or adverse5 < hit)
+                c['tie5vs5'] += hit is not None and hit == adverse5
                 if hit is not None:
                     c['touch5'] += 1
                     c['first5'] += adverse is None or hit < adverse
@@ -168,12 +183,12 @@ def replay(archive, sections, now):
     buf = io.StringIO(newline='')
     writer = csv.writer(buf, lineterminator='\n')
     writer.writerow(['source','formula','version','assetGroup','direction','minutes',*COUNTS,
-                     'observedSymbols','meanGrossPct','meanNetPct','meanMfePct','meanMaePct'])
+                     'observedSymbols','meanGrossPct','meanNetPct','meanMfePct','meanMaePct', *EXTRA_COUNTS])
     for group, c in sorted(totals.items()):
         n = c['observed']
         means = [None]*4
         if n:
             means = [round(float(x/n), 6) for x in
                      (c['gross'], c['gross']-COST_PP*n, c['mfe'], c['mae'])]
-        writer.writerow([*group, *(c[k] for k in COUNTS), len(coins[group]), *means])
+        writer.writerow([*group, *(c[k] for k in COUNTS), len(coins[group]), *means, *(c[k] for k in EXTRA_COUNTS)])
     return buf.getvalue().encode('utf-8'), info

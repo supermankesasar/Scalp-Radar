@@ -15,6 +15,8 @@ from unittest.mock import Mock, patch
 import app
 from export_lite import export
 from test_app import fake_market, fake_candles
+from decimal import Decimal
+from formula_audit import results
 
 
 class DailyDetail(unittest.TestCase):
@@ -80,6 +82,16 @@ class DailyDetail(unittest.TestCase):
             self.assertEqual(rows['events',5]['meanNetPct'],'-4.2')
             self.assertEqual(rows['events',5]['tie5'],'1')
             self.assertEqual(rows['events',5]['first5'],'0')
+            self.assertEqual(rows['events',5]['adverseTouch5'],'1')
+            self.assertEqual(rows['events',5]['bothTouch5'],'1')
+            self.assertEqual(rows['events',5]['tie5vs5'],'1')
+            self.assertEqual(rows['events',5]['firstFavorable5vs5'],'0')
+            self.assertEqual(rows['events',5]['firstAdverse5vs5'],'0')
+            self.assertEqual(rows['events',5]['positiveGross'],'0')
+            self.assertEqual(rows['r12',5]['positiveGross'],'1')
+            self.assertEqual(rows['r12',5]['tie5vs5'],'1')
+            self.assertEqual(rows['r12',30]['adverseTouch5'],'0')
+            self.assertEqual(rows['r12',60]['adverseTouch5'],'0')
             self.assertEqual(rows['r12',5]['decisions'],'1')
             self.assertEqual(rows['r12',5]['version'],'v-test')
             self.assertEqual(rows['r12',5]['meanNetPct'],'3.8')
@@ -91,6 +103,18 @@ class DailyDetail(unittest.TestCase):
             self.assertEqual(rows['r12',60]['pending'],'1')
         with self.assertRaises(RuntimeError):
             export(self.db,path,daily_only=True,detail=True)
+
+    def test_symmetric_barrier_order_and_gap(self):
+        # Exact 5% barriers, in different minutes. Reversing direction reverses
+        # first-touch order, not the meaning of the legacy adverse-3% metric.
+        ohlc = [(100,105,97,100),(100,100,95,100)] + [(100,100,100,100)]*3
+        window = [(120000+i*60000, *(Decimal(v) for v in bar))
+                  for i,bar in enumerate(ohlc)]
+        up = results(window,120000,'UP')[5]
+        down = results(window,120000,'DOWN')[5]
+        self.assertEqual(up[3:], (1,1,2))
+        self.assertEqual(down[3:], (2,1,1))
+        self.assertEqual(results(window[:2]+window[3:],120000,'UP'), {})
 
     def test_small_budget_and_lite(self):
         with patch('export_detail.LIMIT',200000):
