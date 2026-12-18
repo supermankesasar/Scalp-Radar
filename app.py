@@ -141,6 +141,12 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         raise RuntimeError("Binance API error: %s" % str(data.get("msg", data["code"])))
     if ttl>0:
         with CACHE_LOCK:
+            # Detail kline cache keys include the exact close. Retire old keys
+            # on each detail write so crossing a boundary cannot grow the cache.
+            if 'endTime' in params and endpoint == '/fapi/v1/klines':
+                now = time.monotonic()
+                for expired in [k for k, (until, _) in CACHE.items() if until <= now]:
+                    del CACHE[expired]
             CACHE[key] = (time.monotonic() + ttl, data)
     if ws_kline and isinstance(data,list):
         STREAM.seed(sym,tf,data,int(time.time()*1000),source='rest')
@@ -176,15 +182,18 @@ def build_analysis(data):
     reasons = []
     rsi15 = i15['rsi14']
     vrel = i5['volumeRatio']
+    enough_volume = vrel is not None and vrel >= 1.1
     long_ok = (mode == "BULLISH" and close > i5['ema21'] and (vwap is not None and close > vwap)
-        and 50 <= rsi15 <= 70 and i5['macdHistogram'] > 0 and vrel >= 1.1)
+        and 50 <= rsi15 <= 70 and i5['macdHistogram'] > 0 and enough_volume)
     short_ok = (mode == "BEARISH" and close < i5['ema21'] and (vwap is not None and close < vwap)
-        and 30 <= rsi15 <= 50 and i5['macdHistogram'] < 0 and vrel >= 1.1)
+        and 30 <= rsi15 <= 50 and i5['macdHistogram'] < 0 and enough_volume)
     if mode == "MIXED":
         reasons.append("Tren EMA200 1H dan 4H belum searah; hindari memaksakan entry.")
     else:
         reasons.append("Tren EMA200 1H dan 4H searah: %s." % mode)
-    reasons.append("RSI 15m %.1f; volume candle 5m %.2fx rata-rata 20 candle sebelumnya." % (rsi15, vrel))
+    reasons.append("RSI 15m %.1f. " % rsi15 + (
+        "Volume 5m %.2fx rata-rata 20 candle sebelumnya." % vrel
+        if vrel is not None else "Rasio volume 5m belum tersedia."))
     if vwap is not None:
         reasons.append("Candle 5m terakhir %s VWAP harian UTC." % ("di atas" if close > vwap else "di bawah"))
     if oi.get('available'):
@@ -205,33 +214,78 @@ def build_analysis(data):
     return {"trend1h":trend1,"trend4h":trend4,"marketRegime":mode,"status":state,"reasons":reasons,"riskIllustration":risk}
 
 
+def detail_indicators(bars):
+    if len(bars) >= 220:
+        return indicators(bars)
+    # Newly listed contracts may have prices long before a reliable EMA200.
+    closes = [bar['close'] for bar in bars]
+    return {
+        'time': bars[-1]['closeTime'] if bars else None,
+        'close': closes[-1] if bars else None,
+        'ema21': ema(closes, 21)[-1] if closes else None,
+        'rsi14': rsi(closes), 'atr14': atr(bars), 'macdHistogram': macd_hist(closes),
+        'ema200': None,
+        'volumeRatio': (bars[-1]['quoteVolume']*20 / total
+                        if len(bars) >= 21 and (total := sum(b['quoteVolume'] for b in bars[-21:-1])) else None),
+    }
+
+
+def detail_bars(rows, tf, now):
+    """Keep gaps visible. Only the last unbroken segment feeds current indicators."""
+    step = WS_TF[tf]
+    valid = [r for r in rows if valid_kline(r, step) and int(r[6]) < now]
+    bars = parse_klines(valid, now)
+    start = 0
+    for i in range(1, len(bars)):
+        if bars[i]['time'] - bars[i-1]['time'] != step:
+            start = i
+    tail = bars[start:]
+    averages = ema([b['close'] for b in tail], 21)
+    for bar, avg in zip(tail, averages):
+        bar['ema21'] = avg
+    return tail, [dict(c, t=c['time']) for c in bars[-120:]]
+
+
 def snapshot(symbol):
-    if not re.fullmatch(r"[A-Z0-9]{3,30}", symbol) or symbol not in active_symbols():
+    if not (3 <= len(symbol) <= 30 and symbol.isalnum()) or symbol not in active_symbols():
         raise ValueError("Pair tidak aktif sebagai USDT perpetual di Binance Futures.")
     now_ms = int(time.time() * 1000)
     endpoints = {
-        "5m": ("/fapi/v1/klines", {"symbol":symbol,"interval":"5m","limit":400}, 24),
-        "15m": ("/fapi/v1/klines", {"symbol":symbol,"interval":"15m","limit":260}, 60),
-        "1h": ("/fapi/v1/klines", {"symbol":symbol,"interval":"1h","limit":260}, 110),
-        "4h": ("/fapi/v1/klines", {"symbol":symbol,"interval":"4h","limit":260}, 160),
         "oiHist": ("/futures/data/openInterestHist", {"symbol":symbol,"period":"5m","limit":30}, 45),
         "premium": ("/fapi/v1/premiumIndex", {"symbol":symbol}, 45),
         "price": ("/fapi/v1/ticker/price", {"symbol":symbol}, 15),
     }
     data = {}
     errors = []
+    # A cached response containing an unfinished bar must never become a final
+    # candle just because the local clock crossed the next interval boundary.
+    for tf, limit, ttl in (('5m',400,24), ('15m',260,60), ('1h',260,110), ('4h',260,160)):
+        endpoints[tf] = ('/fapi/v1/klines', dict(symbol=symbol, interval=tf, limit=limit,
+                                               endTime=close_at(now_ms, WS_TF[tf])), ttl)
+    if STREAM is not None:
+        # Use the existing native minute cache only. No additional REST request.
+        minutes = STREAM.candles(symbol, '1m', WS_LIMIT['1m'], now_ms, require=False, observed_at=now_ms)
+        if minutes:
+            data['1m'] = minutes
     with ThreadPoolExecutor(max_workers=7) as pool:
         pending = {name: pool.submit(request_market, path, args, ttl) for name, (path,args,ttl) in endpoints.items()}
         for name, task in pending.items():
             try:
                 data[name] = task.result()
             except Exception as e:
-                if name in ("5m", "15m", "1h", "4h"):
+                if name == "5m":
                     raise RuntimeError("Gagal mengambil candle %s: %s" % (name, e)) from e
                 errors.append(name + ": " + str(e))
-    kline = {tf:parse_klines(data[tf], now_ms) for tf in ("5m","15m","1h","4h")}
-    ind = {tf:indicators(kline[tf]) for tf in kline}
+    kline, charts = {}, {}
+    for tf in ("1m","5m","15m","1h","4h"):
+        kline[tf], charts[tf] = detail_bars(data.get(tf) or [], tf, now_ms)
+    if not kline['5m']:
+        raise RuntimeError("Belum ada candle 5m yang sudah ditutup.")
+    ind = {tf:detail_indicators(kline[tf]) for tf in kline}
     vwap, reset_date = utc_vwap(kline['5m'])
+    if kline['5m'][0]['time'] > kline['5m'][-1]['time']//86400000*86400000:
+        vwap = None
+        errors.append('Riwayat 5m sejak 00.00 UTC belum lengkap untuk VWAP.')
     oi = interest_metrics(data['oiHist']) if 'oiHist' in data else {"available":False,"reason":"Data OI tidak dapat diambil"}
     premium = data.get('premium') or {}
     funding = float(premium['lastFundingRate'])*100 if 'lastFundingRate' in premium else None
@@ -241,9 +295,17 @@ def snapshot(symbol):
         "indicators":ind, "vwap":{"value":vwap,"anchor":"00:00 UTC","date":reset_date},
         "openInterest":oi, "fundingRatePct":funding, "markPrice":float(premium['markPrice']) if 'markPrice' in premium else None,
         "lastPrice":current, "issues":errors,
-        "chart5m": [{"t":c['time'],"close":c['close']} for c in kline['5m'][-80:]],
+        "chart5m": charts.pop('5m'), "charts": charts,
     }
-    obj['analysis'] = build_analysis(obj)
+    if all(len(kline[tf]) >= 220 and kline[tf][-1]['closeTime'] == close_at(now_ms, WS_TF[tf])
+           for tf in ('5m','15m','1h','4h')):
+        obj['analysis'] = build_analysis(obj)
+    else:
+        obj['analysis'] = {
+            'status': 'WAIT', 'marketRegime': 'Data terbatas',
+            'trend1h': '—', 'trend4h': '—', 'riskIllustration': None,
+            'reasons': ['Riwayat di sebagian interval belum cukup atau candle terakhir belum tersedia.'],
+        }
     return obj
 
 

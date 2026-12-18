@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+
+const read = name => readFileSync(new URL('../'+name,import.meta.url),'utf8');
+const js = read('ui.js'), html = read('index.html');
+class Node {
+ constructor(tag){Object.assign(this,{tag,children:[],attrs:{},style:{},textContent:''})}
+ append(...nodes){this.children.push(...nodes)}
+ replaceChildren(){this.children=[]}
+ setAttribute(k,v){this.attrs[k]=v}
+ addEventListener(k,fn){this[k]=fn}
+ getBoundingClientRect(){return {width:330,left:0}}
+}
+const nodes=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Node(m[1])]));
+const sandbox={
+ document:{getElementById:id=>nodes[id],createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag)},
+ window:{addEventListener(){}}
+};
+vm.runInNewContext(js.slice(0,js.indexOf('function assetType'))+
+ js.slice(js.indexOf('// Coin detail.'),js.indexOf('async function loadHistory')),sandbox);
+const data={generatedAt:1800000000000,analysis:{status:'WAIT',marketRegime:'MIXED',reasons:[]},
+ vwap:{value:100},openInterest:{available:true,delta5mPct:3},charts:{},indicators:{}};
+for(const [tf,step] of Object.entries({'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000})){
+ const bars=Array.from({length:121},(_,i)=>{
+  const t=data.generatedAt-(120-i)*step;
+  return {t,closeTime:t+step-1,open:100,close:i%2?99:101,high:102,low:98,
+   ema21:100,quoteVolume:100,takerBuyQuote:tf==='5m'?35:65};
+ });
+ if(tf==='5m')data.chart5m=bars;
+ else data.charts[tf]=tf==='1m'?[]:bars;
+ data.indicators[tf]={time:bars[119].closeTime,close:99,ema21:100,macdHistogram:0.2,rsi14:85};
+}
+const chart=nodes.chart;
+const items=cls=>chart.children.filter(c=>c.attrs.class?.split(' ').includes(cls));
+const button=(id,text)=>nodes[id].children.find(b=>b.textContent===text);
+const tool=text=>button('chartTools',text);
+const filter=side=>nodes.directionTools.children.find(b=>b.className===side);
+sandbox.renderDetail(data);
+assert.equal(tool('1m').disabled,true);
+assert.match(nodes.chartWindow.textContent,/120 \/ 120/);
+const count=items('wick').length;
+assert.ok(count>10);
+assert.equal(items('body').length,count);
+assert.equal(items('volume').length,count);
+assert.equal(items('ema-line').length,count-1);
+assert.equal(nodes.flowCard.children[0].children[1].textContent,'-30.00 USDT');
+assert.equal(nodes.flowCard.children[0].children[0].className,'down');
+assert.equal(nodes.flowCard.children[1].children[0].style.width,'35%');
+const last=nodes.chartInfo.children[0].textContent;
+chart.onkeydown({key:'ArrowLeft',preventDefault(){}});
+assert.notEqual(nodes.chartInfo.children[0].textContent,last);
+chart.onpointerleave({pointerType:'mouse'});
+assert.equal(nodes.chartInfo.children[0].textContent,last);
+tool('+').click();
+assert.ok(items('wick').length<count);
+tool('‹').click();
+assert.match(nodes.chartNote.textContent,/riwayat/);
+tool('Kini').click();
+tool('EMA 21').click();
+assert.equal(items('ema-line').length,0);
+filter('down').click();
+assert.ok(nodes.detailData.children.every(c=>c.className==='mini-stat down'));
+tool('15m').click();
+assert.equal(nodes.flowCard.children[0].children[0].className,'up');
+filter('up').click();
+assert.ok(nodes.detailData.children.some(c=>c.children[0].textContent==='Porsi beli 15m'));
+button('directionTools','Netral').click();
+for(const label of ['RSI · 15m','OI 5m','Funding'])
+ assert.ok(nodes.detailData.children.some(c=>c.children[0].textContent===label));
+assert.equal(sandbox.pressure({quoteVolume:0,takerBuyQuote:0}),null);
+assert.equal(sandbox.pressure({quoteVolume:10,takerBuyQuote:11}),null);
+data.charts['4h'].splice(115,1);
+tool('4h').click();
+assert.match(nodes.chartNote.textContent,/jeda/);
+console.log('OK: closed bars, colors, filters, pressure, gaps, EMA, keyboard, zoom, paging');

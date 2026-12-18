@@ -83,10 +83,7 @@
   .history-panel{border-top-color:var(--stroke)}
   .history-rows{background:var(--surface);border-color:var(--stroke)}
   .history-item{border-bottom-color:#e0e7ef}
-  #chart line{stroke:#cbd8e6}
-  #chart text{fill:#52647b}
-  #chart path{stroke:#087e72}
-  #chart circle{fill:#087e72}
+
 }
 @media (prefers-color-scheme: light) and (max-width:700px) {
   .tablewrap{background:none}
@@ -118,6 +115,38 @@
 .move5 p{line-height:1.5;font-size:12px;color:var(--dim)}
 .move5 .move5-note{font-size:11px;margin-top:6px}
 @media(max-width:740px){.move5{padding:11px}.move5 .move5-row{grid-template-columns:1fr 1fr;gap:5px 12px}.move5-row strong{grid-column:1/-1}.move5-stats{grid-template-columns:1fr 1fr}.move5 button{padding:7px 9px}.move5-head>div:first-child{flex:1 1 170px}}
+.detail-grid[hidden]{display:none}
+.detail-grid>.panel{min-width:0}
+.chart-tools,.chart-title,.flow-title,.flow-bar,.chart-readout,.indicator-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.chart-title,.flow-title{justify-content:space-between;margin-bottom:10px}
+.chart-title strong{font-size:20px;font-variant-numeric:tabular-nums}
+.chart-tools button,.indicator-tools button{padding:6px 10px;min-height:32px;font:inherit;font-size:12px;font-weight:650;color:var(--dim);background:var(--soft);border:1px solid var(--stroke);border-radius:8px;cursor:pointer}
+.chart-tools button[aria-pressed=true],.indicator-tools button[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan);box-shadow:inset 0 0 0 1px currentColor}
+.chart-tools button:disabled{opacity:.4;cursor:default}
+.chart-tools .page-start{margin-left:auto}
+.chart-readout{align-content:start;min-height:52px;gap:3px 12px;font-size:12px;font-variant-numeric:tabular-nums;margin-top:12px}
+.chart-readout b{width:100%}
+#chart{display:block;width:100%;max-height:none;touch-action:pan-y;cursor:crosshair;outline-offset:3px}
+#chart text{fill:var(--dim);font:11px system-ui,sans-serif}
+#chart .gridline{stroke:var(--stroke)}
+#chart .wick{stroke:currentColor;stroke-width:1.35}
+#chart .cursor{stroke:var(--dim);stroke-dasharray:3 4}
+#chart .ema-line{stroke:var(--yellow);stroke-width:1.6;stroke-linecap:round}
+.chart-tools .ema-switch[aria-pressed=true],.ema-value{color:var(--yellow);border-color:var(--yellow)}
+.chart-tools button:hover:not(:disabled),.indicator-tools button:hover{background:var(--stroke)}
+.chart-tools button:focus-visible,.indicator-tools button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+#chart .flat{color:var(--dim)}
+#chart .last-label{fill:var(--surface);font-weight:bold}
+.flow-card{padding:12px 14px;border:1px solid var(--stroke);background:var(--soft);border-radius:12px;margin:10px 0 15px;font-size:12px;font-variant-numeric:tabular-nums}
+.flow-title strong{font-size:16px}
+.flow-bar{height:7px;background:var(--red);border-radius:5px;overflow:hidden;margin-bottom:8px}
+.flow-bar i{background:var(--green);height:100%}
+.flow-bar[hidden]{display:none}
+.indicator-tools{margin:8px 0 12px}
+.mini-stat.up,.mini-stat.down{border-left:3px solid currentColor}
+.mini-stat small{display:block;font-weight:650;margin-top:5px}
+.detail-help{color:var(--dim);font-size:11.5px;line-height:1.55;margin:10px 0 0}
+@media(max-width:700px){.detail-grid>.panel{padding:11px}.chart-tools,.indicator-tools{gap:4px}.chart-tools button,.indicator-tools button{padding:6px 8px}.chart-readout{min-height:72px}.detail-data{gap:7px}.mini-stat{padding:9px}}
 </style>
 </head>
 <body>
@@ -163,7 +192,25 @@
  <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th>Sejak sinyal</th><th>Terbaik sejak sinyal</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span id="countNote">—</span><span>Waktu WIB · candle 5m tertutup</span></div></div>
 <div class="history-panel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><label for="historyFilter" class="tiny">Filter hasil</label> <select id="historyFilter" aria-label="Filter riwayat"><option value="ALL">Semua</option><option value="UP">Sudah Naik</option><option value="DOWN">Sudah Turun</option><option value="PENDING">Sedang dipantau</option><option value="OTHER">Selesai lainnya</option></select><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
 </section>
-<section id="detail" class="detail"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Coin deep dive</div><h2 id="detailSymbol">—</h2><p class="tiny" id="detailTime">—</p></div><button class="pill-btn" id="closeDetail">Tutup ×</button></div><div id="detailError" class="error"></div><div class="detail-grid"><div class="panel"><div class="headline" style="margin-bottom:12px"><div><div class="section-title" style="margin:0">Chart 5m</div><strong id="priceDetail">—</strong></div><span class="tiny">80 candle terakhir</span></div><svg id="chart" class="chart" viewBox="0 0 740 255" role="img" aria-label="Grafik harga penutupan 5 menit"></svg><div class="analysis"><h3 id="statusDetail">—</h3><ul id="reasons"></ul><p id="levels" class="risk"></p><p id="issues" class="risk"></p></div></div><div class="panel"><div class="section-title">Indicators & Futures flow</div><div class="detail-data" id="detailData"></div></div></div></section>
+<section id="detail" class="detail"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Coin deep dive</div><h2 id="detailSymbol">—</h2><p class="tiny" id="detailTime">—</p></div><button class="pill-btn" id="closeDetail">Tutup ×</button></div><div id="detailError" class="error"></div>
+<div id="detailGrid" class="detail-grid" hidden>
+ <div class="panel">
+  <div class="chart-title"><strong id="priceDetail">—</strong><span id="chartWindow" class="tiny"></span></div>
+  <div id="chartTools" class="chart-tools" role="group" aria-label="Interval dan navigasi candle"></div>
+  <div class="chart-readout" id="chartInfo"></div>
+  <svg id="chart" class="chart" role="img" tabindex="0" aria-label="Candlestick dan volume"></svg>
+  <p id="chartNote" class="detail-help"></p>
+  <div class="analysis"><h3 id="statusDetail">—</h3><ul id="reasons"></ul><p id="levels" class="risk"></p><p id="issues" class="risk"></p></div>
+ </div>
+ <div class="panel">
+  <div class="section-title" id="flowHeading">Arus transaksi</div>
+  <div id="flowCard" class="flow-card"></div>
+  <div class="section-title">Indikator teknikal</div>
+  <div id="directionTools" class="indicator-tools" role="group" aria-label="Filter arah indikator"></div>
+  <div class="detail-data" id="detailData"></div>
+  <p class="detail-help">Hijau berarti condong Long, merah condong Short. RSI 30–50 condong Short dan 50–70 condong Long. Tepat 50 atau di luar rentang itu ditandai netral. OI, funding, ATR dan volume total tidak menentukan arah. Arus taker menunjukkan tekanan transaksi, bukan jumlah posisi baru.</p>
+ </div>
+</div></section>
 <div class="footer"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div>
 </div>
 </main>

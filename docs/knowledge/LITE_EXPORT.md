@@ -1,5 +1,7 @@
 # Lite export and per-coin continuity (26 Nov 2026)
 
+**18 Dec 2026.** [DETAIL and candle dashboard](DETAIL_2026-12-18.md). EXPORT-DAILY.bat now produces one DETAIL ZIP with a 96,000,000 byte cap. For the earlier compact daily report use `EXPORT-LITE.bat --daily --complete`. Review detail/manifest.json and detail/formula_audit.csv before interpreting outcomes.
+
 ## 18 Dec 2026 — additional R08 path fields
 
 Daily `r08-session-reach-v1` with `path5Version=1` adds `path5` to observed horizons, null for no 5% touch. Missing and pending outcomes remain separate strings. `states5` reconciles to the second value in `touch`. The delayed cost scenario uses `delayedObserved`, `delayedPositive`, and `meanDelayedNetPct`. A null mean has no observations. Older exports lack this extension. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).

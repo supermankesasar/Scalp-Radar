@@ -1,5 +1,7 @@
 # Current Status — verified from main on 2026-11-26
 
+**18 Dec 2026.** [DETAIL and candle dashboard](DETAIL_2026-12-18.md). The 16:42 WIB snapshot yielded 140,121 comparable R12 outcomes without arithmetic discrepancies. R08 crypto and gold mean fixed-horizon returns after assumed cost were negative at every tested horizon.
+
 ## 18 Dec 2026 — 5% monitoring
 
 `3a94186` on PR26 adds an observation panel, API and R08 path outcomes. Historical samples show reversals after confirmation. No change to R08 rankings, R12 shadow, database or main. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).

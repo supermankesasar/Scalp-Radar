@@ -169,7 +169,11 @@ def collect(db,now,deadline=None,notify=lambda message:None,daily_only=False):
     ) """
     q('daily_indicator_cohort',['research_snapshots','market_observations'],study+
       "SELECT symbol,label,COUNT(*) n FROM labelled GROUP BY 1,2",(day,now,now,now,now))
-    q('daily_indicator_profile',['research_snapshots','market_observations'],study+
+    # Expand indicators only after the two future-price lookups and label
+    # calculation. Otherwise SQLite can repeat JSON work for every indicator.
+    profile_study = (study.replace('labelled AS (','labelled AS MATERIALIZED (')
+                     if sqlite3.sqlite_version_info >= (3,35,0) else study)
+    q('daily_indicator_profile',['research_snapshots','market_observations'],profile_study+
       """SELECT label,tf.key timeframe,v.key indicator,COUNT(*) n,COUNT(DISTINCT symbol) coins,
       AVG(v.value) mean,AVG(v.value*v.value) meanSquare,MIN(v.value) min,MAX(v.value) max
       FROM labelled,json_each(features) tf,json_each(tf.value) v
@@ -256,7 +260,9 @@ def freeze_runtime(folder, now, errors):
             errors['r10-heartbeat.json']='heartbeat belongs to a different process start'
     return files,info
 
-def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False):
+def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False,detail=False):
+    if detail and (coin or not daily_only):
+        raise ValueError('Detail requires a daily report without --coin')
     source=Path(source).resolve();dest=Path(dest).resolve()
     if source==dest or dest.exists():raise RuntimeError('Destination exists or equals database')
     now=int(time.time()*1000) if now is None else now
@@ -297,6 +303,7 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
             manifest={'schema':summary['schema'],'snapshotMs':now,'detailLimits':{},'coin':coin,'hours':hours if coin else None,
                 'note':'Not a restorable backup. Per-coin continuity is computed from all stored aligned candle timestamps, not the raw sample. Recent window ends at the last expected closed candle. Unknown listing dates/delisting can affect missing counts. Raw optional details are not representative.'}
             manifest['omittedDetails']={}
+            if detail:manifest['detailIndex']='detail/manifest.json'
             if daily_only:manifest['note']='Rolling 24h exact aggregate queries over recorded data, not full raw replay. Candle expectation assumes each coin active throughout; listing changes may alter denominator. Older cumulative queries intentionally omitted. Optional raw samples remain capped.'
             with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
                 json_write(z,'summary.json',summary);z.writestr('coin_continuity.csv',csv_dict(cont))
@@ -383,6 +390,12 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
             write(scale)
             if tmp.stat().st_size<=MAX_ZIP:break
         else:raise RuntimeError('Required summary or requested coin data exceeds 9 MiB; reduce --hours for coin export.')
+        if detail:
+            from export_detail import append_detail
+            sections=append_detail(tmp,db,now,tables,notify)
+            incomplete=[key for key,v in sections.items() if v['status'] not in ('ok','empty') or v['invalid']]
+            if incomplete:notify('Check detail/manifest.json for partial or unavailable sections: '+', '.join(incomplete))
+        db.rollback()  # release the read snapshot before CRC verification
         with zipfile.ZipFile(tmp) as z:
             if z.testzip() is not None:raise RuntimeError('ZIP integrity check failed')
         # No overwrite: a concurrent exporter may have selected the same destination.
@@ -394,19 +407,23 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
     return dest
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--database');p.add_argument('--output');p.add_argument('--coin');p.add_argument('--hours',type=int,default=24);p.add_argument('--complete',action='store_true',help='No SQL time budget; may take longer');p.add_argument('--daily',action='store_true',help='Rolling 24h report; skip cumulative queries');p.add_argument('--open-folder',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--database');p.add_argument('--output');p.add_argument('--coin');p.add_argument('--hours',type=int,default=24);p.add_argument('--complete',action='store_true',help='No SQL time budget; may take longer');p.add_argument('--daily',action='store_true',help='Rolling 24h report; skip cumulative queries');p.add_argument('--open-folder',action='store_true')
+    p.add_argument('--detail',action='store_true',help='Include detailed daily CSVs, up to 96 MB in one ZIP')
+    a=p.parse_args()
+    detailed=a.detail and not a.coin
+    label='DETAIL' if detailed else 'LITE'
     source=Path(a.database).resolve() if a.database else existing_database(ROOT)
     out=source.parent.parent/'exports' if a.database or configured() is not None else ROOT/'exports'
     out.mkdir(parents=True,exist_ok=True)
-    dest=(Path(a.output) if a.output else out/('scalp-radar-LITE-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')).resolve()
+    dest=(Path(a.output) if a.output else out/('scalp-radar-'+label+'-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')).resolve()
     progress('Database: '+str(source))
     progress('Output: '+str(dest))
-    progress('Creating compact analysis report...')
-    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily)
+    progress('Creating '+label+' analysis report...')
+    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily or detailed,detail=detailed)
     with zipfile.ZipFile(dest) as z:
         summary=json.loads(z.read('summary.json'))
         manifest=json.loads(z.read('manifest.json'))
-    progress('LITE EXPORT OK: '+str(dest))
+    progress(label+' EXPORT OK: '+str(dest))
     progress('Size: %.2f MiB'%(dest.stat().st_size/1024/1024))
     if summary['unavailable'] or manifest['omittedDetails']:
         progress('Some sections unavailable or timed out; see summary.json and manifest.json. Use --complete for unbounded SQL queries.')
@@ -418,7 +435,7 @@ if __name__=='__main__':
     try:main()
     except Exception:
         detail=traceback.format_exc()
-        print('LITE EXPORT FAILED:\n'+detail,file=sys.stderr,flush=True)
+        print('EXPORT FAILED:\n'+detail,file=sys.stderr,flush=True)
         try:
             log=Path(tempfile.gettempdir())/'ScalpRadar-lite-error.log'
             log.write_text(detail,encoding='utf-8')

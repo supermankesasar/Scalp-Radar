@@ -1,0 +1,210 @@
+"""Additional read-only daily CSVs, streamed into the original analysis ZIP."""
+import csv
+import io
+import json
+import sqlite3
+import zipfile
+from candle_recovery import valid_kline
+from move_path import classify
+
+LIMIT = 96_000_000  # decimal bytes, including central directory
+RESERVE = 1_000_000   # deflate output, formula audit, manifest and central directory
+HOUR = 3_600_000
+TECH = ('price pct5m pct15m pct60m pct24h turnover24h longScore shortScore '
+        'potentialUp potentialDown atr5mPct trend1h trend4h rsi15m relVolume5m '
+        'ema15mDistancePct vwapBias vwapDistanceATR oi15mPct volumePhase '
+        'candleSource liveFilter promotionReasons contractType underlyingType '
+        'oiAvailable trigger15mPct trigger60mPct researchCandidates').split()
+FEATURES = 'ema21_5 ema21_15 ema9_5 rsi5 macd5 vwap'.split()
+MULTI = 'flow5 flow15 flow60 volumeZ tradeZ avgTradeSizeZ atrRatio rangeATR bodyATR'.split()
+MICRO = ('tradeQuote cvdQuote flow imbalance weightedObiQuote ofiQuote '
+         'bidDepthQuote5 askDepthQuote5 spreadPct liqBuy liqSell vpin').split()
+BARS = ('symbol closeMs receivedMs openMs open high low close volume '
+        'quoteVolume trades takerBuyVolume takerBuyQuote').split()
+
+
+def fields(obj, keys):
+    for key in keys:
+        value = obj.get(key)
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        yield value
+
+
+def decoded(raw, expected, info):
+    try:
+        data = json.loads(raw)
+        if isinstance(data, expected):
+            return data
+    except (ValueError, TypeError):
+        pass
+    info['invalid'] += 1
+
+
+def candles(db, start, now, info, interval):
+    step = {'1m': 60000, '5m': 300000, '15m': 900000, '1h': HOUR, '4h': 4*HOUR}[interval]
+    for sym, ts, received, raw in db.execute(
+            'SELECT symbol,source_ts,received_at,payload FROM market_observations '
+            'WHERE kind=? AND source_ts>? AND source_ts<=? AND received_at<=? '
+            'ORDER BY source_ts DESC', ('kline_'+interval, start, now, now)):
+        bar = decoded(raw, list, info)
+        if bar is None:
+            continue
+        if (not valid_kline(bar, step) or bar[6] != ts or bar[0] != ts+1-step or
+                received <= ts):
+            info['invalid'] += 1
+            continue
+        yield [sym, ts, received, *bar[:6], *bar[7:11]]
+
+
+def technical(db, start, now, info):
+    for sym, recorded, ts, raw in db.execute(
+            'SELECT symbol,recorded_at,candle_time,payload FROM research_snapshots '
+            'WHERE recorded_at>? AND recorded_at<=? AND candle_time<=? '
+            'ORDER BY recorded_at DESC', (start, now, now)):
+        obj = decoded(raw, dict, info)
+        if obj is not None:
+            features = obj.get('researchFeatures')
+            features = features if isinstance(features, dict) else {}
+            multi = features.get('multi')
+            yield [sym, recorded, ts, *fields(obj, TECH), *fields(features, FEATURES),
+                   *fields(multi if isinstance(multi, dict) else {}, MULTI)]
+
+
+def micro(db, start, now, info, symbols):
+    # Index is (symbol, candle_time). Avoid scanning the entire WS history.
+    info['scope'] = 'symbols in exported 5m, alphabetical then newest first'
+    for sym in sorted(symbols):
+        for ts, observed, raw in db.execute(
+                'SELECT candle_time,observed_at,payload FROM ws_minute_snapshots '
+                'WHERE symbol=? AND candle_time>? AND candle_time<=? AND observed_at<=? '
+                'ORDER BY candle_time DESC', (sym, start, now, now)):
+            obj = decoded(raw, dict, info)
+            if obj is None:
+                continue
+            if not isinstance(obj.get('micro'), dict):
+                info['invalid'] += 1
+                continue
+            yield [sym, ts, observed, obj.get('close'), obj.get('lagMs'), *fields(obj['micro'], MICRO)]
+
+
+def events(db, start, now, info, tables):
+    for row in db.execute(
+        'SELECT symbol,started_at,id,filter_id,direction,status,baseline_time,baseline_price,'
+        'trigger_pct,initial_score,confirmed_at,last_seen,last_price,peak_close_pct,peak_wick_pct,'
+        'last_score,setup_active,stop_pct,ended_at,end_reason FROM events '
+        'WHERE started_at>? AND started_at<=? AND coalesce(last_seen,started_at)<=? '
+        'AND coalesce(ended_at,started_at)<=? AND coalesce(confirmed_at,started_at)<=? '
+        'ORDER BY started_at DESC,id DESC', (start, now, now, now, now)):
+        group = 'UNKNOWN'
+        if 'research_snapshots' in tables:
+            snapshot = db.execute(
+                'SELECT payload FROM research_snapshots WHERE symbol=? AND candle_time=? AND recorded_at<=?',
+                (row[0], row[6], row[1])).fetchone()
+            if snapshot:
+                meta = decoded(snapshot[0], dict, info) or {}
+                if meta.get('contractType') and meta.get('underlyingType'):
+                    group = classify(row[0], meta['contractType'], meta['underlyingType'])
+        yield [*row, group]
+
+
+def shadow(db, start, now, info, tables):
+    version = ('(SELECT v.version FROM r12_events v WHERE v.symbol=e.symbol AND v.cutoff=e.cutoff '
+               'AND v.rule=e.rule AND v.direction=e.direction AND v.decision=e.decision)'
+               if 'r12_events' in tables else 'NULL')
+    yield from db.execute(
+        'SELECT e.symbol,e.decision,e.id,e.cutoff,e.rule,e.direction,e.entry_at,e.quote,e.atr,'
+        f'o.horizon,o.state,o.gross,o.mfe,o.mae,o.evaluated,{version} FROM r12_entries e '
+        'LEFT JOIN r12_outcomes o ON o.entry_id=e.id AND o.evaluated<=? '
+        'WHERE e.decision>? AND e.decision<=? AND e.cutoff<=? '
+        'ORDER BY e.decision DESC,e.id DESC,o.horizon', (now, start, now, now))
+
+
+def append_detail(path, db, now, tables, notify):
+    """Bound compressed output by checking bytes actually written every 32 KiB."""
+    sections = {}
+    symbols = set()
+    with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        def section(name, required, hours, header, reader, *args):
+            start = now-hours*HOUR
+            info = sections[name] = dict(fromExclusiveMs=start, toInclusiveMs=now,
+                                         rows=0, invalid=0, status='empty', clock=header[1])
+            missing = sorted(set(required)-tables)
+            if missing:
+                info.update(status='unavailable', missing=missing)
+                return
+            if z.fp.tell() >= LIMIT-RESERVE:
+                info.update(status='size_limit')
+                return
+            notify('Detail '+name+' ...')
+            dest = 'detail/'+name+'.csv'
+            buffer = io.StringIO(newline='')
+            writer = csv.writer(buffer, lineterminator='\n')
+            writer.writerow(header)
+            info['file'] = dest
+            with z.open(dest, 'w') as out:
+                try:
+                    for row in reader(db, start, now, info, *args):
+                        if buffer.tell() >= 32768:
+                            out.write(buffer.getvalue().encode('utf-8'))
+                            buffer.seek(0)
+                            buffer.truncate()
+                            if z.fp.tell() >= LIMIT-RESERVE:
+                                info.update(status='size_limit')
+                                break
+                        ts = row[1]
+                        writer.writerow(row)
+                        if name == 'candles_5m':
+                            symbols.add(row[0])
+                        info['rows'] += 1
+                        info['earliestMs'] = min(info.get('earliestMs', ts), ts)
+                        info['latestMs'] = max(info.get('latestMs', ts), ts)
+                        info['status'] = 'ok'
+                except sqlite3.OperationalError as exc:
+                    info.update(status='query_error', error=str(exc)[:200])
+                out.write(buffer.getvalue().encode('utf-8'))
+            info['compressedBytes'] = z.getinfo(dest).compress_size
+
+        def bars(interval):
+            section('candles_'+interval, ['market_observations'], 24, BARS, candles, interval)
+
+        bars('5m')
+        section('events', ['events'], 24,
+                'symbol started_at id filter_id direction status baseline_time baseline_price trigger_pct '
+                'initial_score confirmed_at last_seen last_price peak_close_pct peak_wick_pct last_score '
+                'setup_active stop_pct ended_at end_reason assetGroup'.split(), events, tables)
+        section('r12', ['r12_entries', 'r12_outcomes'], 24,
+                'symbol decision id cutoff rule direction entry_at quote atr horizon state gross mfe mae evaluated version'.split(),
+                shadow, tables)
+        section('technical', ['research_snapshots'], 24,
+                ['symbol', 'recordedMs', 'closeMs', *TECH, *FEATURES, *MULTI], technical)
+        # Price paths for the audit take priority over slower bars and depth samples.
+        bars('1m')
+        for interval in ('15m', '1h', '4h'):
+            bars(interval)
+        section('micro_1m', ['ws_minute_snapshots'], 2,
+                ['symbol', 'closeMs', 'observedMs', 'close', 'lagMs', *MICRO], micro, symbols)
+    db.rollback()  # Audit only the exact rows delivered. Release the live WAL reader first.
+    from formula_audit import replay
+    notify('Replaying formula decisions against exported 1m candles ...')
+    with zipfile.ZipFile(path) as source:
+        report, audit = replay(source, sections, now)
+    with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        if report:
+            if len(report) <= LIMIT - path.stat().st_size - 100_000:
+                audit['file'] = 'detail/formula_audit.csv'
+                z.writestr(audit['file'], report)
+            else:
+                audit['status'] = 'size_limit'
+        index = dict(schema='scalp-radar-detail-v1', snapshotMs=now, maxZipBytes=LIMIT,
+                     symbols5m=len(symbols), sections=sections, formulaAudit=audit,
+                     notes=['UTF-8 CSV. Unix ms UTC. Join candles by symbol + closeMs. Check receivedMs, recordedMs and observedMs before replay.',
+                            'Taker net USDT = 2 * takerBuyQuote - quoteVolume. Missing or zero volume has no direction.',
+                            'Latest stored observations only. Missing rows and size_limit do not mean zero activity. See coin_continuity.csv.',
+                            'Events contain later state. R12 entry_at is scheduled. Missing outcomes are unknown. Never use outcomes as entry features.'])
+        z.writestr('detail/manifest.json', json.dumps(index, ensure_ascii=False, indent=2))
+        if audit['status'] != 'ok':
+            notify('Formula audit: '+audit['status']+' (see detail/manifest.json)')
+    if path.stat().st_size > LIMIT:
+        raise RuntimeError('Detail exceeds the final ZIP limit. Use EXPORT-LITE.bat.')
+    return sections
