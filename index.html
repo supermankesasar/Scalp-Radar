@@ -199,6 +199,23 @@
 @media(min-width:1081px){main{max-width:1800px;padding:18px 24px 64px}.tab{min-height:90px;padding:11px 14px}.tab .number{font-size:29px}.status{margin-bottom:14px}td,th{padding:10px 11px}}
 @media(max-width:860px){.live-cards,.live-cards:has(>.live-card:nth-child(2):last-child){grid-template-columns:1fr}.live-card{padding:12px;gap:8px}.live-card-body .live-metric strong{font-size:22px}}
 @media(prefers-reduced-motion:reduce){.live-card{transition:none}}
+
+/* Primary signal flow: tabs -> result count, filters and rows -> selected coin. */
+.signal-results{scroll-margin-top:12px;min-width:0}
+.results-heading{margin:0 0 8px}
+.results-heading .section-title,.market-watch-head .section-title{margin:0}
+.signal-results .count-line{justify-content:flex-end}
+.market-watch{margin-top:20px;min-width:0}
+.market-watch-head{margin-bottom:10px}
+.market-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;align-items:start}
+.market-grid>.move5{margin:0;min-width:0}
+.market-secondary{display:flex;flex-direction:column;gap:10px;min-width:0}
+.market-secondary .movers{margin:0;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:8px;background:var(--surface);border-color:var(--stroke)}
+.market-secondary .mover-items{max-width:100%;width:100%;min-width:0;flex-wrap:wrap;overflow-x:hidden;overflow-y:auto;max-height:150px;gap:6px;padding-bottom:2px}
+.market-secondary .mover{max-width:100%;min-width:0;white-space:normal;flex-wrap:wrap;overflow-wrap:anywhere}
+.market-grid .move5-row span{min-width:0;overflow-wrap:anywhere}
+@media(max-width:1080px){.market-grid{grid-template-columns:1fr}}
+@media(max-width:700px){.signal-results{scroll-margin-top:6px}.results-heading{margin-top:2px}.market-watch{margin-top:16px}.market-secondary .movers{padding:11px}.signal-results td.delta.super:nth-child(n+5):nth-child(-n+7){padding:4px 2px;font-size:clamp(11px,3.3vw,14px);white-space:nowrap}}
 </style>
 </head>
 <body>
@@ -219,30 +236,16 @@
 </section>
 <div class="headline"><div class="section-title" style="margin:0">Top 10 watchlist</div><span class="tiny">Top 10 Potensi tampil; tracking terpisah · Sudah ditampilkan 6 jam · detail & arsip tetap ada</span></div>
 <div class="tabs" id="tabs">
- <button class="tab up" data-category="POTENSI_NAIK"><div class="top"><span class="name">↗ Potensi Naik</span><span class="tiny">WATCH</span></div><div class="number" id="countPN">0</div><div class="bottom" id="topPN">Menunggu sinyal</div></button>
- <button class="tab done" data-category="SUDAH_NAIK"><div class="top"><span class="name">↑ Sudah Naik</span><span class="tiny">REACHED</span></div><div class="number" id="countSN">0</div><div class="bottom" id="topSN">Dari potensi naik</div></button>
- <button class="tab down" data-category="POTENSI_TURUN"><div class="top"><span class="name">↘ Potensi Turun</span><span class="tiny">WATCH</span></div><div class="number" id="countPT">0</div><div class="bottom" id="topPT">Menunggu sinyal</div></button>
- <button class="tab done" data-category="SUDAH_TURUN"><div class="top"><span class="name">↓ Sudah Turun</span><span class="tiny">REACHED</span></div><div class="number" id="countST">0</div><div class="bottom" id="topST">Dari potensi turun</div></button>
+ <button class="tab up" data-category="POTENSI_NAIK" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↗ Potensi Naik</span><span class="tiny">WATCH</span></div><div class="number" id="countPN">0</div><div class="bottom" id="topPN">Menunggu sinyal</div></button>
+ <button class="tab done" data-category="SUDAH_NAIK" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↑ Sudah Naik</span><span class="tiny">REACHED</span></div><div class="number" id="countSN">0</div><div class="bottom" id="topSN">Dari potensi naik</div></button>
+ <button class="tab down" data-category="POTENSI_TURUN" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↘ Potensi Turun</span><span class="tiny">WATCH</span></div><div class="number" id="countPT">0</div><div class="bottom" id="topPT">Menunggu sinyal</div></button>
+ <button class="tab done" data-category="SUDAH_TURUN" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↓ Sudah Turun</span><span class="tiny">REACHED</span></div><div class="number" id="countST">0</div><div class="bottom" id="topST">Dari potensi turun</div></button>
 </div>
-<section class="move5" id="move5Panel" aria-labelledby="move5Title">
-  <div class="move5-head">
-    <div><h2 id="move5Title">Gerak 5% · Kripto &amp; emas</h2><p id="move5Coverage" role="status">Menunggu candle 1 menit…</p></div>
-    <div class="move5-ctrl" role="group" aria-label="Rentang pengamatan">
-      <button type="button" data-move-window="15" aria-pressed="false">15m</button>
-      <button type="button" data-move-window="30" aria-pressed="true">30m</button>
-      <button type="button" data-move-window="60" aria-pressed="false">60m</button>
-    </div>
-  </div>
-  <div class="move5-stats" id="move5States" role="group" aria-label="Filter status gerakan"></div>
-  <div class="move5-list" id="move5List"></div>
-  <p class="move5-note" id="move5Note">Diukur dari harga buka awal rentang. Bertahan jika dua candle 1 menit terakhir ditutup minimal 5% searah. Hanya observasi harga.</p>
-</section>
-<div class="movers"><strong>LIVE MOVE · 1M/5M</strong><div class="mover-items" id="liveMovers"><span class="tiny">Menunggu ticker live…</span></div></div>
-<div class="movers"><strong>⚡ HIGH MOVE · 1H</strong><div class="mover-items" id="movers"><span class="tiny">Memantau pergerakan…</span></div></div>
-<section>
- <div class="tools"><button class="ghost active" id="allBtn">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari coin… contoh SOL"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Tampilkan: Semua Volume</option><option value="10000000">Tampilkan: ≥ $10M</option><option value="30000000">Tampilkan: ≥ $30M</option><option value="100000000">Tampilkan: ≥ $100M</option></select></div>
- <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th>Sejak sinyal</th><th>Terbaik sejak sinyal</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span id="countNote">—</span><span>Waktu WIB · candle 5m tertutup</span></div></div>
-<div class="history-panel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><label for="historyFilter" class="tiny">Filter hasil</label> <select id="historyFilter" aria-label="Filter riwayat"><option value="ALL">Semua</option><option value="UP">Sudah Naik</option><option value="DOWN">Sudah Turun</option><option value="PENDING">Sedang dipantau</option><option value="OTHER">Selesai lainnya</option></select><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
+<section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
+ <div class="headline results-heading"><h2 id="signalResultsTitle" class="section-title">Semua sinyal</h2><span id="countNote" class="tiny">Menunggu hasil scanner.</span></div>
+ <div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
+ <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th>Sejak sinyal</th><th>Terbaik sejak sinyal</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Waktu WIB · candle 5m tertutup</span></div></div>
+
 </section>
 <section id="detail" class="detail"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Coin deep dive</div><h2 id="detailSymbol">—</h2><p class="tiny" id="detailTime">—</p></div><button class="pill-btn" id="closeDetail">Tutup ×</button></div><div id="detailError" class="error"></div>
 <div id="detailGrid" class="detail-grid" hidden>
@@ -264,6 +267,29 @@
   <p class="detail-help">Hijau berarti condong Long, merah condong Short. RSI 30–50 condong Short dan 50–70 condong Long. Tepat 50 atau di luar rentang itu ditandai netral. OI, funding, ATR dan volume total tidak menentukan arah. Arus taker menunjukkan tekanan transaksi, bukan jumlah posisi baru.</p>
  </div>
 </div></section>
+<div class="history-panel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><label for="historyFilter" class="tiny">Filter hasil</label> <select id="historyFilter" aria-label="Filter riwayat"><option value="ALL">Semua</option><option value="UP">Sudah Naik</option><option value="DOWN">Sudah Turun</option><option value="PENDING">Sedang dipantau</option><option value="OTHER">Selesai lainnya</option></select><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
+<section id="marketWatch" class="market-watch" aria-labelledby="marketWatchTitle">
+ <div class="headline market-watch-head"><h2 id="marketWatchTitle" class="section-title">Pantauan pasar</h2><span class="tiny">Observasi harga &middot; bukan sinyal entry baru</span></div>
+ <div class="market-grid">
+<section class="move5" id="move5Panel" aria-labelledby="move5Title">
+  <div class="move5-head">
+    <div><h2 id="move5Title">Gerak 5% · Kripto &amp; emas</h2><p id="move5Coverage" role="status">Menunggu candle 1 menit…</p></div>
+    <div class="move5-ctrl" role="group" aria-label="Rentang pengamatan">
+      <button type="button" data-move-window="15" aria-pressed="false">15m</button>
+      <button type="button" data-move-window="30" aria-pressed="true">30m</button>
+      <button type="button" data-move-window="60" aria-pressed="false">60m</button>
+    </div>
+  </div>
+  <div class="move5-stats" id="move5States" role="group" aria-label="Filter status gerakan"></div>
+  <div class="move5-list" id="move5List"></div>
+  <p class="move5-note" id="move5Note">Diukur dari harga buka awal rentang. Bertahan jika dua candle 1 menit terakhir ditutup minimal 5% searah. Hanya observasi harga.</p>
+</section>
+ <div class="market-secondary">
+<div class="movers"><strong>LIVE MOVE · 1M/5M</strong><div class="mover-items" id="liveMovers"><span class="tiny">Menunggu ticker live…</span></div></div>
+<div class="movers"><strong>⚡ HIGH MOVE · 1H</strong><div class="mover-items" id="movers"><span class="tiny">Memantau pergerakan…</span></div></div>
+ </div>
+ </div>
+</section>
 <div class="footer"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div>
 </div>
 </main>

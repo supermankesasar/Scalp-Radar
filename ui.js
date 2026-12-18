@@ -35,7 +35,22 @@ function assetTag(row){
 }
 function err(id,msg){const x=$(id);x.style.display=msg?'block':'none';x.textContent=msg||''}
 function selectedEvent(row){const e=row.journeys||[];if(keys.includes(active))return e.find(j=>j.direction===(active.includes('NAIK')?'UP':'DOWN')&&j.status===(active.startsWith('SUDAH')?'REACHED':'PENDING'))||null;return e.find(j=>j.status==='PENDING')||e.find(j=>j.status==='REACHED')||e[0]||null}
-function categorySwitch(c){active=c;document.querySelectorAll('[data-category]').forEach(z=>z.classList.toggle('active',z.dataset.category===c));$('allBtn').classList.toggle('active',c==='ALL');renderRows()}
+function categorySwitch(c){
+ active=c;
+ document.querySelectorAll('[data-category]').forEach(z=>{
+  const chosen=z.dataset.category===c;z.classList.toggle('active',chosen);z.setAttribute('aria-pressed',String(chosen));
+ });
+ const all=$('allBtn');all.classList.toggle('active',c==='ALL');all.setAttribute('aria-pressed',String(c==='ALL'));
+ $('signalResultsTitle').textContent=c==='ALL'?'Semua sinyal':LABEL[c]||'Hasil sinyal';
+ renderRows();
+ // If filters consume the remaining viewport, reveal the result section on the
+ // actual category click. The background scan must never move the page.
+ const section=$('signalResults'),rows=$('rows');
+ if(section&&rows&&rows.getBoundingClientRect().top>window.innerHeight-80){
+  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  section.scrollIntoView({block:'start',behavior:reduced?'instant':'smooth'});
+ }
+}
 function addCell(tr,label,value,cls){const td=el('td',value,cls);td.dataset.label=label;tr.append(td);return td}
 function countPanels(rows){for(const [k,n,t] of [['POTENSI_NAIK','countPN','topPN'],['SUDAH_NAIK','countSN','topSN'],['POTENSI_TURUN','countPT','topPT'],['SUDAH_TURUN','countST','topST']]){const list=rows.filter(r=>r.categories?.includes(k));$(n).textContent=list.length;$(t).textContent=list.length?list.slice(0,3).map(r=>r.symbol.replace('USDT','')).join(' · '):k.startsWith('SUDAH')?'Belum ada yang mencapai target':'Belum ada sinyal'}}
 // Native minute observations are independent of the ranked R08 watchlist.
