@@ -147,7 +147,20 @@ def audit(archive, sections, freeze):
     root=json.loads(archive.read('manifest.json'))
     rt=root.get('runtimeSnapshot',{})
     start,end=rt.get('sessionStartMs'),rt.get('lastScanMs')
-    matched=(rt.get('matchingProcessStart') is True and rt.get('commit') and
+    identity='git_commit' if rt.get('commit') else None
+    # Downloaded Windows installations can lack Git. A matching session file
+    # still identifies the recorded executable inputs by hash, not a commit.
+    if identity is None and 'candle-recovery-session.json' in archive.namelist():
+        recovery=json.loads(archive.read('candle-recovery-session.json'))
+        digest=recovery.get('source',{}).get('runtimeSha256')
+        if (recovery.get('schema')=='candle-recovery-session-v1'
+                and rt.get('sessionId') and recovery.get('sessionId')==rt['sessionId']
+                and recovery.get('startedMs')==start
+                and (recovery.get('lastScan') or {}).get('observedMs')==end
+                and isinstance(digest,str) and len(digest)==64
+                and all(c in '0123456789abcdef' for c in digest)):
+            identity='runtime_sha256'
+    matched=(rt.get('matchingProcessStart') is True and identity and
              type(start) is int and type(end) is int and 0<=start<=end<=freeze)
     # Research cohort uses the verified active session after startup. Rolling
     # anchors remain separately labelled, even if the session is unavailable.
@@ -324,7 +337,8 @@ def audit(archive, sections, freeze):
     candidates=[dict(scope=k[0],minutes=k[1],side=k[2],regime=k[3],rule=k[4],
         **{field:c[field] for field in ('windows','opportunities5','unknown','eligible','eligibleOpportunities5','selected','hits5')})
         for k,c in sorted(candidate_stats.items())]
-    return dict(schema=SCHEMA,ruleset=RULESET,status='ok',snapshotMs=freeze,sources=sources,horizonsMinutes=HORIZONS,
+    return dict(schema=SCHEMA,ruleset=RULESET,status='ok',snapshotMs=freeze,sources=sources,
+                sessionIdentity=identity if matched else None,horizonsMinutes=HORIZONS,
                 targetPct=TARGETS,anchorMinutes=15,splitMs=split,market=groups,exitStudy=exits,peakExamples=peaks,
                 candidateStudy=candidates,excludedAnchorCounts=dict(exclusions),
                 notes=['Window anchors every 15 minutes, so longer windows overlap. Counts are directional window observations, not unique market episodes.',

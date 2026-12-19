@@ -77,7 +77,10 @@ class LongMoveAuditTests(unittest.TestCase):
         tmp=io.BytesIO()
         with zipfile.ZipFile(tmp,'w') as z:
             z.writestr('manifest.json',json.dumps({'runtimeSnapshot':{'matchingProcessStart':True,
-                'sessionStartMs':0,'lastScanMs':now,'commit':'fixture'}}))
+                'sessionStartMs':0,'lastScanMs':now,'sessionId':'fixture'}}))
+            z.writestr('candle-recovery-session.json',json.dumps({
+                'schema':'candle-recovery-session-v1','startedMs':0,'sessionId':'fixture',
+                'source':{'runtimeSha256':'a'*64},'lastScan':{'observedMs':now}}))
             def put(key,fields,records):
                 f=io.StringIO();w=csv.DictWriter(f,fieldnames=fields);w.writeheader();w.writerows(records)
                 name=key+'.csv';z.writestr(name,f.getvalue());sections[key]={'file':name,'status':'ok','invalid':0}
@@ -96,6 +99,7 @@ class LongMoveAuditTests(unittest.TestCase):
         with zipfile.ZipFile(tmp) as z:
             result=audit(z,sections,now)
             self.assertEqual(result['status'],'ok')
+            self.assertEqual(result['sessionIdentity'],'runtime_sha256')
             market=[r for r in result['market'] if r['scope']=='steady' and r['regime']=='ALL' and r['side']=='UP']
             sixty=next(r for r in market if r['minutes']==60)
             self.assertGreater(sixty['touches']['10'],0)
