@@ -9,6 +9,7 @@ formula dari audit kantor yang negatif.**
   regime dan exit; hasil negatif tetap berlaku.
 - [Forward home experiment](FORWARD_HOME_2026-12-20.md): hipotesis beku,
   sesi 6 jam dan exit ATR/trailing; data rumah belum diverifikasi.
+- [R12 breakdown & shard diagnosis](R12_RULE_AUDIT_2026-12-20.md), [multi-target spec](MULTI_TARGET_RESEARCH_SPEC.md): audit terlebih dahulu, tidak mengubah sinyal live.
 - [Inventaris perapian](REPO_INVENTORY_2026-12-20.md).
 - [Handoff sebelumnya dan bukti historis](archive/README.md).
 

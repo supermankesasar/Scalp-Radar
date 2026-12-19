@@ -15,6 +15,7 @@ retrospektif bukan rekomendasi transaksi.
   — definisi, sumber dan hasil termasuk negatif.
 - [Office 19 Dec](OFFICE_2026-12-19.md), [long movement](LONG_MOVE_AUDIT_2026-12-20.md),
   [forward home](FORWARD_HOME_2026-12-20.md) — audit terbaru.
+- [R12 rule audit](R12_RULE_AUDIT_2026-12-20.md) dan [multi-target Baseline/Runner/Swing](MULTI_TARGET_RESEARCH_SPEC.md).
 - [Inventaris](REPO_INVENTORY_2026-12-20.md) — path dan keputusan perapian.
 
 ## Operasional & rujukan penelitian
