@@ -1,0 +1,234 @@
+{
+  "asOfMs": 1797520534248,
+  "captureFinishedMs": 1797520564932,
+  "nativeRows": 6570,
+  "rowsSha256": "ef81bca6ee3eeb5d209742eb17b247f46e3db55e3103be89033d9defad988a36",
+  "cases": [
+    {
+      "symbol": "BTCUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BNBUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "XAUUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "ETHUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "SOLUSDT",
+      "scenario": "archive_only",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BTCUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BNBUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "XAUUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "ETHUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "SOLUSDT",
+      "scenario": "restart",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BTCUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BNBUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "XAUUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "ETHUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "SOLUSDT",
+      "scenario": "mixed",
+      "ready": true,
+      "rawAndMathParity": true,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BTCUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "BNBUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "AVAXUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "XAUUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "ETHUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    },
+    {
+      "symbol": "SOLUSDT",
+      "scenario": "unavailable",
+      "ready": false,
+      "rawAndMathParity": false,
+      "fakeWsReceipt": false,
+      "passed": true
+    }
+  ],
+  "symbols": [
+    "BTCUSDT",
+    "BNBUSDT",
+    "AVAXUSDT",
+    "XAUUSDT",
+    "ETHUSDT",
+    "SOLUSDT"
+  ],
+  "limits": "Real closed rows. The decision clock, outages, receipts and REST replies are simulated. No live transport, exchange capacity or trading conclusion.",
+  "archive_only": {
+    "restCalls": 0,
+    "requestedSlots": 0,
+    "archiveCompleteWindows": 30,
+    "exportReadyAll": 6
+  },
+  "restart": {
+    "restCalls": 24,
+    "requestedSlots": 102,
+    "archiveCompleteWindows": 6,
+    "exportReadyAll": 6
+  },
+  "mixed": {
+    "restCalls": 30,
+    "requestedSlots": 96,
+    "archiveCompleteWindows": 6,
+    "exportReadyAll": 6
+  },
+  "unavailable": {
+    "restCalls": 12,
+    "requestedSlots": 12,
+    "archiveCompleteWindows": 18,
+    "exportReadyAll": 0
+  },
+  "passed": 24
+}

@@ -9,12 +9,12 @@ ROOT=Path(__file__).resolve().parents[1]
 class LauncherTests(unittest.TestCase):
     def test_unified_launcher(self):
         start=(ROOT/'START-WINDOWS.bat').read_text()
-        alias=(ROOT/'run_overnight.bat').read_text()
+        alias=(ROOT/'archive'/'launchers'/'run_overnight.bat').read_text()
         for flag in ('SCANNER_OVERNIGHT=1','SCANNER_BACKGROUND=1','SCANNER_LIVE_FILTER=R08_MULTI_CORE',
                      'SCANNER_OPEN_BROWSER=1','HOST=127.0.0.1'):
             self.assertIn(flag,start)
         self.assertIn('if not defined SCANNER_DB',start)
-        self.assertIn('call "%~dp0START-WINDOWS.bat"',alias)
+        self.assertIn('call "%~dp0..\\..\\START-WINDOWS.bat"',alias)
         self.assertNotIn('app.py',alias)
     def test_bind_failure_starts_no_workers(self):
         with patch.object(app,'ThreadingHTTPServer',side_effect=OSError('port busy')), patch.object(app.threading,'Thread') as worker:

@@ -1,5 +1,23 @@
 # Current Status — verified from main on 2026-11-26
 
+**18 Dec 2026.** [DETAIL and candle dashboard](archive/DETAIL_2026-12-18.md). The 16:42 WIB snapshot yielded 140,121 comparable R12 outcomes without arithmetic discrepancies. R08 crypto and gold mean fixed-horizon returns after assumed cost were negative at every tested horizon.
+
+## 18 Dec 2026 — 5% monitoring
+
+`3a94186` on PR26 adds an observation panel, API and R08 path outcomes. Historical samples show reversals after confirmation. No change to R08 rankings, R12 shadow, database or main. [Gerak 5% dan hasil simulasi](archive/MOVE_WATCH_2026-12-18.md).
+
+## 18 Dec 2026 — recovery timing and session outcomes
+
+The Windows run on `fec3f80` is closed. Candidate `ec50458` includes the `8510b30` runtime and a portable session report for daily LITE. Live improvement at the first scan remains unverified. No formula promotion. See [Handoff 18 Desember](archive/HANDOFF_2026-12-18.md).
+
+## 17 Dec evening — Windows trial completed
+
+`9672ca6` reached 129,780 / 411,280 successes including reuse, 31.5551% overall. The candidate `fec3f80` on PR26 changes startup restore, recovery scheduling, WS isolation and export timing. All six CI jobs passed. Its live coverage remains unknown. [Evidence and next steps](archive/LIVE_RECOVERY_2026-12-17.md).
+
+## 17 Dec 2026 - PR26 recovery candidate
+
+The native 5m repair lane and session audit are implemented on the research branch. Isolated Python regression tests and fresh six-symbol fault replay passed. Live Windows full-universe coverage is unverified and the previous baseline remains in force. R08, R12, the DB schema and main are unchanged. [Current checkpoint](archive/CANDLE_RECOVERY_2026-12-17.md).
+
 **Baseline inspected before migration:** `b9e5b2883f958d053ab9db432cb4ddacbf839bbd` — `fix(r10): bound pending evaluation, share API cooldown, add concentration diagnostics` (2026-11-26 02:38 UTC). This SHA identifies the **pre-migration state**, not the knowledge-doc commit. Inspect latest `main` before using operationally.
 
 ## Active application and research

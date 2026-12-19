@@ -23,6 +23,7 @@ from research_history import ResearchHistory
 from market_archive import MarketArchive, crypto_universe, usdt_perpetual_metadata
 from scan_worker import compute_full_scan,evaluate_scan_features
 from stream_engine import StreamEngine, LIMIT as WS_LIMIT, TF as WS_TF, close_at
+from move_path import MoveWatch, HORIZONS as MOVE_HORIZONS
 from stream_research import StreamResearch
 from research_r10 import ResearchR10
 from radar_r11 import RadarR11
@@ -33,6 +34,9 @@ from live_publish import Publisher
 from adaptive_depth import AdaptiveDepth
 from runtime_r10 import Runtime
 from rest_guard import REST_GUARD
+from hybrid_trial_status import trial_status
+from candle_recovery import (GRACE_MS, WINDOW as RECOVERY_WINDOW, RecoveryAudit,
+                             RecoveryPacer, RepairQueue, repair_window, source_identity, valid_kline)
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
@@ -60,6 +64,8 @@ RUNTIME = None
 PUBLISHER = None
 ADAPTIVE_DEPTH = None
 PUBLISH_PORT = None
+RECOVERY_AUDIT = None
+MOVE_WATCH = MoveWatch()
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
 MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','XAGUSDT','PAXGUSDT','XAUTUSDT')
@@ -97,6 +103,7 @@ PROMOTION_MIN_TURNOVER = 10_000_000
 MAX_CHASE_PCT = 0.30
 CACHE = {}
 CACHE_LOCK = threading.Lock()
+RECOVERY_PACER = RecoveryPacer()
 
 
 def request_market(endpoint: str, params: dict, ttl: int = 20):
@@ -110,7 +117,7 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
     key = endpoint + "?" + urlencode(params)
     with CACHE_LOCK:
         hit = CACHE.get(key)
-        if hit and hit[0] > time.monotonic() and not ws_kline:
+        if ttl>0 and hit and hit[0] > time.monotonic() and not ws_kline:
             return hit[1]
     REST_GUARD.check()
     if REST_GUARD.history_delay(endpoint)>0:raise RuntimeError('Binance history request budget active')
@@ -132,10 +139,17 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         raise RuntimeError("Gagal menghubungi Binance: %s" % str(e)) from e
     if isinstance(data, dict) and "code" in data and int(data["code"]) < 0:
         raise RuntimeError("Binance API error: %s" % str(data.get("msg", data["code"])))
-    with CACHE_LOCK:
-        CACHE[key] = (time.monotonic() + ttl, data)
+    if ttl>0:
+        with CACHE_LOCK:
+            # Detail kline cache keys include the exact close. Retire old keys
+            # on each detail write so crossing a boundary cannot grow the cache.
+            if 'endTime' in params and endpoint == '/fapi/v1/klines':
+                now = time.monotonic()
+                for expired in [k for k, (until, _) in CACHE.items() if until <= now]:
+                    del CACHE[expired]
+            CACHE[key] = (time.monotonic() + ttl, data)
     if ws_kline and isinstance(data,list):
-        STREAM.seed(sym,tf,data,int(time.time()*1000))
+        STREAM.seed(sym,tf,data,int(time.time()*1000),source='rest')
         with STREAM.lock:STREAM.rest_hits+=1
     return data
 
@@ -156,6 +170,27 @@ def interest_metrics(hist):
     }
 
 
+def detail_risk_levels(close, atr5, side):
+    """Illustrative 5m close-based plan; no orders or R08 promotion."""
+    if side not in ("LONG", "SHORT") or not all(
+            isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+            for v in (close, atr5)):
+        return None
+    sign = 1 if side == "LONG" else -1
+    distance = atr5 * 1.5
+    sl = close - sign * distance
+    tp = close + sign * distance * 1.5
+    if not all(math.isfinite(v) and v > 0 for v in (sl, tp)):
+        return None
+    if not (sl < close < tp if sign == 1 else tp < close < sl):
+        return None
+    return {
+        "direction": side, "referenceClose": close, "stopCandidate": sl,
+        "targetCandidate": tp, "rr": 1.5,
+        "warning": "Acuan candle 5m tertutup; level indikatif, belum diuji sebagai aturan entry."
+    }
+
+
 def build_analysis(data):
     ind = data['indicators']
     trend1 = regime(ind['1h'])
@@ -168,15 +203,18 @@ def build_analysis(data):
     reasons = []
     rsi15 = i15['rsi14']
     vrel = i5['volumeRatio']
+    enough_volume = vrel is not None and vrel >= 1.1
     long_ok = (mode == "BULLISH" and close > i5['ema21'] and (vwap is not None and close > vwap)
-        and 50 <= rsi15 <= 70 and i5['macdHistogram'] > 0 and vrel >= 1.1)
+        and 50 <= rsi15 <= 70 and i5['macdHistogram'] > 0 and enough_volume)
     short_ok = (mode == "BEARISH" and close < i5['ema21'] and (vwap is not None and close < vwap)
-        and 30 <= rsi15 <= 50 and i5['macdHistogram'] < 0 and vrel >= 1.1)
+        and 30 <= rsi15 <= 50 and i5['macdHistogram'] < 0 and enough_volume)
     if mode == "MIXED":
         reasons.append("Tren EMA200 1H dan 4H belum searah; hindari memaksakan entry.")
     else:
         reasons.append("Tren EMA200 1H dan 4H searah: %s." % mode)
-    reasons.append("RSI 15m %.1f; volume candle 5m %.2fx rata-rata 20 candle sebelumnya." % (rsi15, vrel))
+    reasons.append("RSI 15m %.1f. " % rsi15 + (
+        "Volume 5m %.2fx rata-rata 20 candle sebelumnya." % vrel
+        if vrel is not None else "Rasio volume 5m belum tersedia."))
     if vwap is not None:
         reasons.append("Candle 5m terakhir %s VWAP harian UTC." % ("di atas" if close > vwap else "di bawah"))
     if oi.get('available'):
@@ -186,44 +224,82 @@ def build_analysis(data):
         reasons.append("Data OI tidak tersedia, hindari menyimpulkan arah posisi futures.")
     state = "WATCH LONG" if long_ok else "WATCH SHORT" if short_ok else "WAIT"
     atr5 = i5['atr14']
-    risk = None
-    if state != "WAIT" and atr5:
-        distance = atr5 * 1.5
-        risk = {
-            "referenceClose": close, "stopCandidate": close - distance if long_ok else close + distance,
-            "targetCandidate": close + distance*1.5 if long_ok else close - distance*1.5,
-            "rr": 1.5, "warning": "Level indikatif dari candle 5m tertutup; bukan order atau rekomendasi eksekusi."
-        }
+    risk = detail_risk_levels(close, atr5, "LONG" if long_ok else "SHORT" if short_ok else None)
     return {"trend1h":trend1,"trend4h":trend4,"marketRegime":mode,"status":state,"reasons":reasons,"riskIllustration":risk}
 
 
+def detail_indicators(bars):
+    if len(bars) >= 220:
+        return indicators(bars)
+    # Newly listed contracts may have prices long before a reliable EMA200.
+    closes = [bar['close'] for bar in bars]
+    return {
+        'time': bars[-1]['closeTime'] if bars else None,
+        'close': closes[-1] if bars else None,
+        'ema21': ema(closes, 21)[-1] if closes else None,
+        'rsi14': rsi(closes), 'atr14': atr(bars), 'macdHistogram': macd_hist(closes),
+        'ema200': None,
+        'volumeRatio': (bars[-1]['quoteVolume']*20 / total
+                        if len(bars) >= 21 and (total := sum(b['quoteVolume'] for b in bars[-21:-1])) else None),
+    }
+
+
+def detail_bars(rows, tf, now):
+    """Keep gaps visible. Only the last unbroken segment feeds current indicators."""
+    step = WS_TF[tf]
+    valid = [r for r in rows if valid_kline(r, step) and int(r[6]) < now]
+    bars = parse_klines(valid, now)
+    start = 0
+    for i in range(1, len(bars)):
+        if bars[i]['time'] - bars[i-1]['time'] != step:
+            start = i
+    tail = bars[start:]
+    averages = ema([b['close'] for b in tail], 21)
+    for bar, avg in zip(tail, averages):
+        bar['ema21'] = avg
+    return tail, [dict(c, t=c['time']) for c in bars[-120:]]
+
+
 def snapshot(symbol):
-    if not re.fullmatch(r"[A-Z0-9]{3,30}", symbol) or symbol not in active_symbols():
+    if not (3 <= len(symbol) <= 30 and symbol.isalnum()) or symbol not in active_symbols():
         raise ValueError("Pair tidak aktif sebagai USDT perpetual di Binance Futures.")
     now_ms = int(time.time() * 1000)
     endpoints = {
-        "5m": ("/fapi/v1/klines", {"symbol":symbol,"interval":"5m","limit":400}, 24),
-        "15m": ("/fapi/v1/klines", {"symbol":symbol,"interval":"15m","limit":260}, 60),
-        "1h": ("/fapi/v1/klines", {"symbol":symbol,"interval":"1h","limit":260}, 110),
-        "4h": ("/fapi/v1/klines", {"symbol":symbol,"interval":"4h","limit":260}, 160),
         "oiHist": ("/futures/data/openInterestHist", {"symbol":symbol,"period":"5m","limit":30}, 45),
         "premium": ("/fapi/v1/premiumIndex", {"symbol":symbol}, 45),
         "price": ("/fapi/v1/ticker/price", {"symbol":symbol}, 15),
     }
     data = {}
     errors = []
+    # A cached response containing an unfinished bar must never become a final
+    # candle just because the local clock crossed the next interval boundary.
+    for tf, limit, ttl in (('5m',400,24), ('15m',260,60), ('1h',260,110), ('4h',260,160)):
+        endpoints[tf] = ('/fapi/v1/klines', dict(symbol=symbol, interval=tf, limit=limit,
+                                               endTime=close_at(now_ms, WS_TF[tf])), ttl)
+    if STREAM is not None:
+        # Use the existing native minute cache only. No additional REST request.
+        minutes = STREAM.candles(symbol, '1m', WS_LIMIT['1m'], now_ms, require=False, observed_at=now_ms)
+        if minutes:
+            data['1m'] = minutes
     with ThreadPoolExecutor(max_workers=7) as pool:
         pending = {name: pool.submit(request_market, path, args, ttl) for name, (path,args,ttl) in endpoints.items()}
         for name, task in pending.items():
             try:
                 data[name] = task.result()
             except Exception as e:
-                if name in ("5m", "15m", "1h", "4h"):
+                if name == "5m":
                     raise RuntimeError("Gagal mengambil candle %s: %s" % (name, e)) from e
                 errors.append(name + ": " + str(e))
-    kline = {tf:parse_klines(data[tf], now_ms) for tf in ("5m","15m","1h","4h")}
-    ind = {tf:indicators(kline[tf]) for tf in kline}
+    kline, charts = {}, {}
+    for tf in ("1m","5m","15m","1h","4h"):
+        kline[tf], charts[tf] = detail_bars(data.get(tf) or [], tf, now_ms)
+    if not kline['5m']:
+        raise RuntimeError("Belum ada candle 5m yang sudah ditutup.")
+    ind = {tf:detail_indicators(kline[tf]) for tf in kline}
     vwap, reset_date = utc_vwap(kline['5m'])
+    if kline['5m'][0]['time'] > kline['5m'][-1]['time']//86400000*86400000:
+        vwap = None
+        errors.append('Riwayat 5m sejak 00.00 UTC belum lengkap untuk VWAP.')
     oi = interest_metrics(data['oiHist']) if 'oiHist' in data else {"available":False,"reason":"Data OI tidak dapat diambil"}
     premium = data.get('premium') or {}
     funding = float(premium['lastFundingRate'])*100 if 'lastFundingRate' in premium else None
@@ -233,9 +309,17 @@ def snapshot(symbol):
         "indicators":ind, "vwap":{"value":vwap,"anchor":"00:00 UTC","date":reset_date},
         "openInterest":oi, "fundingRatePct":funding, "markPrice":float(premium['markPrice']) if 'markPrice' in premium else None,
         "lastPrice":current, "issues":errors,
-        "chart5m": [{"t":c['time'],"close":c['close']} for c in kline['5m'][-80:]],
+        "chart5m": charts.pop('5m'), "charts": charts,
     }
-    obj['analysis'] = build_analysis(obj)
+    if all(len(kline[tf]) >= 220 and kline[tf][-1]['closeTime'] == close_at(now_ms, WS_TF[tf])
+           for tf in ('5m','15m','1h','4h')):
+        obj['analysis'] = build_analysis(obj)
+    else:
+        obj['analysis'] = {
+            'status': 'WAIT', 'marketRegime': 'Data terbatas',
+            'trend1h': '—', 'trend4h': '—', 'riskIllustration': None,
+            'reasons': ['Riwayat di sebagian interval belum cukup atau candle terakhir belum tersedia.'],
+        }
     return obj
 
 
@@ -272,9 +356,20 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     outside the LIQUID/TOP80 cut, so potential->reached history is not lost.
     """
     validate_scan_options(mode, min_turnover)
-    metadata=usdt_perpetual_metadata(request_market('/fapi/v1/exchangeInfo',{},ttl=3600))
+    exchange=request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
+    metadata=usdt_perpetual_metadata(exchange)
     available=set(metadata)
-    if STREAM is not None:STREAM.set_symbols(available)
+    if STREAM is not None:
+        STREAM.set_symbols(available)
+        MOVE_WATCH.set_market(metadata)
+        listings={}
+        for item in exchange.get('symbols',[]):
+            try:
+                stamp=int(item.get('onboardDate',0))
+                if item.get('symbol') in available and 0<stamp<=int(time.time()*1000):
+                    listings[item['symbol']]=stamp
+            except (ValueError,TypeError,OverflowError):pass
+        STREAM.set_listing_times(listings)
     tickers = request_market('/fapi/v1/ticker/24hr', {}, ttl=120)
     by_symbol = {}
     if not isinstance(tickers, list):
@@ -331,7 +426,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     raw_sets={}
     for tf,limit in (('5m',310),('15m',230),('1h',230),('4h',230)):
         if cache_only:
-            candles=STREAM.candles(symbol,tf,limit-1,now)
+            candles=STREAM.candles(symbol,tf,limit-1,now,observed_at=now+GRACE_MS)
             if candles is None:raise ValueError('CACHE_GAP '+tf)
         else:
             candles=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':tf,'limit':limit},ttl=140)
@@ -342,7 +437,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     if want_minute:
         try:
             if cache_only:
-                raw=STREAM.candles(symbol,'1m',99,now)
+                raw=STREAM.candles(symbol,'1m',99,now,observed_at=now+GRACE_MS)
                 if raw is None:raise ValueError('CACHE_GAP 1m')
             else:
                 raw=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'1m','limit':100},ttl=30)
@@ -428,7 +523,7 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
         'v2Breakdown':evaluation['v2'], 'liveFilter':LIVE_FILTER,
         'minuteError':minute_error, 'contextError':context_error,
         'r08Breakdown':evaluation['r08'], 'r09Breakdown':hybrid,
-        'candleSource':'websocket' if STREAM is not None and STREAM.receipt(symbol,'5m',i5['time']) is not None else 'rest',
+        'candleSource':STREAM.candle_source(symbol,'5m',i5['time']) if cache_only else 'rest',
         'volumePhase':evaluation['volumePhase'], 'vwapDistanceATR':evaluation['vwapDistanceATR'],
         'computedAt':int(time.time()*1000),
         'cpuCalcMs':result['calcMs'],'cpuElapsedMs':cpu_elapsed,'cpuFallback':cpu_fallback,
@@ -497,12 +592,15 @@ def _same_generation(generation):
 def scan_cached_universe(generation,tickers,tracked,scan_now):
     """Submit all ready coins; publish completed groups without a whole-market barrier."""
     started=time.perf_counter()
-    cold=[];cache_miss={}
+    cold=[];cache_miss={};window_statuses={}
     for t in tickers:
+        symbol=t['symbol']
+        status=window_statuses[symbol]={}
         for tf in ('5m','15m','1h','4h'):
-            if STREAM.candles(t['symbol'],tf,WS_LIMIT[tf]-1,scan_now) is None:
-                cold.append(t['symbol']);cache_miss[tf]=cache_miss.get(tf,0)+1
-                break
+            status[tf]=STREAM.window_status(symbol,tf,WS_LIMIT[tf]-1,scan_now,scan_now+GRACE_MS)
+        first=next((tf for tf,v in status.items() if v['reason']!='READY'),None)
+        if first:
+            cold.append(symbol);cache_miss[first]=cache_miss.get(first,0)+1
     cold_set=set(cold)
     cut=close_at(scan_now,300000)
     for sym,row in list(SCAN_REUSE.items()):
@@ -582,6 +680,13 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
     print('[SCAN] Computed',len(results),'/',len(tickers),'cache skipped',len(cold),'in %.2fs'%(metrics['computeWallMs']/1000),flush=True)
     print('[SCAN] Promotion:',metrics['promotion'],'DB wait %.2fs; publish %.2fs'%(metrics['dbLockWaitMs']/1000,metrics['dbBatchMs']/1000),flush=True)
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='DONE',**metrics)
+    if RECOVERY_AUDIT is not None:
+        try:
+            with STREAM.lock:finals={tf:dict(v) for tf,v in STREAM.final_counts.items()}
+            RECOVERY_AUDIT.scan(cut,scan_now+GRACE_MS,window_statuses,len(published),
+                                finals=finals,dispatch=RECOVERY_PACER.snapshot())
+        except (OSError,ValueError,TypeError) as exc:
+            print('Candle recovery audit:',str(exc)[:160],flush=True)
 
 
 def scan_job(generation, mode, min_turnover):
@@ -857,6 +962,8 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path == '/api/live-config':
             self._reply(200,json.dumps({'enabled':bool(PUBLISHER and PUBLISHER.process.is_alive()),'port':PUBLISH_PORT,
                 'adaptiveDepth':ADAPTIVE_DEPTH.status() if ADAPTIVE_DEPTH else {'enabled':False}}).encode(),'application/json')
+        elif route.path == '/api/hybrid-v3-validation':
+            self._reply(200,json.dumps(trial_status(ROOT),allow_nan=False).encode(),'application/json')
         elif route.path == '/api/health':
             self._reply(200, json.dumps({'ok':True,'version':'0.5','storage':'SQLite','activeTracked':len(STORE.active_symbols())}).encode(), 'application/json')
         elif route.path == '/api/runtime':
@@ -881,6 +988,13 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200,json.dumps(R10.status() if R10 else {'enabled':False}).encode(),'application/json')
         elif route.path == '/api/majors':
             result=STREAM.major_status(MAJOR_SYMBOLS) if STREAM is not None else {'enabled':False,'rows':[]}
+            self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/movement/held':
+            values=parse_qs(route.query,keep_blank_values=True).get('minutes',['30'])
+            if len(values)!=1 or values[0] not in {str(h) for h in MOVE_HORIZONS}:
+                self._reply(400,b'{"error":"minutes must be 15, 30 or 60"}','application/json')
+                return
+            result=MOVE_WATCH.snapshot(STREAM,int(values[0]))
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/movement':
             result=STREAM.movement_status() if STREAM is not None else {'enabled':False}
@@ -1018,24 +1132,35 @@ def scan_research_loop():
             STREAM.stop.wait(5)
 
 
-def local_seed_pass(symbols,now):
-    """Restore all local timeframes in parallel BEFORE slower network recovery."""
-    asof=now-15000
+def local_seed_pass(symbols,now,timeframes=('5m','1m','15m','1h','4h')):
+    """Bound SQLite readers and refresh cutoff for each symbol, not a whole pass."""
     def restore(symbol):
+        if STREAM.stop.is_set():return 0
+        observed=max(now,int(time.time()*1000))
+        asof=observed-15000
+        limits={tf:WS_LIMIT[tf]-1 for tf in timeframes
+                if STREAM.candles(symbol,tf,WS_LIMIT[tf]-1,asof) is None}
+        if not limits:return 0
+        receipts={}
+        local=ARCHIVE.cached_windows(symbol,limits,asof,observed_at=observed,receipts=receipts)
         count=0
-        for tf in ('1m','5m','15m','1h','4h'):
-            limit=WS_LIMIT[tf]-1
-            if STREAM.candles(symbol,tf,limit,asof) is not None:continue
-            local=ARCHIVE.cached_rows(symbol,tf,limit,asof,observed_at=now)
-            STREAM.seed(symbol,tf,local,now)
-            count+=int(STREAM.candles(symbol,tf,limit,asof) is not None)
+        for tf,rows in local.items():
+            if STREAM.stop.is_set():break
+            available=max(observed,int(time.time()*1000))
+            STREAM.seed(symbol,tf,rows,available,source='archive',source_receipts=receipts.get(tf))
+            count+=int(STREAM.candles(symbol,tf,limits[tf],asof) is not None)
         return count
-    restored=0;errors=[]
-    with ThreadPoolExecutor(max_workers=min(32,max(8,SCAN_CPU_WORKERS))) as pool:
-        futures={pool.submit(restore,s):s for s in symbols}
-        for fut in as_completed(futures):
-            try:restored+=fut.result()
-            except Exception as exc:errors.append(futures[fut]+': '+str(exc)[:100])
+    restored=0;errors=[];processed=0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0,len(symbols),16):
+            if STREAM.stop.is_set():break
+            futures={pool.submit(restore,s):s for s in symbols[start:start+16]}
+            for fut in as_completed(futures):
+                try:restored+=fut.result()
+                except Exception as exc:errors.append(futures[fut]+': '+str(exc)[:100])
+                processed+=1
+            if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=restored,
+                processed=processed,total=len(symbols),errors=errors[:10],errorCount=len(errors))
     return restored,errors
 
 
@@ -1044,7 +1169,10 @@ def local_seed_loop():
         with STREAM.lock:symbols=sorted(STREAM.symbols)
         if symbols:
             try:
-                count,errors=local_seed_pass(symbols,int(time.time()*1000))
+                # Read the full 5m archive once at startup, without waiting for
+                # a REST round trip per symbol. Later 5m repairs read gaps only.
+                tfs=('5m','15m','1h','4h','1m') if not LOCAL_CACHE_READY.is_set() else ('1m','15m','1h','4h')
+                count,errors=local_seed_pass(symbols,int(time.time()*1000),tfs)
                 if RUNTIME:RUNTIME.beat('local-cache-seed',restoredTimeframes=count,errors=errors[:10],errorCount=len(errors))
             except Exception as exc:
                 print('Local cache restore:',str(exc)[:150],flush=True)
@@ -1053,85 +1181,155 @@ def local_seed_loop():
         STREAM.stop.wait(300 if symbols else 1)
 
 
+def paced_recovery_request(params):
+    """Recheck the actual range at dispatch, after any wait for a shared slot."""
+    def needed():
+        if 'endTime' not in params:return True
+        with STREAM.lock:
+            if params['symbol'] not in STREAM.symbols:return False
+        return STREAM.missing_span(params['symbol'],params['interval'],params['limit'],params['endTime']+1) is not None
+    if not RECOVERY_PACER.reserve(params,REST_GUARD,STREAM.stop,needed):return None
+    return request_market('/fapi/v1/klines',params,ttl=0)
+
+
+def wait_for_local_seed():
+    if ARCHIVE is None:return
+    deadline=time.monotonic()+30
+    while not LOCAL_CACHE_READY.wait(1):
+        if STREAM.stop.is_set() or time.monotonic()>=deadline:return
+
+
+def five_minute_recovery_loop():
+    """One scheduler owns fairness and reserves each symbol until completion."""
+    wait_for_local_seed()
+    queue=RepairQueue()
+    last_refresh=0.
+    candidates={}
+    busy={}
+    def clock_ms():return int(time.time()*1000)
+    def repair(symbol):
+        return repair_window(STREAM,ARCHIVE,paced_recovery_request,symbol,clock_ms(),clock_ms)
+    with ThreadPoolExecutor(max_workers=3,thread_name_prefix='repair-5m') as pool:
+        while not STREAM.stop.is_set():
+            now=clock_ms()
+            if time.monotonic()-last_refresh>=5 or not candidates:
+                with STREAM.lock:symbols=sorted(STREAM.symbols)
+                candidates={s:STREAM.window_status(s,'5m',RECOVERY_WINDOW,now-GRACE_MS,now) for s in symbols}
+                last_refresh=time.monotonic()
+            while len(busy)<3 and not STREAM.stop.is_set():
+                symbol=queue.choose(candidates,time.monotonic(),busy)
+                if symbol is None:break
+                busy[symbol]=pool.submit(repair,symbol)
+            if not busy:
+                if RUNTIME:RUNTIME.beat('five-minute-recovery',state='waiting',
+                    universe=len(candidates),pending=sum(v['reason'] not in ('READY','LISTING_TOO_YOUNG') for v in candidates.values()))
+                STREAM.stop.wait(1)
+                continue
+            done,_=wait(busy.values(),timeout=1,return_when=FIRST_COMPLETED)
+            for symbol,future in list(busy.items()):
+                if future not in done:continue
+                del busy[symbol]
+                result=future.result()
+                current=clock_ms()
+                if RECOVERY_AUDIT:RECOVERY_AUDIT.repair(symbol,result,current)
+                progress=bool(result['archiveUsed'] or result['restUsed'] or not result['remaining'])
+                queue.finish(symbol,time.monotonic(),progress)
+                if symbol in candidates:
+                    candidates[symbol]=STREAM.window_status(symbol,'5m',RECOVERY_WINDOW,current-GRACE_MS,current)
+                if RUNTIME:RUNTIME.beat('five-minute-recovery',state='repairing',symbol=symbol,
+                                        remaining=result['remaining'],errors=result['errors'][:3])
+
+
+def seed_other_windows(symbol,archived,last_attempt):
+    for tf in ('5m','15m','1h','4h','1m'):
+        step=WS_TF[tf];limit=WS_LIMIT[tf]
+        if STREAM.stop.is_set():return
+        now=int(time.time()*1000);asof=now-15000
+        if asof<step:continue
+        cached=STREAM.candles(symbol,tf,limit-1,asof)
+        # The dedicated 5m worker owns missing-window repair. Keep the
+        # existing archive write below for already complete windows.
+        if tf=='5m' and cached is None:continue
+        if cached is None:
+            try:
+                key=(symbol,tf)
+                if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
+                last_attempt[key]=time.monotonic()
+                gap=STREAM.missing_span(symbol,tf,limit-1,asof) if hasattr(STREAM,'missing_span') else None
+                if ARCHIVE is not None:
+                    if not gap:continue
+                    if STREAM.window_status(symbol,tf,limit-1,asof,now)['reason']=='LISTING_TOO_YOUNG':continue
+                    local=ARCHIVE.cached_range(symbol,tf,gap[0],gap[1],now)
+                    if local:
+                        receipts={int(r[6]):at for r,at in local}
+                        STREAM.seed(symbol,tf,[r for r,_ in local if valid_kline(r,step)],
+                                    int(time.time()*1000),source='archive',source_receipts=receipts)
+                    gap=STREAM.missing_span(symbol,tf,limit-1,asof)
+                    if not gap:continue
+                params={'symbol':symbol,'interval':tf,'limit':limit}
+                if gap:
+                    first,last,count=gap
+                    params.update(startTime=first-step+1,endTime=last,limit=count)
+                raw=paced_recovery_request(params)
+                if raw is None:continue
+                received=int(time.time()*1000)
+                raw=[r for r in raw if valid_kline(r,step) and int(r[6])<received
+                     and (not gap or first<=int(r[6])<=last)]
+                if hasattr(STREAM,'seed'):STREAM.seed(symbol,tf,raw,received,source='rest')
+                if ARCHIVE is not None:
+                    ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
+            except Exception as exc:
+                print('Cache seed:',symbol,tf,str(exc)[:100],flush=True)
+                if 'rate limit' in str(exc).lower():
+                    if STREAM.stop.wait(30):return
+                elif STREAM.stop.wait(1):return
+        elif ARCHIVE is not None and tf!='1m':
+            key=(symbol,tf);cut=int(cached[-1][6])
+            if archived.get(key)!=cut:
+                try:
+                    ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in cached[-12:]],now)
+                    archived[key]=cut
+                except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
+        if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
+    if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
+
+
 def minute_seed_loop():
-    """Network recovery stays paced and independent of local all-timeframe restore."""
-    if ARCHIVE is not None:
-        # Bound the initial wait; a failed/slow local restore must not block REST recovery.
-        deadline=time.monotonic()+30
-        while not LOCAL_CACHE_READY.wait(1):
-            if STREAM.stop.is_set():return
-            if time.monotonic()>=deadline:break
+    """Independent symbol jobs share the same paced starts as 5m recovery."""
+    wait_for_local_seed()
     archived={}
     last_attempt={};last_served={}
-    while not STREAM.stop.is_set():
-        with STREAM.lock:symbols=sorted(STREAM.symbols)
-        # Recover complete pairs rather than filling a single timeframe for the entire market.
-        # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
-        majors=set(MAJOR_SYMBOLS)
-        tracked=STORE.active_symbols()
-        recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
-        # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
-        universe=set(symbols)
-        for key in list(last_served):
-            if key not in universe:last_served.pop(key,None)
-        for key in list(last_attempt):
-            if key[0] not in universe:last_attempt.pop(key,None)
-        def pick(pool,excluded,n):
-            return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
-        urgent=pick(tracked,[],2)
-        urgent+=pick(majors,urgent,2)
-        urgent+=pick(recovery,urgent,2)
-        regular=pick(universe,urgent,12-len(urgent))
-        for symbol in urgent+regular:
-            last_served[symbol]=time.monotonic()
-            for tf in ('5m','15m','1h','4h','1m'):
-                step=WS_TF[tf];limit=WS_LIMIT[tf]
-                if STREAM.stop.is_set():return
-                now=int(time.time()*1000);asof=now-15000
-                if asof<step:continue
-                cached=STREAM.candles(symbol,tf,limit-1,asof)
-                if cached is None:
-                    try:
-                        if REST_GUARD.remaining()>0:
-                            if STREAM.stop.wait(min(30.,REST_GUARD.remaining())):return
-                            if REST_GUARD.remaining()>0:break
-                        key=(symbol,tf)
-                        if time.monotonic()-last_attempt.get(key,-1e12)<20:continue
-                        last_attempt[key]=time.monotonic()
-                        if ARCHIVE is not None:
-                            local=ARCHIVE.cached_rows(symbol,tf,limit-1,asof,observed_at=now)
-                            STREAM.seed(symbol,tf,local,now)
-                            if STREAM.candles(symbol,tf,limit-1,asof) is not None:continue
-                        gap=STREAM.missing_span(symbol,tf,limit-1,asof) if hasattr(STREAM,'missing_span') else None
-                        params={'symbol':symbol,'interval':tf,'limit':limit}
-                        if gap:
-                            first,last,count=gap
-                            params.update(startTime=first-step+1,endTime=last,limit=count)
-                        raw=request_market('/fapi/v1/klines',params,ttl=30)
-                        STREAM.seed(symbol,tf,raw,int(time.time()*1000)) if hasattr(STREAM,'seed') else None
-                        if ARCHIVE is not None:
-                            received=int(time.time()*1000)
-                            ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in raw],received)
-                        if STREAM.stop.wait(.8):return
-                    except Exception as exc:
-                        print('Cache seed:',symbol,tf,str(exc)[:100],flush=True)
-                        if 'rate limit' in str(exc).lower():
-                            if STREAM.stop.wait(30):return
-                        elif STREAM.stop.wait(1):return
-                elif ARCHIVE is not None and tf!='1m':
-                    key=(symbol,tf);cut=int(cached[-1][6])
-                    if archived.get(key)!=cut:
-                        try:
-                            ARCHIVE.put('kline_'+tf,symbol,[(r[6],r) for r in cached[-12:]],now)
-                            archived[key]=cut
-                        except Exception as exc:print('Cache archive:',symbol,tf,str(exc)[:100],flush=True)
-                if RUNTIME:RUNTIME.beat('r10-minute-seed',symbol=symbol,timeframe=tf)
-            if hasattr(STREAM,'clear_recovery_if_ready'):STREAM.clear_recovery_if_ready(symbol,int(time.time()*1000)-15000)
-        STREAM.stop.wait(2 if symbols else 1)
+    with ThreadPoolExecutor(max_workers=3 if ARCHIVE is not None else 1,thread_name_prefix='repair-context') as pool:
+        while not STREAM.stop.is_set():
+            with STREAM.lock:symbols=sorted(STREAM.symbols)
+            # Recover complete pairs rather than filling a single timeframe for the entire market.
+            # Preserve 1m research, but get the first usable scalp rows earlier after an outage.
+            majors=set(MAJOR_SYMBOLS)
+            tracked=STORE.active_symbols()
+            recovery=STREAM.recovery_priorities() if hasattr(STREAM,'recovery_priorities') else set()
+            # Small, fair batches: a slow full-market pass must not postpone urgent repairs for hours.
+            universe=set(symbols)
+            for key in list(last_served):
+                if key not in universe:last_served.pop(key,None)
+            for key in list(last_attempt):
+                if key[0] not in universe:last_attempt.pop(key,None)
+            def pick(pool,excluded,n):
+                return sorted((universe&pool)-set(excluded),key=lambda s:(last_served.get(s,-1e12),s))[:n]
+            urgent=pick(tracked,[],2)
+            urgent+=pick(majors,urgent,2)
+            urgent+=pick(recovery,urgent,2)
+            regular=pick(universe,urgent,12-len(urgent))
+            selected=urgent+regular
+            for symbol in selected:
+                last_served[symbol]=time.monotonic()
+            # A symbol occurs once per batch. Finish the batch before pruning its state.
+            jobs=[pool.submit(seed_other_windows,s,archived,last_attempt) for s in selected]
+            for job in as_completed(jobs):job.result()
+            STREAM.stop.wait(.25 if symbols else 1)
 
 
 def serve():
-    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT
+    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT, RECOVERY_AUDIT
     DRAIN_REQUEST.clear();APP_STOP.clear()
     host = os.getenv('HOST', '0.0.0.0')
     port = int(os.getenv('PORT', '8765'))
@@ -1153,11 +1351,16 @@ def serve():
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
     if STREAM is not None:
+        LOCAL_CACHE_READY.clear()
+        started_ms=int(RUNTIME.started*1000) if RUNTIME else int(time.time()*1000)
+        RECOVERY_AUDIT=RecoveryAudit(Path(STORE.path).parent/'candle-recovery-session.json',source_identity(ROOT),started_ms)
+        try:RECOVERY_AUDIT.start()
+        except OSError as exc:print('Candle audit startup:',str(exc)[:160],flush=True)
         if os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
             ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
             if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
             worker('adaptive-depth-shadow',ADAPTIVE_DEPTH.run)
-        for lane in ('minute','ticker','other'):
+        for lane in ('minute','five','higher','ticker','other'):
             worker('ws-'+lane,lambda lane=lane:STREAM.run_forever(lane))
         worker('ws-research',minute_research_loop)
         worker('scan-research-writer',scan_research_loop)
@@ -1169,6 +1372,7 @@ def serve():
             worker('r12-radar',lambda:R12.run(lambda:RUNTIME.beat('r12-radar') if RUNTIME else None))
         if SPOT_FLOW is not None:worker('r12-spot-flow',SPOT_FLOW.run)
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
+        worker('five-minute-recovery',five_minute_recovery_loop)
         worker('r10-minute-seed',minute_seed_loop)
         print('R09 WebSocket enabled; status /api/websocket; research /api/research/1m',flush=True)
     if os.getenv('SCANNER_LOCAL_SSE','1')=='1' and host=='127.0.0.1':

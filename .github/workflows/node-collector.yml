@@ -4,7 +4,8 @@ on:
     paths:
       - 'research/node_collector/**'
       - 'node_runtime/**'
-      - 'START-NODE-SHADOW.bat'
+      - 'archive/launchers/START-NODE-SHADOW.bat'
+      - 'archive/launchers/START-NODE-PREVIEW.bat'
       - 'index.html'
       - 'ui.js'
       - 'sw.js'

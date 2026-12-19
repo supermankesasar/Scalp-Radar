@@ -43,6 +43,7 @@ class P13Tests(unittest.TestCase):
             tickers=[{'symbol':s,'turnover24h':100000000,'change24h':0} for s in ('FAST','SLOW')]
             stream=Mock()
             stream.candles.return_value=[1]
+            stream.window_status.return_value={'reason':'READY'}
             stream.prices.side_effect=lambda symbols,at:{s:100 for s in symbols}
             published=threading.Event()
             def math(t,*args):

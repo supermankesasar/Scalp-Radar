@@ -13,10 +13,15 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(sum(len(g[3]) for g in groups if g[1]=='candles'),516*5)
     def test_lanes_cover_each_stream_once(self):
         groups=stream_groups({'X%dUSDT'%i for i in range(516)})
-        lanes={name:[g for g in groups if stream_lane(g)==name] for name in ('minute','ticker','other')}
+        lanes={name:[g for g in groups if stream_lane(g)==name] for name in ('minute','five','higher','ticker','other')}
         self.assertEqual(sum(map(len,lanes.values())),len(groups))
         self.assertEqual(sum(len(g[3]) for g in lanes['minute']),516)
         self.assertEqual(len(lanes['ticker']),1)
+        self.assertEqual(sum(len(g[3]) for g in lanes['five']),516)
+        self.assertTrue(all(x.endswith('@kline_5m') for g in lanes['five'] for x in g[3]))
+        self.assertEqual(sum(len(g[3]) for g in lanes['higher']),516*3)
+        self.assertEqual(len({x for g in groups if g[1]=='candles' for x in g[3]}),516*5)
+        self.assertTrue(all(g[1]!='candles' for g in lanes['other']))
     def test_missing_shard_and_cooldown(self):
         e=StreamEngine();syms={'AUSDT','BUSDT','CUSDT','DUSDT','EUSDT'};e.set_symbols(syms)
         cut=1800000059999

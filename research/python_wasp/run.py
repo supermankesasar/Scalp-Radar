@@ -1,6 +1,7 @@
 """Generate one isolated JSON preview for Wasp; no production DB or app changes."""
 import argparse
 import importlib.metadata
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,10 @@ from .indicators import compare
 
 SCHEMA = "python-wasp-preview-v1"
 
+@lru_cache(maxsize=1)
+def _versions():
+    return {p:importlib.metadata.version(p) for p in ("numpy","pandas","TA-Lib","ccxt")}
+
 def snapshot(rows, timeframe, asof_ms, metadata):
     frame = normalize(rows, timeframe, asof_ms)
     return {"schema":SCHEMA, "status":"DIAGNOSTIC_ONLY", **metadata,
@@ -18,7 +23,7 @@ def snapshot(rows, timeframe, asof_ms, metadata):
             "generated_ms":time.time_ns()//1_000_000,
             "close_ms_exclusive":int(frame.close_ms_exclusive.iloc[-1]),
             "barCount":len(frame),"close":float(frame.close.iloc[-1]),
-            "versions":{p:importlib.metadata.version(p) for p in ("numpy","pandas","TA-Lib","ccxt")},
+            "versions":dict(_versions()),
             "indicators":compare(frame),"flowAvailable":False,"signalAvailable":False}
 
 def write_preview(path, payload):

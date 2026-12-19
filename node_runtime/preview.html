@@ -58,7 +58,7 @@ function copyText(text,container){
 }
 function candidateText(items){return ['SCALP RADAR | R08 SHADOW (BUKAN SINYAL PRODUKSI)',...items.map(x=>x.key+' | '+x.side+' | score '+x.score+' | close '+fmt(x.price)+' | '+new Date(x.cutoff).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB | '+x.tags.join(', ')),'Belum lolos entry gate, tanpa probabilitas atau jaminan target.'].join('\n');}
 function renderShadow(s){
- const root=$('shadow');root.replaceChildren();if(!s.enabled){root.textContent='Shadow scanner tidak aktif. START-NODE-SHADOW.bat untuk menguji scanner native.';return;}
+ const root=$('shadow');root.replaceChildren();if(!s.enabled){root.textContent='Shadow scanner tidak aktif. archive/launchers/START-NODE-SHADOW.bat untuk menguji scanner native.';return;}
  const c=s.cycle,metrics=node('div','');metrics.className='metrics';metrics.append(metric('Universe Binance',s.universe),metric('Window cache',s.cacheWindows),metric('WS ACK',s.connections),metric('WS closed',s.wsClosed),metric('REST warmup',s.restCalls),metric('REST error',s.restErrors));root.append(metrics);if(s.journalError)root.append(node('p','Journal error: '+s.journalError));else root.append(node('p',s.journalEnabled?'Journal terisolasi aktif':'Journal belum dikonfigurasi (RAM saja)'));
  if(!c){root.append(node('p','Warmup / menunggu cutoff 5m pertama. Belum ada hasil.'));return;}
  const age=s.at-c.cutoff;if(age>330000){root.append(node('p','Siklus terakhir sudah stale; kandidat tidak ditampilkan.'));return;}
