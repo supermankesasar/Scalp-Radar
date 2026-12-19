@@ -4,11 +4,26 @@ import json
 import unittest
 import zipfile
 
-from long_move_audit import audit, btc_regime, path_stats, regime_candidate, MINUTE
+from long_move_audit import audit, btc_regime, path_stats, regime_candidate, new_candidates, MINUTE
 from missed_moves import audit_packet
 
 
 class LongMoveAuditTests(unittest.TestCase):
+    def test_forward_relative_strength_and_trail(self):
+        row=dict(closeMs='59',atr5mPct=1,pct5m=.5,flow5=.2,flow15=.09,
+                 flow60=.04,relVolume5m=1.2,atrRatio=.9,rangeATR=.9,volumeZ=1.1)
+        self.assertTrue(new_candidates(row,{'closeMs':'59','pct5m':.1},'UP')['RELATIVE_FLOW'])
+        self.assertIsNone(new_candidates(row,{'closeMs':'58','pct5m':.1},'UP')['RELATIVE_FLOW'])
+        self.assertTrue(new_candidates(row,None,'UP')['COIL_FLOW'])
+        p=[(i*MINUTE,100,100,100,100,(i+1)*MINUTE) for i in range(5)]
+        p[1]=(MINUTE,100,102,99.5,101.5,2*MINUTE)
+        p[2]=(2*MINUTE,101.5,102,100.5,101,3*MINUTE)
+        ans=path_stats(p,'UP',True,atr=1)[5]['exits']
+        self.assertEqual(ans['ATR_2R'],(2,'TARGET',2))
+        self.assertAlmostEqual(ans['ATR_TRAIL'][0],1)
+        self.assertEqual(ans['ATR_TRAIL'][1:],('STOP',3))
+        self.assertNotIn('ATR_TRAIL',path_stats(p,'UP',True)[5]['exits'])
+
     def test_packet_long_report_cutoff(self):
         tmp=io.BytesIO()
         report={'schema':'scalp-radar-long-moves-v1','snapshotMs':42,'status':'ok'}

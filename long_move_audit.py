@@ -19,6 +19,7 @@ POLICIES = {'SCALP_06_04': (.6,.4), 'SCALP_12_08': (1.2,.8),
             'MOVE_24_12': (2.4,1.2), 'MOVE_5_25': (5,2.5),
             'MOVE_10_4': (10,4)}
 EPS = 1e-9
+RULESET = 'forward-2026-12-20-v2'
 
 
 def rows(archive, section):
@@ -65,7 +66,30 @@ def regime_candidate(snapshot, side, regime):
             and v['atrRatio']>=1.15 and sign*v['bodyATR']>=.3)
 
 
-def path_stats(path, side, exits=False):
+def new_candidates(row, btc_row, side):
+    """Frozen relative-strength and compression hypotheses; never impute."""
+    if row is None:
+        return {'RELATIVE_FLOW':None,'COIL_FLOW':None}
+    s=1 if side=='UP' else -1
+    a={k:number(row.get(k)) for k in ('atr5mPct','pct5m','flow5','flow15','flow60',
+                                      'relVolume5m','atrRatio','rangeATR','volumeZ')}
+    def assess(keys, test):
+        if any(a[k] is None for k in keys):return None
+        return a['atr5mPct']>0 and abs(a['pct5m'])<=max(1,2.5*a['atr5mPct']) and bool(test())
+    aligned=btc_row is not None and btc_row.get('closeMs')==row.get('closeMs')
+    btc_pct=number(btc_row.get('pct5m')) if aligned else None
+    return {
+        'RELATIVE_FLOW': None if btc_pct is None else assess(
+            ('atr5mPct','pct5m','flow5','flow15','flow60','relVolume5m'),
+            lambda:s*(a['pct5m']-btc_pct)>=.2*a['atr5mPct'] and s*a['flow5']>=.1
+            and s*a['flow15']>=.08 and s*a['flow60']>=0 and a['relVolume5m']>=1.1),
+        'COIL_FLOW': assess(('atr5mPct','pct5m','flow5','flow15','atrRatio','rangeATR','volumeZ'),
+            lambda:a['atrRatio']<=1.0 and a['rangeATR']<=1.0 and a['volumeZ']>=1.0
+            and s*a['flow5']>=.15 and s*(a['flow5']-a['flow15'])>=.10),
+    }
+
+
+def path_stats(path, side, exits=False, atr=None):
     """Full contiguous prefixes only. TP/SL checked in chronological order.
 
     If both barriers hit in one minute, assume stop first. A stop gapped
@@ -75,6 +99,10 @@ def path_stats(path, side, exits=False):
     base=path[0][1]
     peak=0.; peak_at=None; worst=0.; worst_at=None
     hits={}; adverse_at=None; settled={}; out={}
+    policies=dict(POLICIES)
+    risk=max(.35,min(3.,atr)) if atr is not None and atr>0 else None
+    if risk is not None:policies['ATR_2R']=(2*risk,risk)
+    trail=-risk if risk is not None else None
     for i,b in enumerate(path,1):
         _,op,hi,lo,cl,_=b
         favorable=((hi if sign==1 else lo)/base-1)*100*sign
@@ -86,20 +114,27 @@ def path_stats(path, side, exits=False):
         for target in TARGETS:
             if target not in hits and favorable>=target-EPS:hits[target]=i
         if exits:
-            for name,(tp,sl) in POLICIES.items():
+            for name,(tp,sl) in policies.items():
                 if name in settled:continue
                 # At open ordering is known; remaining intra-minute ordering isn't.
                 if opening<=-sl+EPS:settled[name]=(min(opening,-sl),'STOP',i)
                 elif opening>=tp-EPS:settled[name]=(tp,'TARGET',i)
                 elif adverse<=-sl+EPS:settled[name]=(-sl,'TIE_STOP' if favorable>=tp-EPS else 'STOP',i)
                 elif favorable>=tp-EPS:settled[name]=(tp,'TARGET',i)
+            if risk is not None and 'ATR_TRAIL' not in settled:
+                # Use only stop level established before this bar; never
+                # assume its high occurred before its low.
+                if opening<=trail+EPS:settled['ATR_TRAIL']=(min(opening,trail),'STOP',i)
+                elif adverse<=trail+EPS:settled['ATR_TRAIL']=(trail,'STOP',i)
+                elif peak>=1.5*risk:trail=max(trail,peak-risk)
         if i in HORIZONS:
             endpoint=(cl/base-1)*100*sign
             out[i]=dict(peak=peak,peakAt=peak_at,worst=worst,worstAt=worst_at,
                 hits=dict(hits),first=[t for t,j in hits.items() if adverse_at is None or j<adverse_at],
                 endpoint=endpoint)
             if exits:
-                out[i]['exits']={k:settled.get(k,(endpoint,'TIME',i)) for k in POLICIES}
+                out[i]['exits']={k:settled.get(k,(endpoint,'TIME',i)) for k in policies}
+                if risk is not None:out[i]['exits']['ATR_TRAIL']=settled.get('ATR_TRAIL',(endpoint,'TIME',i))
                 out[i]['exits']['TIME_ONLY']=(endpoint,'TIME',i)
     return out
 
@@ -175,9 +210,9 @@ def audit(archive, sections, freeze):
             c=exitstats[(*key,name)]
             c['observed']+=1;c[state]+=1;c['sum']+=gross-.20;c['stressSum']+=gross-.35
             c['positiveNet']+=gross>.20+EPS;c['minutesSum']+=i
-    def process(sym,anchor,side,path,reg,rule_decisions,is_market,fresh=False):
+    def process(sym,anchor,side,path,reg,rule_decisions,is_market,fresh=False,atr=None):
         rule_names=[name for name,selected in rule_decisions.items() if selected is True]
-        result=path_stats(path,side,bool(rule_names)) if path else {}
+        result=path_stats(path,side,bool(rule_names),atr) if path else {}
         for h in HORIZONS:
             sc=list(scopes(anchor,h));v=result.get(h)
             status='pending' if anchor+h*MINUTE-1>freeze else 'incomplete' if v is None else 'observed'
@@ -217,10 +252,13 @@ def audit(archive, sections, freeze):
                     for name in rule_names:
                         for rg in dimensions:
                             tally_exit((scope,h,side,rg,name),v['exits'])
+                            if 'ATR_TRAIL' not in v['exits']:
+                                for policy in ('ATR_2R','ATR_TRAIL'):
+                                    exitstats[scope,h,side,rg,name,policy]['missingATR']+=1
                 else:
                     for name in rule_names:
                         for rg in dimensions:
-                            for policy in (*POLICIES,'TIME_ONLY'):exitstats[scope,h,side,rg,name,policy][status]+=1
+                            for policy in (*POLICIES,'TIME_ONLY','ATR_2R','ATR_TRAIL'):exitstats[scope,h,side,rg,name,policy][status]+=1
     for sym,b in bars.items():
         ix={r[0]:i for i,r in enumerate(b)}
         remaining=[1]*len(b)
@@ -240,13 +278,17 @@ def audit(archive, sections, freeze):
             row=snapshot(sym,t)
             rg=regime(t);path=path_at(t)
             for side in ('UP','DOWN'):
-                d=decisions(features(row),side) if row else {'R08_TAG':None,'FLOW_ACTIVITY':None}
-                rules={k:d[k] for k in ('R08_TAG','FLOW_ACTIVITY')}
+                names=('R08_TAG','FLOW_ACTIVITY','IMPULSE_ACCEL','FLOW_REVERSAL')
+                rules=decisions(features(row),side) if row else dict.fromkeys(names)
                 rules['REGIME_EARLY']=regime_candidate(row,side,rg)
-                process(sym,t,side,path,rg,rules,True,row is not None)
+                rules.update(new_candidates(row,snapshot('BTCUSDT',t),side))
+                process(sym,t,side,path,rg,rules,True,row is not None,
+                        number(row.get('atr5mPct')) if row else None)
         for t,side in events.pop(sym,[]):
             anchor=(t//MINUTE+1)*MINUTE
-            process(sym,anchor,side,path_at(anchor),regime(t),{'R08_ALERT':True},False)
+            row=snapshot(sym,t)
+            process(sym,anchor,side,path_at(anchor),regime(t),{'R08_ALERT':True},False,
+                    atr=number(row.get('atr5mPct')) if row else None)
     for sym,evs in events.items():
         for t,side in evs:
             process(sym,(t//MINUTE+1)*MINUTE,side,[],regime(t),{'R08_ALERT':True},False)
@@ -271,7 +313,7 @@ def audit(archive, sections, freeze):
     for key,c in sorted(exitstats.items()):
         scope,h,side,reg,rule,policy=key;n=c['observed']
         exits.append(dict(scope=scope,minutes=h,side=side,regime=reg,rule=rule,policy=policy,
-            **{k:c[k] for k in ('observed','pending','incomplete','TARGET','STOP','TIE_STOP','TIME','positiveNet')},
+            **{k:c[k] for k in ('observed','pending','incomplete','missingATR','TARGET','STOP','TIE_STOP','TIME','positiveNet')},
             meanNetPct=round(c['sum']/n,6) if n else None,stressNetPct=round(c['stressSum']/n,6) if n else None,
             meanExitMinutes=round(c['minutesSum']/n,2) if n else None))
     peaks=[]
@@ -282,7 +324,7 @@ def audit(archive, sections, freeze):
     candidates=[dict(scope=k[0],minutes=k[1],side=k[2],regime=k[3],rule=k[4],
         **{field:c[field] for field in ('windows','opportunities5','unknown','eligible','eligibleOpportunities5','selected','hits5')})
         for k,c in sorted(candidate_stats.items())]
-    return dict(schema=SCHEMA,status='ok',snapshotMs=freeze,sources=sources,horizonsMinutes=HORIZONS,
+    return dict(schema=SCHEMA,ruleset=RULESET,status='ok',snapshotMs=freeze,sources=sources,horizonsMinutes=HORIZONS,
                 targetPct=TARGETS,anchorMinutes=15,splitMs=split,market=groups,exitStudy=exits,peakExamples=peaks,
                 candidateStudy=candidates,excludedAnchorCounts=dict(exclusions),
                 notes=['Window anchors every 15 minutes, so longer windows overlap. Counts are directional window observations, not unique market episodes.',
@@ -291,6 +333,7 @@ def audit(archive, sections, freeze):
                        'R08_ALERT uses next full minute open after actual decision. Candidate variants use hypothetical window open. No real orders or actual fills.',
                        'TP/SL fixed percent, stop first for same-bar ambiguity, stop gaps at adverse open, favorable gaps capped at TP. Round trip cost 0.20 pp and stress 0.35 pp. Complete horizon required for all policies.',
                        'Peak minute identifies the minute containing the extreme, not exact intraminute time. No lookahead of features; future extremes are labels only.',
+                       'ATR_2R uses prior ATR5mPct clamped to 0.35–3% as risk R, TP 2R and SL R. ATR_TRAIL starts at -R, activates after 1.5R and trails peak by R from the next bar. Missing ATR excluded and counted; compare on matching coverage.',
                        'Steady split chronological, crossing windows excluded from split. No rule or policy selected for production.'])
 
 
