@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'research/python_wasp/**'
+      - 'archive/launchers/START-HYBRID-*'
       - '.github/workflows/python-wasp-candidate.yml'
       - 'scan_math.py'
       - 'filters/**'

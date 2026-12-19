@@ -2,15 +2,15 @@
 
 ## 18 Dec 2026 — 5% persistence
 
-Fixed 63-symbol replay, 9,765 native 1m candles, 75 rolling checkpoints. Held at end for 11/44, 21/82 and 39/133 touched directional windows over 15/30/60 minutes. Delayed endpoint after a two-close confirmation and assumed 20 bp cost averaged −0.877%, −1.374%, −1.215% on 18/43/77 evaluable paths respectively. All touches occurred in the high-ATR sample. Windows overlap. The earlier R08 evidence gets new labels only. EDEN faded, INIT had one qualifying close. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+Fixed 63-symbol replay, 9,765 native 1m candles, 75 rolling checkpoints. Held at end for 11/44, 21/82 and 39/133 touched directional windows over 15/30/60 minutes. Delayed endpoint after a two-close confirmation and assumed 20 bp cost averaged −0.877%, −1.374%, −1.215% on 18/43/77 evaluable paths respectively. All touches occurred in the high-ATR sample. Windows overlap. The earlier R08 evidence gets new labels only. EDEN faded, INIT had one qualifying close. [Gerak 5% dan hasil simulasi](archive/MOVE_WATCH_2026-12-18.md).
 
 ## 18 Dec 2026 — per-session price paths
 
-`fec3f80` recorded 93.059% successful opportunities after 15 minutes including reuse, 75.8652% at the first pass across seven retained transitions. Of 41 R08 events in the crypto/gold subset, one touched 5% within 30 minutes on subsequent public data. Zero ended 5% ahead. No 5% directional touch on the R12 focus paths complete in the original local archive. The denominators and source windows differ. The 90-bar held-final replay checks timing logic only. [Handoff 18 Desember](HANDOFF_2026-12-18.md) preserves all counts and caveats.
+`fec3f80` recorded 93.059% successful opportunities after 15 minutes including reuse, 75.8652% at the first pass across seven retained transitions. Of 41 R08 events in the crypto/gold subset, one touched 5% within 30 minutes on subsequent public data. Zero ended 5% ahead. No 5% directional touch on the R12 focus paths complete in the original local archive. The denominators and source windows differ. The 90-bar held-final replay checks timing logic only. [Handoff 18 Desember](archive/HANDOFF_2026-12-18.md) preserves all counts and caveats.
 
 ## 17 Dec evening — negative live result and fresh replay
 
-530 Windows scans, 31.5551% successful overall and 32.9294% after the first 15 minutes. Latest 15 minutes 27.8541%. Offline startup reconstruction found zero complete 5m windows despite 97.56% of native slots available. New candidate passed 172 local tests and 24/24 expected outcomes across 6,570 fresh native candles. [Methods, data and limitations](LIVE_RECOVERY_2026-12-17.md).
+530 Windows scans, 31.5551% successful overall and 32.9294% after the first 15 minutes. Latest 15 minutes 27.8541%. Offline startup reconstruction found zero complete 5m windows despite 97.56% of native slots available. New candidate passed 172 local tests and 24/24 expected outcomes across 6,570 fresh native candles. [Methods, data and limitations](archive/LIVE_RECOVERY_2026-12-17.md).
 
 ## 17 Dec 2026 - native 5m recovery fault replay
 
@@ -22,7 +22,7 @@ Final candidate passed 163 local tests, including history preservation, and
 24/24 cases on a [third fresh capture](../../research/results/candle-recovery-2026-12-17-final.json).
 No live WS or signal quality conclusion follows from these replays.
 
-Six fresh Binance USD-M symbols, 309 closed bars each, 24/24 expected outcomes across tail, scattered, mixed-archive and unavailable cases. Restored windows and indicators matched; unavailable data stayed missing. Faults and receipts were simulated. This is operational validation, with no live WS, full-universe or profitability conclusion. [Methods and limits](CANDLE_RECOVERY_2026-12-17.md) · [Per-symbol results](../../research/results/candle-recovery-2026-12-17.json).
+Six fresh Binance USD-M symbols, 309 closed bars each, 24/24 expected outcomes across tail, scattered, mixed-archive and unavailable cases. Restored windows and indicators matched; unavailable data stayed missing. Faults and receipts were simulated. This is operational validation, with no live WS, full-universe or profitability conclusion. [Methods and limits](archive/CANDLE_RECOVERY_2026-12-17.md) · [Per-symbol results](../../research/results/candle-recovery-2026-12-17.json).
 
 **Verification level:** numerical summaries transcribed from existing repository research on 2026-11-26. They are **EXPLORATORY** proxy outcomes, not trades, audited P&L, or validated strategy performance. The complete original files remain authoritative.
 
@@ -361,7 +361,7 @@ Spot historical 5m request successful for PARTI/MMT, invalid symbol for O/LAB/ID
 All test hits PARTI; none MMT. Spot activity result sparse, no independent evidence of incremental value. Spot/perp difference is normalized flow proxy, not full event CVD divergence. No other exchange tested per user; previous MEXC access limitation unchanged. No measured historical depth/liq or actual trade sequence simulation; all formulas cannot truthfully be considered tested. No production code/threshold changes. Research branch only.
 
 ## 1 Dec 2026 — hybrid operational trial (not signal backtest)
-[Full first PC trial audit](PYTHON_WASP_STACK.md#1-dec-2026--first-user-pc-hybrid-trial-observed-operational-pass-limited-scope): 240/240 successful REST observations, 60/60 cycles, 299 closed bars each; all five common indicator deltas <=2.474e-10 on these overlapping BTC/ETH windows. Mean combined compute 5.931ms; start-relative candle age 43.481s is the main observed timing issue. No market target/entry/exit performance result; keep earlier negative experiments unchanged.
+[Full first PC trial audit](archive/PYTHON_WASP_STACK.md#1-dec-2026--first-user-pc-hybrid-trial-observed-operational-pass-limited-scope): 240/240 successful REST observations, 60/60 cycles, 299 closed bars each; all five common indicator deltas <=2.474e-10 on these overlapping BTC/ETH windows. Mean combined compute 5.931ms; start-relative candle age 43.481s is the main observed timing issue. No market target/entry/exit performance result; keep earlier negative experiments unchanged.
 
 ## 1 Dec 2026 — Hybrid V2 PC trial (operational, not market backtest)
-[Full audit](PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026): 405/420 planned observations OK, Binance 345/345 discovered, native WS used 133/345; decision mean3.267s p95 4.704s, process CPU mean1.593%, no R08 extract differences, no R12 READY or validated signals. Negative receipt-source timestamp in 129/133 WS observations; do not infer network latency. No performance/profitability claim or threshold change.
+[Full audit](archive/PYTHON_WASP_STACK.md#hybrid-v2--15-minute-user-pc-audit-1-dec-2026): 405/420 planned observations OK, Binance 345/345 discovered, native WS used 133/345; decision mean3.267s p95 4.704s, process CPU mean1.593%, no R08 extract differences, no R12 READY or validated signals. Negative receipt-source timestamp in 129/133 WS observations; do not infer network latency. No performance/profitability claim or threshold change.

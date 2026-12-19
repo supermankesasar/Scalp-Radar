@@ -5,6 +5,7 @@ on:
       - p0_recovery.py
       - tests/test_p0_recovery.py
       - database_location.py
+      - tools/MIGRATE-DATABASE.bat
       - .github/workflows/p0-recovery.yml
   workflow_dispatch:
 jobs:

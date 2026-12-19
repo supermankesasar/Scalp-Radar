@@ -2,18 +2,18 @@
 
 ## 18 Dec 2026 — move persistence v1
 
-`GET /api/movement/held?minutes=30` accepts 15, 30 or 60. `universe` is the full exchange-metadata count and `focus` the crypto/gold subset. `ready` requires every closed 1m candle, `touchedSymbols` counts unique instruments and `counts` counts directions. `endPct` and `peakPct` use direction-relative signs internally. UI prices use actual signs. `HELD` means two latest qualifying closes, `FADED` an earlier qualifying run without two at the end, `BRIEF` one or more isolated qualifying closes, `WICK_ONLY` a touch with no qualifying close. [Gerak 5% dan hasil simulasi](MOVE_WATCH_2026-12-18.md).
+`GET /api/movement/held?minutes=30` accepts 15, 30 or 60. `universe` is the full exchange-metadata count and `focus` the crypto/gold subset. `ready` requires every closed 1m candle, `touchedSymbols` counts unique instruments and `counts` counts directions. `endPct` and `peakPct` use direction-relative signs internally. UI prices use actual signs. `HELD` means two latest qualifying closes, `FADED` an earlier qualifying run without two at the end, `BRIEF` one or more isolated qualifying closes, `WICK_ONLY` a touch with no qualifying close. [Gerak 5% dan hasil simulasi](archive/MOVE_WATCH_2026-12-18.md).
 
 ## 18 Dec 2026 — receipt and outcome conventions
 
 - `firstScanByClose` keeps at most 64 first observations of distinct increasing 5m cutoffs. `ageMs` measures time from the last millisecond of the candle. `afterLaunch` excludes an inherited cutoff. `scanHistory` remains the latest 64 individual scan summaries.
 - `ws_held` is the internal origin for a validated final received before local close, made available later. Scanner rows use `websocket_held`. `HELD` appears in 5m status without a normal receipt. `heldReceiptMs` and `heldAvailableMs` retain both clocks. A subsequent normal packet may supply a separate TIMELY or LATE receipt. `beforeLocalClose` includes ineligible packets. Counters track held, heldDuplicate, heldConflict, heldReleased, heldSuperseded and heldExpired.
 - `r08-session-reach-v1` uses price changes in percent and one-based touch minutes ordered by `targetsPct`. A null touch means no hit in an observed horizon. `gapped` and `pending` are unscored. `first` counts target strictly before adverse 3% or target alone. `ambiguous` is a same-minute tie. `endAt5` and `touch5ThenNegative` distinguish touching from ending at the target. The horizon endpoint uses directional gross price change without costs.
-- [Handoff 18 Desember](HANDOFF_2026-12-18.md) includes source bounds, group definitions and prior negative evidence.
+- [Handoff 18 Desember](archive/HANDOFF_2026-12-18.md) includes source bounds, group definitions and prior negative evidence.
 
 ## 17 Dec evening — additive recovery fields
 
-`successful` includes reused publications. `readyAll` counts complete core windows. `wsFinalCounters` counts received finals by timeframe, including `beforeLocalClose`, `timely`, `late`, `duplicate` and selected `invalid` cases. `recoveryDispatch` records weight reservations and starts by interval, pacing mode and deferrals across recovery workers. `repairTotals` still describes 5m attempts. The open kline fast path no longer increments the global message count. [Details](LIVE_RECOVERY_2026-12-17.md).
+`successful` includes reused publications. `readyAll` counts complete core windows. `wsFinalCounters` counts received finals by timeframe, including `beforeLocalClose`, `timely`, `late`, `duplicate` and selected `invalid` cases. `recoveryDispatch` records weight reservations and starts by interval, pacing mode and deferrals across recovery workers. `repairTotals` still describes 5m attempts. The open kline fast path no longer increments the global message count. [Details](archive/LIVE_RECOVERY_2026-12-17.md).
 
 ## 17 Dec 2026 - candle-recovery-session-v1
 
@@ -27,7 +27,7 @@ warmup from the measured interval. Session totals include all scans.
 disabled. The default is true. `SCANNER_PRESERVE_HISTORY=0` restores the old
 30-day event and 36-hour stale-row purge policy.
 
-The sidecar records `sessionId`, `startedMs`, source Git HEAD and runtime SHA-256, `scans`, `opportunities`, `readyAll`, `readyByTf`, `missingByTf`, `repairTotals` and `lastScan`. Counts are cumulative for the current process only. `lastScan.symbols` contains per-timeframe reasons, 5m stored-source counts, archive lateness, and distinct `wsFinal` / `wsLagMs` values when present. `symbolsTruncated` marks omitted detail. Millisecond times are UTC epoch values. See [full definitions and limits](CANDLE_RECOVERY_2026-12-17.md).
+The sidecar records `sessionId`, `startedMs`, source Git HEAD and runtime SHA-256, `scans`, `opportunities`, `readyAll`, `readyByTf`, `missingByTf`, `repairTotals` and `lastScan`. Counts are cumulative for the current process only. `lastScan.symbols` contains per-timeframe reasons, 5m stored-source counts, archive lateness, and distinct `wsFinal` / `wsLagMs` values when present. `symbolsTruncated` marks omitted detail. Millisecond times are UTC epoch values. See [full definitions and limits](archive/CANDLE_RECOVERY_2026-12-17.md).
 
 | Term/field | Definition and correct interpretation | Source/cadence | Caveat |
 |---|---|---|---|

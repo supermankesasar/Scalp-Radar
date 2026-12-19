@@ -283,5 +283,5 @@ def append_detail(path, db, now, tables, notify):
         if audit['status'] != 'ok':
             notify('Formula audit: '+audit['status']+' (see detail/manifest.json)')
     if path.stat().st_size > LIMIT:
-        raise RuntimeError('Detail exceeds the final ZIP limit. Use EXPORT-LITE.bat.')
+        raise RuntimeError('Detail exceeds the final ZIP limit. Use tools/EXPORT-LITE.bat.')
     return sections
