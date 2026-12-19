@@ -242,11 +242,14 @@ def append_detail(path, db, now, tables, notify):
     db.rollback()  # Audit only the exact rows delivered. Release the live WAL reader first.
     from formula_audit import replay
     from missed_moves import census
+    from long_move_audit import audit as long_move_audit
     notify('Replaying formula decisions against exported 1m candles ...')
     with zipfile.ZipFile(path) as source:
         report, audit = replay(source, sections, now)
         notify('Checking all-market 5% moves against recorded signals ...')
         moves = census(source, sections, now)
+        notify('Replaying long market moves, market regimes and TP/SL through 6h ...')
+        longer = long_move_audit(source,sections,now)
     with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         if report:
             if len(report) <= LIMIT - path.stat().st_size - 100_000:
@@ -261,8 +264,16 @@ def append_detail(path, db, now, tables, notify):
             z.writestr(move_info['file'], move_bytes)
         else:
             move_info['status'] = 'size_limit'
+        long_bytes=json.dumps(longer,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+        long_info={'status':longer['status']}
+        if len(zlib.compress(long_bytes,6))+4096 < LIMIT-z.fp.tell()-100_000:
+            long_info['file']='detail/long_moves.json'
+            z.writestr(long_info['file'],long_bytes)
+        else:
+            long_info['status']='size_limit'
         index = dict(schema='scalp-radar-detail-v1', snapshotMs=now, maxZipBytes=LIMIT,
                      symbols5m=len(symbols), sections=sections, formulaAudit=audit, missedMoves=move_info,
+                     longMoves=long_info,
                      notes=['UTF-8 CSV. Unix ms UTC. Join candles by symbol + closeMs. Check receivedMs, recordedMs and observedMs before replay.',
                             'Technical profile audit_core retains the audit inputs and live/R08 candidate identities only. Other technical columns and tag scores omitted to protect minute paths.',
                             'Taker net USDT = 2 * takerBuyQuote - quoteVolume. Missing or zero volume has no direction.',

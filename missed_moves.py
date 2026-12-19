@@ -274,8 +274,15 @@ def audit_packet(archive, manifest, moves):
               'daily_r12_formula_coverage','daily_promotion_reasons','daily_cache_first_missing')
         diagnostics={key:summary.get('sections',{}).get(key) for key in keys}
         diagnostics['unavailable']=[key for key in keys if key in summary.get('unavailable',{})]
+    long_info=manifest.get('longMoves',{})
+    longer=None
+    if long_info.get('file') in names:
+        longer=json.loads(archive.read(long_info['file']))
+        if longer.get('schema')!='scalp-radar-long-moves-v1' or longer.get('snapshotMs')!=manifest.get('snapshotMs'):
+            raise ValueError('Long-move audit does not match archive cutoff')
     return dict(schema='scalp-radar-audit-packet-v1',manifest=root,detailManifest=manifest,
                 rollingDiagnostics=diagnostics,
+                longMoveAudit=longer,
                 formulaAudit=formula,missedMoves=moves,recovery=recovery,
                 evidence=evidence,
                 notes=['Summary of the exact ZIP; raw price paths are not included.',
