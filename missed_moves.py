@@ -14,6 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from move_path import MINUTE, classify, path5
+from precursor_study import Study, features as precursor_features
 
 HORIZONS = (15, 30, 60)
 LEAD_MS = 10 * MINUTE
@@ -71,6 +72,7 @@ def census(archive, sections, freeze):
     matched = (runtime.get('matchingProcessStart') is True and bool(runtime.get('commit'))
                and type(session_start) is int and type(session_end) is int
                and 0 <= session_start <= session_end <= freeze)
+    study = Study(session_start if matched else None,session_end if matched else None)
     required = ('candles_1m', 'technical', 'events', 'r12')
     sources = {k: sections.get(k, {}).get('status', 'unavailable') for k in required}
     usable = lambda k: sources[k] in ('ok', 'empty') and not sections[k].get('invalid')
@@ -89,7 +91,7 @@ def census(archive, sections, freeze):
             reasons = json.loads(r.get('promotionReasons') or '{}')
         except ValueError:
             reasons = {}
-        tech[r['symbol']].append((t, cut, meta, reasons if isinstance(reasons,dict) else {}))
+        tech[r['symbol']].append((t, cut, meta, reasons if isinstance(reasons,dict) else {},precursor_features(r)))
     tech_times = {}
     for sym, items in tech.items():
         items.sort(key=lambda x:(x[0],x[1]))
@@ -118,7 +120,7 @@ def census(archive, sections, freeze):
     def finish(sym,h,start,bars):
         items = tech.get(sym,())
         i = bisect_right(tech_times.get(sym,()), start)-1
-        t,cut,group,reasons = items[i] if i>=0 else (None,None,'UNKNOWN',{})
+        t,cut,group,reasons,feature = items[i] if i>=0 else (None,None,'UNKNOWN',{},None)
         group = 'FOCUS' if group in ('CRYPTO','GOLD') else group
         keys = [('rolling_24h',group,h)]
         if matched and start >= session_start+15*MINUTE and start+h*MINUTE-1<=session_end:
@@ -147,6 +149,11 @@ def census(archive, sections, freeze):
         path = [b[1] for b in reversed(bars)]
         for side in ('UP','DOWN'):
             hit, adverse = first_touch(path,side)
+            # This is an offline hypothetical at the window OPEN, not an
+            # actual alert. Do not use a snapshot stamped at the open itself.
+            if group=='FOCUS' and t is not None and t<start and start-cut<=FRESH_MS and start-t<=FRESH_MS:
+                first5=hit is not None and (adverse is None or hit<adverse)
+                study.add(feature,side,start,h,len(keys)>1,first5,path[0][0],path[-1][3])
             if hit is None:
                 continue
             c['touch5'] += 1
@@ -214,7 +221,7 @@ def census(archive, sections, freeze):
             'r12_before_window','r12_during_before_touch','r12_missed')},
             touchSymbols=len(contributors[key]),r08MissedSnapshotReasons=dict(missed_reasons[key])))
     return dict(schema='scalp-radar-missed-moves-v1',snapshotMs=freeze,status='ok',sources=sources,
-                horizonsMinutes=HORIZONS,leadMinutes=10,freshMinutes=8,groups=output,
+                horizonsMinutes=HORIZONS,leadMinutes=10,freshMinutes=8,groups=output,precursorStudy=study.report(),
                 steadySession=dict(status='matched' if matched else 'unavailable',
                     startMs=session_start if matched else None,lastScanMs=session_end if matched else None,
                     warmupMinutes=15,commit=runtime.get('commit') if matched else None),
@@ -238,7 +245,7 @@ def audit_packet(archive, manifest, moves):
     if 'candle-recovery-session.json' in names:
         recovery = json.loads(archive.read('candle-recovery-session.json'))
         recovery = {k:v for k,v in recovery.items() if k!='scanHistory'}
-        if 'lastScan' in recovery:
+        if isinstance(recovery.get('lastScan'),dict):
             recovery['lastScan'] = {k:v for k,v in recovery['lastScan'].items() if k!='symbols'}
     runtime = root.get('runtimeSnapshot',{})
     sections = manifest.get('sections',{})
@@ -260,7 +267,15 @@ def audit_packet(archive, manifest, moves):
                   latestTechnicalAgeMinutes=age(sections.get('technical',{}).get('latestMs')),
                   freshSessionWindows=complete,r12Rows=sections.get('r12',{}).get('rows'),
                   note='Window availability is not proof of predictive value. Empty R12 rows do not establish why no entries were recorded.')
+    diagnostics={}
+    if 'summary.json' in names:
+        summary=json.loads(archive.read('summary.json'))
+        keys=('daily_r12_coverage','daily_r12_reasons','daily_r12_events',
+              'daily_r12_formula_coverage','daily_promotion_reasons','daily_cache_first_missing')
+        diagnostics={key:summary.get('sections',{}).get(key) for key in keys}
+        diagnostics['unavailable']=[key for key in keys if key in summary.get('unavailable',{})]
     return dict(schema='scalp-radar-audit-packet-v1',manifest=root,detailManifest=manifest,
+                rollingDiagnostics=diagnostics,
                 formulaAudit=formula,missedMoves=moves,recovery=recovery,
                 evidence=evidence,
                 notes=['Summary of the exact ZIP; raw price paths are not included.',

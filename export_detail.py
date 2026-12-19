@@ -3,7 +3,9 @@ import csv
 import io
 import json
 import sqlite3
+import tempfile
 import zipfile
+import zlib
 from candle_recovery import valid_kline
 from move_path import classify
 
@@ -21,6 +23,50 @@ MICRO = ('tradeQuote cvdQuote flow imbalance weightedObiQuote ofiQuote '
          'bidDepthQuote5 askDepthQuote5 spreadPct liqBuy liqSell vpin').split()
 BARS = ('symbol closeMs receivedMs openMs open high low close volume '
         'quoteVolume trades takerBuyVolume takerBuyQuote').split()
+TECH_HEADER = ['symbol','recordedMs','closeMs',*TECH,*FEATURES,*MULTI]
+AUDIT_HEADER = ('symbol recordedMs closeMs contractType underlyingType promotionReasons researchCandidates '
+                'pct5m atr5mPct relVolume5m flow5 flow15 flow60 volumeZ atrRatio rangeATR bodyATR').split()
+
+
+def staged_technical(db, now, budget, stage):
+    """Measure deflated CSV before choosing a schema. Read SQLite only once."""
+    info = {'invalid':0}
+    size = 0
+    compressor = zlib.compressobj(6,zlib.DEFLATED,-15)
+    buf = io.StringIO(newline='')
+    writer = csv.writer(buf,lineterminator='\n')
+    writer.writerow(TECH_HEADER)
+    def flush():
+        data = buf.getvalue().encode('utf-8')
+        stage.write(data)
+        buf.seek(0)
+        buf.truncate()
+        return len(compressor.compress(data))
+    for row in technical(db,now-24*HOUR,now,info):
+        writer.writerow(row)
+        if buf.tell() >= 32768:
+            size += flush()
+    size += flush()+len(compressor.flush())
+    stage.seek(0)
+    compact = size+4096 > budget
+    def reader(db,start,now,output):
+        output.update(invalid=info['invalid'],profile='audit_core' if compact else 'full')
+        with io.TextIOWrapper(stage,encoding='utf-8',newline='') as src:
+            data=csv.DictReader(src)
+            for row in data:
+                row['recordedMs']=int(row['recordedMs'])
+                if compact and row['researchCandidates']:
+                    try:
+                        tags=json.loads(row['researchCandidates'])
+                        if isinstance(tags,list):
+                            row['researchCandidates']=json.dumps([
+                                {k:t[k] for k in ('id','direction','version') if k in t}
+                                for t in tags if isinstance(t,dict) and t.get('id') in (row['liveFilter'],'R08_MULTI_CORE')
+                            ],separators=(',',':'),ensure_ascii=False)
+                    except ValueError:
+                        pass
+                yield [row[k] for k in (AUDIT_HEADER if compact else TECH_HEADER)]
+    return (AUDIT_HEADER if compact else TECH_HEADER),reader
 
 
 def fields(obj, keys):
@@ -176,10 +222,19 @@ def append_detail(path, db, now, tables, notify):
         section('r12', ['r12_entries', 'r12_outcomes'], 24,
                 'symbol decision id cutoff rule direction entry_at quote atr horizon state gross mfe mae evaluated version'.split(),
                 shadow, tables)
-        section('technical', ['research_snapshots'], 24,
-                ['symbol', 'recordedMs', 'closeMs', *TECH, *FEATURES, *MULTI], technical)
-        # Price paths for the audit take priority over slower bars and depth samples.
+        # Guarantee price paths get priority over optional technical fields.
         bars('1m')
+        budget=LIMIT-RESERVE-z.fp.tell()
+        if 'research_snapshots' in tables and budget>0:
+            notify('Measuring technical CSV for the remaining ZIP budget ...')
+            try:
+                with tempfile.TemporaryFile(dir=path.parent) as stage:
+                    header,reader=staged_technical(db,now,budget,stage)
+                    section('technical',['research_snapshots'],24,header,reader)
+            except sqlite3.OperationalError as exc:
+                sections['technical']=dict(status='query_error',invalid=0,rows=0,error=str(exc)[:200])
+        else:
+            section('technical',['research_snapshots'],24,TECH_HEADER,technical)
         for interval in ('15m', '1h', '4h'):
             bars(interval)
         section('micro_1m', ['ws_minute_snapshots'], 2,
@@ -209,6 +264,7 @@ def append_detail(path, db, now, tables, notify):
         index = dict(schema='scalp-radar-detail-v1', snapshotMs=now, maxZipBytes=LIMIT,
                      symbols5m=len(symbols), sections=sections, formulaAudit=audit, missedMoves=move_info,
                      notes=['UTF-8 CSV. Unix ms UTC. Join candles by symbol + closeMs. Check receivedMs, recordedMs and observedMs before replay.',
+                            'Technical profile audit_core retains the audit inputs and live/R08 candidate identities only. Other technical columns and tag scores omitted to protect minute paths.',
                             'Taker net USDT = 2 * takerBuyQuote - quoteVolume. Missing or zero volume has no direction.',
                             'Latest stored observations only. Missing rows and size_limit do not mean zero activity. See coin_continuity.csv.',
                             'Events contain later state. R12 entry_at is scheduled. Missing outcomes are unknown. Never use outcomes as entry features.'])

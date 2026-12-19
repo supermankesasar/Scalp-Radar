@@ -1,5 +1,7 @@
 # Scalp Radar — Knowledge Base Index
 
+**19 Dec 2026.** [Office replay and adaptive DETAIL export](OFFICE_2026-12-19.md). Restored missing 1m audit paths at the original cutoff. R08, R12 and three exploratory alternatives remain negative after assumed costs. No live signal change.
+
 **Home export reconciliation.** [Latest verified database selection and compact audit](HOME_EXPORT_SOURCE_2026-12-18.md). The 23:18 home ZIP contained an older 22:11–22:27 session, not the later verified 22:48–23:05 recovery; formula evidence remains insufficient. Export source check and automatic JSON companion; no formula promotion.
 
 **Latest audit.** [Missed 5% opportunities and compact packet](MISSED_MOVES_2026-12-18.md). Office census shows low matched coverage even during fresh scans. Home recovery log is healthy after warmup; home formula audit not yet accessible. No formula promotion.
