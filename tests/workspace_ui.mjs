@@ -48,6 +48,28 @@ run('state.rows[0].lastClosed5m=200;syncInspector();syncInspector()');
 assert.equal(requested.length,1);
 run('state.rows[0].r08Breakdown.UP={core:0,points:{}};syncInspector()');
 assert.match(nodes.scoreBreakdown.children[1].textContent,/belum tersedia/);
+// Presentation-only freshness: never decorate high scores when data/age/price is invalid.
+sandbox.qnow=now;
+sandbox.qrow={lastClosed5m:now-60000,quoteAt:now-1000,livePrice:100.1};
+const quality=(event,row='qrow',opts='{}')=>run(`signalQuality(${event},${row},{now:qnow,connected:true,...${opts}})`);
+assert.equal(quality('fixture').code,'FRESH');
+assert.equal(quality('{...fixture,startedAt:qnow-480000}').code,'EXPIRED');
+assert.equal(quality('fixture','{...qrow,livePrice:100.31}').code,'CHASE');
+assert.equal(quality('{...fixture,direction:"DOWN"}','{...qrow,livePrice:99.69}').code,'CHASE');
+assert.equal(quality('fixture','{...qrow,livePrice:99.6}').code,'ADVERSE');
+assert.equal(quality('fixture','{...qrow,quoteAt:qnow-90001}').code,'STALE');
+assert.equal(quality('fixture','{...qrow,lastClosed5m:qnow-480001}').code,'STALE');
+assert.equal(quality('fixture','{...qrow,stale:true}').code,'STALE');
+assert.equal(quality('fixture','qrow','{connected:false}').code,'STALE');
+assert.equal(quality('fixture','qrow','{present:false}').code,'STALE');
+assert.equal(quality('{...fixture,startedAt:qnow+1}').code,'STALE');
+assert.equal(quality('{...fixture,status:"REACHED"}').group,'HISTORICAL');
+assert.equal(quality('{...fixture,setupActive:false}').code,'INACTIVE');
+assert.equal(quality('fixture','{...qrow,livePrice:100.30}').code,'FRESH');
+assert.match(run('scoreBadge(90,signalQuality(fixture,qrow,{now:qnow,connected:true})).className'),/elite/);
+assert.match(run('scoreBadge(99,signalQuality(fixture,{...qrow,livePrice:101},{now:qnow,connected:true})).className'),/caution/);
+assert.equal(run('scoreBadge(99,signalQuality(fixture,{...qrow,livePrice:101},{now:qnow,connected:true})).textContent'),'99');
+assert.doesNotMatch(run('scoreBadge(89,signalQuality(fixture,qrow,{now:qnow,connected:true})).className'),/elite/);
 for(const id of ['showSignals','showMoves','fullTable','drawerBackdrop','overlayKind','scoreBreakdown','technicalPanel','toggleTop']){
  assert.equal(html.split('id="'+id+'"').length-1,1);
 }

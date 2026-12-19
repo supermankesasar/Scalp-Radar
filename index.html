@@ -288,6 +288,56 @@ body.drawer-open{overflow:hidden}
 #eventSummary .detail-help{margin-top:5px;font-size:11px}.detail-grid>.panel{min-width:0}
 @media(min-width:768px){.live-card{padding:9px 12px;gap:6px}.live-card-body .live-metric{flex-direction:row;align-items:baseline;gap:7px}.live-card-body .live-metric:last-child{justify-content:flex-end}.live-card-body .live-metric strong{font-size:21px}.live-prices{padding-top:5px}.live-card-foot{padding-top:5px}.live-overview{margin-bottom:12px}.live-card-identity{flex-direction:row;align-items:center;flex-wrap:wrap}.live-card-head .chip{font-size:9px}.live-metric strong{font-size:13px}}
 @media(min-width:768px) and (max-width:1000px){.live-card-body .live-metric{flex-direction:column}.live-card-body .live-metric:last-child{align-items:flex-end}}
+
+/* Freshness is independent from direction and score; no blinking effects. */
+.freshness-line{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+.freshness-badge{display:inline-flex;align-items:center;gap:4px;max-width:100%;font-family:system-ui,sans-serif;font-size:10px;font-weight:800;line-height:1.25;padding:3px 6px;border:1px solid var(--stroke);border-radius:5px;background:var(--soft);color:var(--dim);white-space:normal}
+.freshness-badge.fresh{color:var(--green);border-color:var(--green)}
+.freshness-badge.late,.freshness-badge.stale{color:var(--yellow);border-color:var(--yellow)}
+.freshness-badge.historical{color:var(--dim)}
+tr[data-quality="LATE"],tr[data-quality="STALE"]{background:color-mix(in srgb,var(--yellow) 4%,var(--surface))}
+tr[data-quality="LATE"] td:first-child,tr[data-quality="STALE"] td:first-child{border-left:3px solid var(--yellow)}
+tr.is-selected td:first-child{border-left:3px solid var(--cyan)}
+tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
+.score-badge{display:inline-flex;gap:3px;align-items:center;justify-content:center;line-height:1.25;white-space:nowrap}
+.score-badge.elite{color:#ffe68d;border-color:#e6b447;background:#493b1a;box-shadow:0 0 8px #efb43f38;font-weight:900}
+.score-badge.high{color:var(--green);border-color:var(--green)}
+.score-badge.mid{color:var(--cyan);border-color:var(--cyan)}
+.score-badge.caution{color:var(--yellow);border-color:var(--yellow);background:var(--soft);box-shadow:none}
+.score-badge.neutral{color:var(--dim);border-color:var(--stroke);background:var(--surface)}
+.live-card.elite-card{border-color:#e6b447;box-shadow:0 0 10px #efb43f26}
+.live-card.status-late,.live-card.status-stale{border-top-color:var(--yellow)}
+.live-card .live-card-body .score-badge{font:850 17px/1.25 var(--mono);padding:3px 7px}
+.live-card-foot{align-items:center;flex-wrap:wrap}
+.live-card-foot .freshness-badge{font-size:10px}
+.live-card-foot > .tiny{margin-left:auto}
+.inspector-identity{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.inspector-identity .score-badge{font-size:13px}
+.freshness-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:7px 0;color:var(--dim);font-size:11px}
+.freshness-info{font-size:11px;color:var(--dim);line-height:1.4}
+.volume-spike.extreme{font-weight:900;color:var(--yellow);text-shadow:none}
+.tools{align-items:center;gap:7px}
+.tools input,.tools select,.tools button{height:38px;min-height:38px;line-height:1.25;vertical-align:middle}
+.chart-title>div:first-child{display:flex;flex-direction:column;gap:2px}
+.chart-tools .chart-nav{display:inline-flex;gap:4px;align-items:center;flex:none}
+.chart-tools .chart-nav button{white-space:nowrap}
+.chart-tools .chart-nav .page-start{margin-left:0}
+.chart-tools .chart-nav{margin-left:auto}
+.scan-error{max-width:100%;border:1px solid var(--red);border-radius:9px;padding:8px 10px;margin-bottom:10px;background:var(--surface);color:var(--red)}
+.scan-error summary{font-size:12px;font-weight:800;cursor:pointer;overflow-wrap:anywhere}
+.scan-error #error{margin:7px 0 0;font-size:11px;padding:8px 10px;max-height:125px;overflow:auto;white-space:pre-line}
+.footer summary{cursor:pointer;font-weight:700;color:var(--dim)}.footer-copy{margin-top:7px}
+@media(prefers-color-scheme:light){.score-badge.elite{color:#784800;background:#fff0c4;border-color:#b98518;box-shadow:0 0 6px #b9851830}.live-card.elite-card{border-color:#b98518;box-shadow:0 0 8px #b9851820}}
+@media(max-width:767px){tr[data-quality="LATE"],tr[data-quality="STALE"]{border-left:3px solid var(--yellow)}tr[data-quality="LATE"] td:first-child,tr[data-quality="STALE"] td:first-child,tr.is-selected td:first-child{border-left:0}tr.is-selected{border-left:3px solid var(--cyan)}.freshness-line{gap:3px}.chart-tools .chart-nav{margin-left:0}.tools #freshFilter{min-width:125px}.chart-title strong{font-size:18px}}
+
+@media(min-width:1440px){
+ .signal-workspace:not(.wide-table) .tools .grow{display:none}
+ .signal-workspace:not(.wide-table) .tools input{width:128px;flex:1 1 110px;min-width:110px;max-width:190px}
+ .signal-workspace:not(.wide-table) .tools #sort{width:145px}
+ .signal-workspace:not(.wide-table) .tools #freshFilter{width:115px}
+ .signal-workspace:not(.wide-table) .tools #mode{width:98px}
+ .signal-workspace:not(.wide-table) .tools #minDisplay{width:121px}
+}
 </style>
 </head>
 <body>
@@ -301,7 +351,7 @@ body.drawer-open{overflow:hidden}
 <section class="status"><div><strong id="message">Mengambil daftar market</strong><p class="status-note" id="scanDetails">Sinyal disimpan di server — tab Sudah berasal dari Potensi</p></div><div style="display:flex;align-items:center;gap:10px"><div class="track"><span id="progress"></span></div><span class="tiny" id="time">—</span></div></section>
 <div class="scan-stats" id="scanStats" aria-label="Ringkasan cakupan scanner"></div><p class="tiny" id="promotionStats" style="margin:0 0 12px" aria-live="polite"></p>
 </details></div>
-<div class="error" id="error" role="alert"></div>
+<details id="scanErrorBox" class="scan-error" hidden><summary id="scanErrorSummary" role="status">Gangguan scanner</summary><div class="error" id="error"></div></details>
 <section class="live-overview" aria-label="Top 3 sinyal aktif">
 <div class="headline"><h2 class="section-title" style="margin:0">Top 3 sinyal aktif</h2><div class="top-overview-actions"><span id="topLiveStatus" class="tiny" role="status">Menunggu data</span><button id="toggleTop" type="button" aria-expanded="true" aria-controls="topLiveCards">Ringkas</button></div></div>
 <div id="topLiveCards" class="live-cards"><p class="tiny">Belum ada sinyal aktif yang terverifikasi.</p></div>
@@ -317,8 +367,8 @@ body.drawer-open{overflow:hidden}
 <div class="workspace-nav" role="group" aria-label="Tampilan utama"><button id="showSignals" type="button" aria-pressed="true" aria-controls="signalResults">Scanner</button><button id="showMoves" type="button" aria-pressed="false" aria-controls="move5Panel">Gerak 5% · Kripto &amp; emas</button><button id="fullTable" type="button" aria-pressed="false">Tabel lengkap</button></div>
 <div id="signalWorkspace" class="signal-workspace"><div class="workspace-list"><section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
  <div class="headline results-heading"><h2 id="signalResultsTitle" class="section-title">Semua sinyal</h2><span id="countNote" class="tiny">Menunggu hasil scanner.</span></div>
- <div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
- <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Waktu WIB · candle 5m tertutup</span></div></div>
+ <div class="freshness-line"><span id="freshnessSummary" class="tiny">Menunggu status sinyal</span><span class="tiny" title="Fresh berarti data memenuhi batas usia/quote/gerak, bukan sinyal pasti profit">Skor bukan probabilitas</span></div><div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><select id="freshFilter" aria-label="Status freshness"><option value="ALL">Semua status</option><option value="FRESH">Fresh</option><option value="LATE">Tertinggal</option><option value="STALE">Data usang</option><option value="HISTORICAL">Historis</option><option value="NO_EVENT">Tanpa event</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
+ <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
 
 </section>
 <section class="move5" id="move5Panel" hidden aria-labelledby="move5Title">
@@ -334,10 +384,10 @@ body.drawer-open{overflow:hidden}
   <div class="move5-columns" aria-hidden="true"><span>Pair</span><span>Status</span><span>Puncak / dasar</span><span>Tutup</span><span>Close ≥5%</span><span>Retensi</span></div><div class="move5-list" id="move5List"></div>
   <p class="move5-note" id="move5Note">Diukur dari harga buka awal rentang. Bertahan jika dua candle 1 menit terakhir ditutup minimal 5% searah. Hanya observasi harga.</p>
 </section>
-</div><section id="detail" class="detail" aria-labelledby="detailSymbol"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Live Signal Inspector</div><h2 id="detailSymbol">—</h2><p class="tiny" id="detailTime">—</p></div><div class="inspector-actions"><button class="pill-btn" id="refreshDetail" type="button" hidden>Refresh chart</button><button class="pill-btn" id="closeDetail" type="button" hidden>Tutup ×</button></div></div><div id="detailPlaceholder" class="inspector-placeholder"><strong>Pilih sinyal atau pair</strong><p class="tiny">Lihat harga acuan, chart, target, invalidasi dan faktor teknikal.</p></div><div id="eventSummary" hidden></div><div id="detailError" class="error" role="alert"></div>
+</div><section id="detail" class="detail" aria-labelledby="detailSymbol"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Live Signal Inspector</div><div class="inspector-identity"><h2 id="detailSymbol">—</h2><span id="inspectorScore" hidden></span></div><p class="tiny" id="detailTime">—</p></div><div class="inspector-actions"><button class="pill-btn" id="refreshDetail" type="button" hidden>Refresh chart</button><button class="pill-btn" id="closeDetail" type="button" hidden>Tutup ×</button></div></div><div id="detailPlaceholder" class="inspector-placeholder"><strong>Pilih sinyal atau pair</strong><p class="tiny">Lihat harga acuan, chart, target, invalidasi dan faktor teknikal.</p></div><div id="eventSummary" hidden></div><div id="detailError" class="error" role="alert"></div>
 <div id="detailGrid" class="detail-grid" hidden>
  <div class="panel">
-  <div class="chart-title"><strong id="priceDetail">—</strong><span id="chartWindow" class="tiny"></span></div>
+  <div class="chart-title"><div><span class="tiny" id="priceDetailLabel">Harga snapshot</span><strong id="priceDetail">—</strong></div><span id="chartWindow" class="tiny"></span></div>
   <details id="atrDetails" class="atr-details"><summary>Ilustrasi entry / TP / SL berbasis ATR</summary><section id="levels" class="trade-plan" aria-label="Rencana entry indikatif"></section></details><div class="overlay-controls" id="overlayControls" hidden><label for="overlayKind">Garis pada chart</label><select id="overlayKind"><option value="event">Level sinyal tercatat</option><option value="atr">Ilustrasi setup ATR</option></select></div>
   <div id="chartTools" class="chart-tools" role="group" aria-label="Interval dan navigasi candle"></div>
   <div class="chart-readout" id="chartInfo"></div>
@@ -366,7 +416,7 @@ body.drawer-open{overflow:hidden}
  </div>
  </div>
 </section>
-<div class="footer"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div>
+<details class="footer"><summary>Read-only · Skor heuristik, bukan probabilitas · Metodologi &amp; batasan</summary><div class="footer-copy"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div></details>
 </div>
 </main>
 <nav class="bottom-nav" aria-label="Navigasi mobile"><button type="button" data-nav="signals">Sinyal</button><button type="button" data-nav="moves">Gerak 5%</button><button type="button" data-nav="market">Pantauan</button><button type="button" data-nav="history">Riwayat</button></nav>

@@ -41,8 +41,8 @@ assert.deepEqual(cards.map(c=>c.children[0].children[0].children[0].textContent)
 assert.equal(cards[0].tag,'button');
 assert.equal(cards[0].type,'button');
 assert.match(cards[0].attrs['aria-label'],/AAAUSDT/);
-assert.equal(cards[0].className,'live-card rise');
-assert.equal(cards[1].className,'live-card fall');
+assert.match(cards[0].className,/live-card rise status-stale/);
+assert.match(cards[1].className,/live-card fall status-stale/);
 assert.equal(cards[0].children[1].children[0].children[1].textContent,'89');
 assert.match(cards[0].children[1].children[1].children[1].className,/down/);
 assert.equal(cards[0].children[1].children[1].children[1].textContent,'-0.23%');
