@@ -4,11 +4,27 @@ import json
 import unittest
 import zipfile
 
-from long_move_audit import audit, btc_regime, path_stats, regime_candidate, new_candidates, MINUTE
+from long_move_audit import audit, btc_regime, path_stats, regime_candidate, new_candidates, robustness, MINUTE
 from missed_moves import audit_packet
 
 
 class LongMoveAuditTests(unittest.TestCase):
+    def test_robustness_and_multitarget_path(self):
+        trades=[('A',0,8,10),('A',MINUTE,9,10),('B',0,-1,2),('C',0,.1,1)]
+        r=robustness(trades,5)
+        self.assertEqual(r['all']['n'],4)
+        self.assertEqual(r['nonOverlapping']['n'],3)
+        self.assertEqual(r['nonOverlappingExTop1']['excluded'],['A'])
+        self.assertAlmostEqual(r['nonOverlappingExTop1']['meanNetPct'],-.65)
+        self.assertIsNone(r['nonOverlappingExTop3']['meanNetPct'])
+        p=[(i*MINUTE,100,100,100,100,(i+1)*MINUTE) for i in range(5)]
+        p[0]=(0,100,104,98.9,103.5,MINUTE)
+        p[1]=(MINUTE,103.5,108,103.5,106,2*MINUTE)
+        a=path_stats(p,'UP',atr=.3)[5]
+        self.assertEqual(a['states'],{3:'FADED',5:'BRIEF',8:'WICK_ONLY'})
+        self.assertEqual(a['first'],[3,5,8])
+        self.assertEqual(a['firstBefore3ATR'],[])
+
     def test_forward_relative_strength_and_trail(self):
         row=dict(closeMs='59',atr5mPct=1,pct5m=.5,flow5=.2,flow15=.09,
                  flow60=.04,relVolume5m=1.2,atrRatio=.9,rangeATR=.9,volumeZ=1.1)

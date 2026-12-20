@@ -20,6 +20,7 @@ POLICIES = {'SCALP_06_04': (.6,.4), 'SCALP_12_08': (1.2,.8),
             'MOVE_10_4': (10,4)}
 EPS = 1e-9
 RULESET = 'forward-2026-12-20-v2'
+# Frozen entry and exit hypotheses unchanged; diagnostic additions only.
 
 
 def rows(archive, section):
@@ -99,6 +100,7 @@ def path_stats(path, side, exits=False, atr=None):
     base=path[0][1]
     peak=0.; peak_at=None; worst=0.; worst_at=None
     hits={}; adverse_at=None; settled={}; out={}
+    streak=Counter(); closed=Counter(); confirmed=set(); atr_adverse_at=None
     policies=dict(POLICIES)
     risk=max(.35,min(3.,atr)) if atr is not None and atr>0 else None
     if risk is not None:policies['ATR_2R']=(2*risk,risk)
@@ -111,8 +113,14 @@ def path_stats(path, side, exits=False, atr=None):
         if favorable>peak+EPS:peak,peak_at=favorable,i
         if adverse<worst-EPS:worst,worst_at=adverse,i
         if adverse_at is None and adverse<=-3+EPS:adverse_at=i
+        if atr is not None and atr>0 and atr_adverse_at is None and adverse<=-3*atr+EPS:atr_adverse_at=i
+        endpoint=(cl/base-1)*100*sign
         for target in TARGETS:
             if target not in hits and favorable>=target-EPS:hits[target]=i
+            if endpoint>=target-EPS:
+                closed[target]+=1;streak[target]+=1
+                if streak[target]>=2:confirmed.add(target)
+            else:streak[target]=0
         if exits:
             for name,(tp,sl) in policies.items():
                 if name in settled:continue
@@ -131,12 +139,43 @@ def path_stats(path, side, exits=False, atr=None):
             endpoint=(cl/base-1)*100*sign
             out[i]=dict(peak=peak,peakAt=peak_at,worst=worst,worstAt=worst_at,
                 hits=dict(hits),first=[t for t,j in hits.items() if adverse_at is None or j<adverse_at],
-                endpoint=endpoint)
+                endpoint=endpoint,
+                firstBefore3ATR=[t for t,j in hits.items() if atr is not None and atr>0 and (atr_adverse_at is None or j<atr_adverse_at)],
+                states={t:'HELD' if streak[t]>=2 else 'FADED' if t in confirmed else 'BRIEF' if closed[t] else 'WICK_ONLY' for t in hits})
             if exits:
                 out[i]['exits']={k:settled.get(k,(endpoint,'TIME',i)) for k in policies}
                 if risk is not None:out[i]['exits']['ATR_TRAIL']=settled.get('ATR_TRAIL',(endpoint,'TIME',i))
                 out[i]['exits']['TIME_ONLY']=(endpoint,'TIME',i)
     return out
+
+
+def robustness(trades, horizon):
+    """Greedy chronological non-overlap per symbol; exclude top contributors.
+
+    Exclusions are retrospective stress tests, never tradable filters.
+    """
+    lock={}; disjoint=[]
+    for sym,anchor,gross,peak in sorted(trades,key=lambda t:(t[1],t[0])):
+        if anchor<lock.get(sym,-1):continue
+        lock[sym]=anchor+horizon*MINUTE
+        disjoint.append((sym,anchor,gross,peak))
+    def summary(rs):
+        n=len(rs); total=sum(t[2] for t in rs); mfe=sum(t[3] for t in rs)
+        return dict(n=n,symbols=len({t[0] for t in rs}),
+                    meanNet010Pct=round(total/n-.10,6) if n else None,
+                    meanNetPct=round(total/n-.20,6) if n else None,
+                    meanNet035Pct=round(total/n-.35,6) if n else None,
+                    grossCaptureRatio=round(total/mfe,6) if mfe>EPS else None)
+    result={}
+    for key,rs in (('all',trades),('nonOverlapping',disjoint)):
+        by=Counter()
+        for sym,_,gross,_ in rs:by[sym]+=gross-.20
+        leaders=sorted(by,key=lambda k:(-by[k],k))
+        result[key]=summary(rs)
+        for k in (1,3):
+            excluded=set(leaders[:k])
+            result[key+'ExTop'+str(k)]=dict(summary([t for t in rs if t[0] not in excluded]),excluded=leaders[:k])
+    return result
 
 
 def audit(archive, sections, freeze):
@@ -216,7 +255,7 @@ def audit(archive, sections, freeze):
         ts=indexes.get((source,sym,side),())
         return bisect.bisect_left(ts,touch)>bisect.bisect_left(ts,anchor-10*MINUTE)
     market=defaultdict(Counter);exitstats=defaultdict(Counter); candidate_stats=defaultdict(Counter); examples={}
-    exclusions=Counter()
+    exclusions=Counter(); steady_exits=defaultdict(list)
     peak_times=defaultdict(Counter); hit_times=defaultdict(Counter)
     def tally_exit(key,profiles):
         for name,(gross,state,i) in profiles.items():
@@ -234,12 +273,17 @@ def audit(archive, sections, freeze):
                 if is_market:
                     for rg in dimensions:
                         key=(scope,h,side,rg);c=market[key];c['windows']+=1;c[status]+=1
+                        if status=='incomplete' and matched and anchor+h*MINUTE-1>end:c['extendsPastSession']+=1
                         if status=='observed':
                             c['freshTechnical']+=fresh
                             c['peakSum']+=v['peak'];c['worstSum']+=v['worst']
                             if v['peakAt']:peak_times[key][v['peakAt']]+=1
                             for target,minute in v['hits'].items():c['touch'+str(target)]+=1
                             for target in v['first']:c['first'+str(target)]+=1
+                            for target,state in v['states'].items():c[target,state]+=1
+                            if atr is not None and atr>0:
+                                c['atrObserved']+=1;c['peakAtrSum']+=v['peak']/atr;c['worstAtrSum']+=v['worst']/atr
+                                for target in v['firstBefore3ATR']:c['firstAtr'+str(target)]+=1
                             if 5 in v['hits']:hit_times[key][v['hits'][5]]+=1
                             if 5 in v['first']:
                                 touch=anchor+(v['hits'][5]-1)*MINUTE
@@ -261,10 +305,15 @@ def audit(archive, sections, freeze):
                                     cc['eligible']+=1;cc['eligibleOpportunities5']+=5 in v['first']
                                     if selected:
                                         cc['selected']+=1;cc['hits5']+=5 in v['first']
+                                        for target in v['first']:
+                                            if target!=5:cc['hits'+str(target)]+=1
                 if status=='observed':
                     for name in rule_names:
                         for rg in dimensions:
                             tally_exit((scope,h,side,rg,name),v['exits'])
+                            if scope=='steady' and rg=='ALL':
+                                for policy,(gross,_,_) in v['exits'].items():
+                                    steady_exits[h,side,name,policy].append((sym,anchor,gross,v['peak']))
                             if 'ATR_TRAIL' not in v['exits']:
                                 for policy in ('ATR_2R','ATR_TRAIL'):
                                     exitstats[scope,h,side,rg,name,policy]['missingATR']+=1
@@ -321,7 +370,12 @@ def audit(archive, sections, freeze):
             **{k:c[k] for k in ('windows','observed','pending','incomplete','freshTechnical','eventsMatched5','r12Matched5')},
             touches={str(t):c['touch'+str(t)] for t in TARGETS},firstBefore3={str(t):c['first'+str(t)] for t in TARGETS},
             meanPeakPct=round(c['peakSum']/n,6) if n else None,meanAdversePct=round(c['worstSum']/n,6) if n else None,
-            medianPeakMinute=med(peak_times[key]),medianTouch5Minute=med(hit_times[key])))
+            medianPeakMinute=med(peak_times[key]),medianTouch5Minute=med(hit_times[key]),
+            extendsPastSession=c['extendsPastSession'],atrObserved=c['atrObserved'],
+            meanPeakATR=round(c['peakAtrSum']/c['atrObserved'],6) if c['atrObserved'] else None,
+            meanAdverseATR=round(c['worstAtrSum']/c['atrObserved'],6) if c['atrObserved'] else None,
+            firstBefore3ATR={str(t):c['firstAtr'+str(t)] for t in TARGETS},
+            pathStates={str(t):{s:c[t,s] for s in ('HELD','FADED','BRIEF','WICK_ONLY')} for t in TARGETS}))
     exits=[]
     for key,c in sorted(exitstats.items()):
         scope,h,side,reg,rule,policy=key;n=c['observed']
@@ -329,13 +383,16 @@ def audit(archive, sections, freeze):
             **{k:c[k] for k in ('observed','pending','incomplete','missingATR','TARGET','STOP','TIE_STOP','TIME','positiveNet')},
             meanNetPct=round(c['sum']/n,6) if n else None,stressNetPct=round(c['stressSum']/n,6) if n else None,
             meanExitMinutes=round(c['minutesSum']/n,2) if n else None))
+        if scope=='steady' and reg=='ALL' and n:
+            exits[-1]['robustness']=robustness(steady_exits[h,side,rule,policy],h)
     peaks=[]
     for h in HORIZONS:
         for side in ('UP','DOWN'):
             peaks.extend(sorted((r for (hh,ss,_),r in examples.items() if hh==h and ss==side),
                 key=lambda r:-r['peakPct'])[:3])
     candidates=[dict(scope=k[0],minutes=k[1],side=k[2],regime=k[3],rule=k[4],
-        **{field:c[field] for field in ('windows','opportunities5','unknown','eligible','eligibleOpportunities5','selected','hits5')})
+        **{field:c[field] for field in ('windows','opportunities5','unknown','eligible','eligibleOpportunities5','selected','hits5')},
+        firstTargetHits={str(t):c['hits'+str(t)] for t in TARGETS})
         for k,c in sorted(candidate_stats.items())]
     return dict(schema=SCHEMA,ruleset=RULESET,status='ok',snapshotMs=freeze,sources=sources,
                 sessionIdentity=identity if matched else None,horizonsMinutes=HORIZONS,
@@ -348,7 +405,9 @@ def audit(archive, sections, freeze):
                        'TP/SL fixed percent, stop first for same-bar ambiguity, stop gaps at adverse open, favorable gaps capped at TP. Round trip cost 0.20 pp and stress 0.35 pp. Complete horizon required for all policies.',
                        'Peak minute identifies the minute containing the extreme, not exact intraminute time. No lookahead of features; future extremes are labels only.',
                        'ATR_2R uses prior ATR5mPct clamped to 0.35–3% as risk R, TP 2R and SL R. ATR_TRAIL starts at -R, activates after 1.5R and trails peak by R from the next bar. Missing ATR excluded and counted; compare on matching coverage.',
-                       'Steady split chronological, crossing windows excluded from split. No rule or policy selected for production.'])
+                       'Steady split chronological, crossing windows excluded from split. No rule or policy selected for production.',
+                       'extendsPastSession is a subset of incomplete, not a proven internal gap. ATR sensitivity uses 3x prior unclamped ATR5mPct; ATR-observed reports its denominator. Path states use consecutive target closes (held/faded), any isolated closes (brief), or wick only.',
+                       'Robustness on steady ALL exits uses greedy chronological fixed-horizon non-overlap per symbol within each rule/side/policy. Top 1/3 exclusions rank net contribution within each cohort. Capture ratio is sum gross exit / sum full-horizon MFE, or null when denominator is zero.'])
 
 
 if __name__=='__main__':
