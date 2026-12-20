@@ -12,6 +12,9 @@ formula dari audit kantor yang negatif.**
   belum layak live. [Hipotesis beku](FORWARD_HOME_2026-12-20.md).
 - [R12 breakdown & shard diagnosis](R12_RULE_AUDIT_2026-12-20.md), [multi-target spec](MULTI_TARGET_RESEARCH_SPEC.md): audit terlebih dahulu, tidak mengubah sinyal live.
 - [Inventaris perapian](REPO_INVENTORY_2026-12-20.md).
+- [Gemini round 6](GEMINI_ROUND6_2026-12-20.md): shadow replay with timestamp
+  controls; positive long office returns vanish against market median.
+  No candidate promoted; runner and swing need longer history.
 - [Handoff sebelumnya dan bukti historis](archive/README.md).
 
 Export rumah sudah diaudit; runtime hash/heartbeat cocok, exact Git commit

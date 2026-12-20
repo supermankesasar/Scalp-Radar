@@ -271,7 +271,7 @@ def audit_packet(archive, manifest, moves):
     if 'summary.json' in names:
         summary=json.loads(archive.read('summary.json'))
         keys=('daily_r12_coverage','daily_r12_reasons','daily_r12_events',
-              'daily_r12_formula_coverage','daily_promotion_reasons','daily_cache_first_missing')
+              'daily_r12_formula_coverage','daily_r12_chase_diagnostics','daily_promotion_reasons','daily_cache_first_missing')
         diagnostics={key:summary.get('sections',{}).get(key) for key in keys}
         diagnostics['unavailable']=[key for key in keys if key in summary.get('unavailable',{})]
     long_info=manifest.get('longMoves',{})

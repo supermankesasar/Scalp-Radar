@@ -25,6 +25,7 @@ class RadarR12:
         with self.db() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS r12_cycles(cutoff INTEGER PRIMARY KEY,finished INTEGER,universe INTEGER,eligible INTEGER,coverage TEXT,reasons TEXT);
+            CREATE TABLE IF NOT EXISTS r12_chase_diagnostics(cutoff INTEGER PRIMARY KEY,counts TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS r12_events(symbol TEXT,cutoff INTEGER,decision INTEGER,rule TEXT,state TEXT,direction TEXT,version TEXT,payload TEXT,PRIMARY KEY(symbol,cutoff,rule,direction));
             CREATE TABLE IF NOT EXISTS r12_entries(id INTEGER PRIMARY KEY,symbol TEXT,cutoff INTEGER,decision INTEGER,rule TEXT,direction TEXT,entry_at INTEGER,quote REAL,atr REAL,complete INTEGER DEFAULT 0,UNIQUE(symbol,cutoff,rule,direction));
             CREATE INDEX IF NOT EXISTS r12_pending ON r12_entries(entry_at) WHERE complete=0;
@@ -143,6 +144,7 @@ class RadarR12:
     def finish(self):
         cut=self.cut;coverage=Counter();reasons=Counter(self.reasons.get(s,'PROCESSING_DEADLINE') for s in self.symbols)
         rows=self.rows
+        chase_diagnostics=Counter()
         # Formula 25: same sampled cohort in both denominators; only aggregate after window.
         # Context received prior to cutoff; report as diagnostic, never as a retroactive trigger.
         sample={s:v for s,v in rows.items() if s in self.market24 and self.context_at<=cut and 0<=cut-self.market24[s][0]<=40*STEP}
@@ -153,6 +155,8 @@ class RadarR12:
         with self.db() as db:
             if dataset_rows:db.executemany("INSERT OR IGNORE INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)",dataset_rows)
             for s,(f,tags,_) in rows.items():
+                for direction in ('UP','DOWN'):
+                    chase_diagnostics[direction+':'+r12.chase_gate_reason(f,direction)]+=1
                 for no,key in r12.FORMULAS.items():
                     if f.get(key) is not None:coverage[str(no)]+=1
                 for rule,state,di in tags:
@@ -164,6 +168,7 @@ class RadarR12:
                     entry=(f['decisionAt']//STEP+1)*STEP
                     db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",(s,cut,f['decisionAt'],rule,di,entry,quote,f['atr5m']))
             db.execute("INSERT OR IGNORE INTO r12_cycles VALUES(?,?,?,?,?,?)",(cut,ms(),len(self.symbols),len(rows),pack(dict(coverage)),pack(dict(reasons))))
+            db.execute("INSERT OR IGNORE INTO r12_chase_diagnostics VALUES(?,?)",(cut,pack(dict(chase_diagnostics))))
         self.settle(cut)
         with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values()),'datasetEnabled':self.dataset_enabled,'datasetAttempted':len(dataset_rows),'datasetCompressedBytes':sum(len(x[-1] or b'') for x in dataset_rows)}
         # Rank observed aggressive quote flow independently of the production signal ranking.
@@ -179,6 +184,7 @@ class RadarR12:
                 'buyPressure':sorted((x for x in values if x['netAggressiveQuote']>0),key=lambda x:-x['netAggressiveQuote'])[:10],
                 'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
         with self.lock:
+            self.latest['chaseDiagnostics']=dict(chase_diagnostics)
             self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
             self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
                 ('vpin','weightedObiQuote','bidLtrQuote','askLtrQuote','ofiNormalized','hawkesRatioFixed',

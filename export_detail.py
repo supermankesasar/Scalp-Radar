@@ -166,14 +166,23 @@ def shadow(db, start, now, info, tables):
         'ORDER BY e.decision DESC,e.id DESC,o.horizon', (now, start, now, now))
 
 
+def micro_anchor(runtime,now):
+    start,end=runtime.get('sessionStartMs'),runtime.get('lastScanMs')
+    if (runtime.get('matchingProcessStart') is True and runtime.get('sessionId')
+            and type(start) is int and type(end) is int and 0<=start<=end<=now):
+        return end
+    return now
+
+
 def append_detail(path, db, now, tables, notify):
     """Bound compressed output by checking bytes actually written every 32 KiB."""
     sections = {}
     symbols = set()
     with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        def section(name, required, hours, header, reader, *args):
-            start = now-hours*HOUR
-            info = sections[name] = dict(fromExclusiveMs=start, toInclusiveMs=now,
+        def section(name, required, hours, header, reader, *args, anchor=None):
+            end = now if anchor is None else anchor
+            start = end-hours*HOUR
+            info = sections[name] = dict(fromExclusiveMs=start, toInclusiveMs=end,
                                          rows=0, invalid=0, status='empty', clock=header[1])
             missing = sorted(set(required)-tables)
             if missing:
@@ -190,7 +199,7 @@ def append_detail(path, db, now, tables, notify):
             info['file'] = dest
             with z.open(dest, 'w') as out:
                 try:
-                    for row in reader(db, start, now, info, *args):
+                    for row in reader(db, start, end, info, *args):
                         if buffer.tell() >= 32768:
                             out.write(buffer.getvalue().encode('utf-8'))
                             buffer.seek(0)
@@ -237,8 +246,14 @@ def append_detail(path, db, now, tables, notify):
             section('technical',['research_snapshots'],24,TECH_HEADER,technical)
         for interval in ('15m', '1h', '4h'):
             bars(interval)
+        # Keep the rolling audit freeze unchanged; anchor the short micro
+        # sample to the matched collector session instead of an idle export.
+        runtime=json.loads(z.read('manifest.json')).get('runtimeSnapshot',{})
+        anchor=micro_anchor(runtime,now)
         section('micro_1m', ['ws_minute_snapshots'], 2,
-                ['symbol', 'closeMs', 'observedMs', 'close', 'lagMs', *MICRO], micro, symbols)
+                ['symbol', 'closeMs', 'observedMs', 'close', 'lagMs', *MICRO], micro, symbols,
+                anchor=anchor)
+        sections['micro_1m']['anchor']='matched_last_scan' if anchor!=now else 'export_snapshot'
     db.rollback()  # Audit only the exact rows delivered. Release the live WAL reader first.
     from formula_audit import replay
     from missed_moves import census

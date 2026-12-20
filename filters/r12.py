@@ -149,6 +149,21 @@ def features(raw,cut,raw5=(),raw1h=(),btc_raw=(),micro=None,derivatives=None,quo
     f['sweepUp']=r[3]<min(x[3] for x in m[-16:-1]) and p>min(x[3] for x in m[-16:-1])
     f['sweepDown']=r[2]>max(x[2] for x in m[-16:-1]) and p<max(x[2] for x in m[-16:-1])
     return f
+def chase_gate_reason(f, direction):
+    """Diagnostic only, mutually exclusive per eligible direction."""
+    up=direction=='UP'
+    if f.get('quoteUp' if up else 'quoteDown') is None or f.get('spreadPct') is None:
+        return 'MISSING_FRESH_QUOTE'
+    if not f.get('atr5m'):return 'MISSING_ATR5M'
+    if not f.get('price'):return 'NO_TRIGGER_REF_PRICE'
+    chase=f.get('longChaseAtr' if up else 'shortChaseAtr')
+    if chase is None:return 'MISSING_CHASE_VALUE'
+    if f['spreadPct']>r12_micro.SPREAD_CAP_PCT:return 'GATE_REJECTED_SPREAD'
+    if chase>r12_micro.CHASE_ATR_CAP:return 'GATE_REJECTED_CHASE'
+    if chase<-r12_micro.ADVERSE_ATR_CAP:return 'GATE_REJECTED_ADVERSE'
+    return 'PASS'
+
+
 def candidates(f):
     """Separate ablations; no all-indicator AND wall and no artificial probability."""
     if not f:return []
