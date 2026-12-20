@@ -25,3 +25,7 @@ bukan pengulangan export yang sama. Baseline R08 dan R12 tetap negatif.
 Seven separately versioned prospective rule families, opt-in
 `SCANNER_R7_FORWARD=1`. No need to rerun historical replay first or run
 individual formula sessions. One ordinary daily DETAIL export.
+
+**R8 next:** [frozen contract and capture preview](R8_FROZEN.md). Continue R7
+without restarting for this stage; full R8 validation remains blocked by
+lifecycle, controls and Swing parity/backtest completion.

@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from filters import r12, r12_micro, r7_live
+import r8_shadow
 from move_path import classify
 import r12_dataset
 from scan_math import parse_klines, rsi, macd_hist, extra_indicators
@@ -22,6 +23,7 @@ class RadarR12:
         self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
         self.r7=r7_live.Forward() if os.getenv('SCANNER_R7_FORWARD','0')=='1' else None
         self.r7_meta={};self.r7_rows=[];self.r7_counts=Counter()
+        self.r8=None
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
         self.rows={};self.reasons={};self.symbols=[];self.finished=False
@@ -36,6 +38,9 @@ class RadarR12:
             CREATE TABLE IF NOT EXISTS r12_outcomes(entry_id INTEGER,horizon INTEGER,state TEXT,gross REAL,mfe REAL,mae REAL,evaluated INTEGER,PRIMARY KEY(entry_id,horizon));
             """)
             if self.dataset_enabled:r12_dataset.schema(db)
+        if self.r7 and os.getenv("SCANNER_R8_CAPTURE","0")=="1":
+            try:self.r8=r8_shadow.Collector(path,engine)
+            except Exception as exc:print("R8 capture disabled:",exc,flush=True)
         if self.r7:print('R7 FORWARD SHADOW enabled: seven rule families, PRICE_PATH vs BOOK, no live ranking change.',flush=True)
     def set_market(self,metadata):
         if self.r7:self.r7_meta={s:classify(s,v.get('contractType'),v.get('underlyingType')) for s,v in metadata.items()}
@@ -104,6 +109,7 @@ class RadarR12:
         with self.engine.lock:self.symbols=sorted(self.engine.symbols)
         self.r7_rows=[];self.r7_counts=Counter();self.r7_btc_hourly=None;self.r7_error=None
         self.r7_inputs={}
+        self.r8_cov={};self.r8_triggers=[]
         if self.r7:self.r7.prune(cut,set(self.symbols))
         # Rotate first-processed symbols fairly across time; no alphabetical starvation.
         if self.symbols:
@@ -189,6 +195,17 @@ class RadarR12:
         for (rule,side),state in cov.items():self.r7_counts[rule+':'+side+':'+state]+=1
         a=r12.atr(five);price=one[-1][4] if one else None
         d=ms()
+        if self.r8:
+            for rule in r7_live.RULES:
+                for di in ('UP','DOWN'):
+                    key=(s,'LONG' if di=='UP' else 'SHORT',rule)
+                    state=cov.get((rule,di))
+                    # No control from unevaluated or missing inputs.
+                    code=(r8_shadow.NOT_EVALUATED if d-cut>15000 or (not is5 and rule not in ('SWEEP_RECLAIM','EXHAUSTION'))
+                          else r8_shadow.NO_TRIGGER if state=='rejected'
+                          else r8_shadow.NOT_EVALUATED if state=='trigger'
+                          else r8_shadow.DATA_UNAVAILABLE)
+                    self.r8_cov[key]=(code,r8_shadow.NOT_EVALUATED)
         if d-cut>15000:self.r7_counts['deadline']+=1;return
         if not a or not price:return
         ask,bid,spread=self.book(s,d)
@@ -204,6 +221,13 @@ class RadarR12:
             gated=(chase is not None and spread is not None and spread<=.08
                    and -.25<=chase<=.4)
             self.r7_rows.append((s,rule,side,d,a,price,quote,spread,chase,gated))
+            if self.r8:
+                di='LONG' if side=='UP' else 'SHORT'
+                self.r8_cov[s,di,rule]=(r8_shadow.TRIGGERED,
+                    r8_shadow.TRIGGERED if gated else r8_shadow.DATA_UNAVAILABLE if spread is None or quote is None or chase is None else r8_shadow.NO_TRIGGER)
+                q=self.market24.get(s)
+                qvol=q[1] if q and self.context_at<=cut and 0<=cut-q[0]<=40*STEP else None
+                self.r8_triggers.append((s,rule,di,d,a,price,bid,ask,spread,gated,qvol))
             self.r7_counts[rule+':PATH_READY']+=1
             self.r7_counts[rule+(':BOOK_READY' if gated else ':BOOK_WAIT')]+=1
     def finish(self):
@@ -248,6 +272,20 @@ class RadarR12:
                             db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",
                                        (s,cut,d,name,di,(d//STEP+1)*STEP,context,a))
                 db.execute("INSERT OR IGNORE INTO r7_cycles VALUES(?,?)",(cut,pack(dict(self.r7_counts))))
+        if self.r8:
+            try:
+                syms=[s for s in self.symbols if self.r7_meta.get(s)=='CRYPTO']
+                for s in syms:
+                    for direction in r8_shadow.DIRECTIONS:
+                        for family in r7_live.RULES:
+                            if (s,direction,family) not in self.r8_cov:
+                                reason=self.reasons.get(s,'PROCESSING_DEADLINE')
+                                code=(r8_shadow.DATA_UNAVAILABLE if reason in ('NO_TIMELY_WS_CLOSE','SEED_OR_GAP','INVALID_FEATURE')
+                                      else r8_shadow.NOT_EVALUATED)
+                                self.r8_cov[s,direction,family]=(code,r8_shadow.NOT_EVALUATED)
+                self.r8.offer(cut,syms,self.r8_cov,self.r8_triggers)
+            except Exception as exc:
+                print("R8 capture:",str(exc)[:160],flush=True)
         self.settle(cut)
         with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values()),'datasetEnabled':self.dataset_enabled,'datasetAttempted':len(dataset_rows),'datasetCompressedBytes':sum(len(x[-1] or b'') for x in dataset_rows)}
         # Rank observed aggressive quote flow independently of the production signal ranking.
@@ -263,6 +301,7 @@ class RadarR12:
                 'buyPressure':sorted((x for x in values if x['netAggressiveQuote']>0),key=lambda x:-x['netAggressiveQuote'])[:10],
                 'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
         with self.lock:
+            if self.r8:self.latest['r8Capture']={'enabled':True,'error':self.r8.error,'droppedCycles':self.r8.dropped}
             if self.r7:self.latest['r7Forward']={'version':r7_live.VERSION,'counts':dict(self.r7_counts),'lastError':getattr(self,'r7_error',None)}
             self.latest['chaseDiagnostics']=dict(chase_diagnostics)
             self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
@@ -305,6 +344,7 @@ class RadarR12:
             try:self.tick();self.last_error=None
             except Exception as exc:self.last_error=str(exc)[:200];print('R12:',self.last_error,flush=True)
             heartbeat();self.engine.stop.wait(.5)
+        if self.r8:self.r8.close()
     def status(self):
         with self.lock:latest=dict(self.latest)
         return {'enabled':True,'shadow':True,'version':r12.VERSION,'latestCycle':latest,'lastError':self.last_error,'formulas':r12.FORMULAS,'spot':self.spot.status() if self.spot is not None else {'enabled':False}}
