@@ -15,6 +15,7 @@ retrospektif bukan rekomendasi transaksi.
   — definisi, sumber dan hasil termasuk negatif.
 - [Home 20 Dec — results](HOME_2026-12-20.md), [Office 19 Dec](OFFICE_2026-12-19.md),
   [long movement](LONG_MOVE_AUDIT_2026-12-20.md), [forward home](FORWARD_HOME_2026-12-20.md).
+- [Home active export 23:19 — database divergence and validation](HOME_ACTIVE_AUDIT_2026-12-20_231947.md).
 - [Gemini round 6 — controlled discovery](GEMINI_ROUND6_2026-12-20.md).
 - [R7 forward trial — one scanner run](R7_FORWARD_TRIAL.md).
 - [R8 v1.0-frozen contract and capture preview](R8_FROZEN.md) — incomplete, not production.
