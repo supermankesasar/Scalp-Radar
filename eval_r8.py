@@ -289,6 +289,17 @@ def probe_entry(probe,t0,side):
     return (stamp,ask if side=="LONG" else bid) if valid else (None,None)
 
 
+def contribution_exclusions(items,k):
+    """Rank full symbol contribution within one non-overlapping cohort."""
+    totals={}
+    for item in items:
+        if item.get("gross") is not None:
+            symbol=item["symbol"]
+            totals[symbol]=totals.get(symbol,0.)+item["gross"]-.20
+    ranked=sorted(totals,key=lambda symbol:(-totals[symbol],symbol))
+    return set(ranked[:k])
+
+
 def evaluate(production,research):
     """R8 diagnostic replay. Actual entry and aligned latency are separate."""
     from collections import defaultdict
@@ -353,10 +364,11 @@ def evaluate(production,research):
                 if x["ts"]>=until.get(x["symbol"],-1):
                     chosen.append(x);until[x["symbol"]]=x["ts"]+max(HORIZONS)*MINUTE
             report.append(summarize(chosen,rule,side,h,lane,"NONOVERLAP_8H"))
-            ranked=sorted((x for x in chosen if x.get("gross") is not None),key=lambda x:-x["gross"])
             for k in (1,3):
-                excluded={id(x) for x in ranked[:k]}
-                report.append(summarize([x for x in chosen if id(x) not in excluded],rule,side,h,lane,f"NONOVERLAP_TOP{k}_GROSS_EXCLUDED"))
+                excluded=contribution_exclusions(chosen,k)
+                block=summarize([x for x in chosen if x["symbol"] not in excluded],rule,side,h,lane,f"NONOVERLAP_TOP{k}_SYMBOL_NET020_EXCLUDED")
+                block["excludedSymbols"]=sorted(excluded)
+                report.append(block)
         return {"version":"R8 v1.0-frozen","scope":"PARTIAL_PATH_DIAGNOSTIC",
                 "first_passage_schema_ver":FIRST_R8,"outcome_behavior_ver":BEHAVIOR_R8,
                 "rows":report,

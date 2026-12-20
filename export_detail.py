@@ -166,6 +166,33 @@ def shadow(db, start, now, info, tables):
         'ORDER BY e.decision DESC,e.id DESC,o.horizon', (now, start, now, now))
 
 
+def lab_r10(db,start,now,info):
+    yield from db.execute(
+        "SELECT symbol,decision,cutoff,source,direction,atr_pct,tags FROM r10_setups "
+        "WHERE decision>? AND decision<=? AND cutoff<=decision ORDER BY decision DESC",
+        (start,now))
+
+
+def lab_ready(db,start,now,info,table):
+    if table not in ('r11','r111'):
+        raise ValueError('unknown ready ledger')
+    rule="'R11_READY'" if table=='r11' else "'R111:'||coalesce(r.setup,'UNKNOWN')||':'||coalesce(r.variant,'UNKNOWN')"
+    yield from db.execute(
+        f"SELECT r.symbol,r.decision,r.cutoff,{rule},e.version,r.direction,r.atr "
+        f"FROM {table}_ready r LEFT JOIN {table}_events e ON e.symbol=r.symbol AND e.cutoff=r.cutoff "
+        "AND e.state='READY' AND e.decision=r.decision AND e.direction=r.direction "
+        "WHERE r.decision>? AND r.decision<=? AND r.cutoff<=r.decision ORDER BY r.decision DESC",
+        (start,now))
+
+
+def lab_r112(db,start,now,info):
+    yield from db.execute(
+        "SELECT r.symbol,r.decision,r.cutoff,'R112:'||r.cohort,e.version,r.direction,r.atr "
+        "FROM r112_entries r LEFT JOIN r112_events e ON e.symbol=r.symbol AND e.cutoff=r.cutoff "
+        "AND e.decision=r.decision WHERE r.decision>? AND r.decision<=? "
+        "AND r.cutoff<=r.decision ORDER BY r.decision DESC",(start,now))
+
+
 def micro_anchor(runtime,now):
     start,end=runtime.get('sessionStartMs'),runtime.get('lastScanMs')
     if (runtime.get('matchingProcessStart') is True and runtime.get('sessionId')
@@ -244,6 +271,20 @@ def append_detail(path, db, now, tables, notify, production=None):
                 sections['technical']=dict(status='query_error',invalid=0,rows=0,error=str(exc)[:200])
         else:
             section('technical',['research_snapshots'],24,TECH_HEADER,technical)
+        # Versioned candidate ledger entries are exported separately from
+        # outcomes, so future state cannot be mistaken for an entry feature.
+        section('lab_r10', ['r10_setups'],24,
+                'symbol decision cutoff source direction atrPct tags'.split(),
+                lab_r10)
+        section('lab_r11', ['r11_ready','r11_events'],24,
+                'symbol decision cutoff rule version direction atrPct'.split(),
+                lab_ready,'r11')
+        section('lab_r111', ['r111_ready','r111_events'],24,
+                'symbol decision cutoff rule version direction atrPct'.split(),
+                lab_ready,'r111')
+        section('lab_r112', ['r112_entries','r112_events'],24,
+                'symbol decision cutoff rule version direction atrPct'.split(),
+                lab_r112)
         for interval in ('15m', '1h', '4h'):
             bars(interval)
         # Keep the rolling audit freeze unchanged; anchor the short micro

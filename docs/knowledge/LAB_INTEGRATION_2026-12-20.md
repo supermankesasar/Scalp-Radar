@@ -41,3 +41,23 @@ Only change the placeholder ZIP path. No restart, auto-order, database migration
 
 ## Outstanding work
 Reconcile local 79512ab + actual Lab sources and existing heartbeat fix; replay latest full ZIP vs prior independent period; complete R8 lifecycle/episode attribution, matched controls and alpha, regime features, E3, aligned paired windows, FOCUS/OTHER, swing DQ/parity/S1/S2; add full R10/R11/R111/R112 ledgers and causal feature adapters; hot-reload/live evaluation process, performance benchmarks and stale/late UI regression. Preserve frozen R08 and R7 logic and legacy First5; true R8 remains incomplete. Statistical validation, calibrated probability, risk invalidation/execution model, independent holdout and multiple-testing correction remain required.
+
+## Verified baseline re-aggregation and subsequent candidate
+Recomputed all 236 formulaAudit rows from AUDIT JSON (weights = observed; rounding of source means prevents exact last-decimal parity). Rolling 24h, all asset groups; R08 events include UNKNOWN version/asset; R12 file includes R7 ledger variants, not isolated pure R12. Multiple overlapping samples. Assumed cost 0.20 percentage points, first whole minute entry, last close; no actual fills.
+| Horizon | R08 observed / 105 | mean net | prior home mean net | R12 ledger observed / 30,305 | mean net | prior home mean net |
+|---|---:|---:|---:|---:|---:|---:|
+| 5m | 96 | -0.1998% | -0.2132% | 27,827 | -0.1993% | -0.2055% |
+| 15m | 73 | -0.1505% | -0.2797% | 24,372 | -0.1863% | -0.2138% |
+| 30m | 60 | -0.1664% | -0.2811% | 19,475 | -0.1774% | -0.2256% |
+| 60m | 42 | -0.5291% | -0.2284% | 15,184 | -0.2724% | -0.2311% |
+Ledger comparisons 20,177 / 20,057 / 16,245 / 15,178 at 5/15/30/60; zero mismatches in exported aggregates, not independent replay of raw ZIP. Latest R08 60m 49 pending, 14 incomplete; R12 ledger 15,121 pending. Do not compare cohort means as paired improvement.
+
+First commit 2688adb1a341e2447f4ac164de0502f23a0a3546 passed both [Windows and Ubuntu regression jobs](https://github.com/supermankesasar/Scalp-Radar/actions/runs/50643083802), compilation + Lab, frozen R8, DETAIL, stream tests. This verifies fixture behavior only, not live performance.
+
+Follow-up candidate: DETAIL now includes bounded full-window R10 setup tags (split 1m/5m) and R11/R111/R112 entry ledgers with versioned causal joins. Lab reads these sections when available; existing ZIPs lack them and cannot backfill absent decisions. R08 actual events use only exact-baseline technical snapshot versions recorded before decision; unknown remains unknown. The generic grid preserves separate cohorts and adds config reload via --watch on completed exports, with stable-file polling independent of scanner heartbeat. No direct live DB ingestion; collector can forward-test while Lab reads immutable exports. R8 robustness now excludes entire contributing symbols. ResearchHistory prepares snapshot/candles outside write lock and limits pending lookup to possible contiguous paths; effect on PC throughput not yet measured. Existing UI source already implements FRESH/LEWAT WAKTU/JANGAN KEJAR/DATA USANG, do not modify locked R08 UI; run existing top-card regression in CI.
+
+Watch example (replace folder; results remain separate):
+```powershell
+py -3 research/lab_grid.py "D:\ScalpRadar-Exports" --watch --poll-seconds 30 --config research/lab-grid.example.json --output-dir "D:\ScalpRadar-Lab-Results"
+```
+The default grid is deliberately bounded (two entry offsets, two directions, original/inverse, seven horizons, five exits, three cost sensitivities). Additional combinations are possible through the JSON, but all outputs remain exploration; no independent p-values or matched causal control. Watch mode sequential per completed export/config; does not kill/launch collector, does not depend on stale heartbeat.

@@ -9,6 +9,7 @@ import math
 import sys
 import os
 import tempfile
+import time
 import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -67,13 +68,14 @@ def signals(z):
     groups=defaultdict(list); rejected=Counter(); seen=set()
     def add(source,version,rule,symbol,decision,direction,atr_pct=None):
         direction=side(direction)
-        if not direction or not symbol or not rule or not version or version=="UNKNOWN":
+        if not direction or not symbol or not rule or not isinstance(version,str) or not version or version.upper()=="UNKNOWN":
             rejected[source+":missing_identity"]+=1;return
         ident=(source,version,rule,symbol,decision,direction)
         if ident in seen:return
         seen.add(ident)
         groups[(source,version,rule)].append((symbol,decision,direction,atr_pct))
     available=set(z.namelist())
+    event_versions={}
     if "detail/technical.csv" in available:
         for r in records(z,"technical"):
             try:
@@ -87,7 +89,40 @@ def signals(z):
                     if isinstance(tag,dict):
                         add("technical",tag.get("version"),tag.get("id"),r["symbol"],t,
                             tag.get("direction"),positive(r.get("atr5mPct")))
+                        if tag.get("id") and tag.get("version"):
+                            key=(r["symbol"],cut,tag["id"],side(tag.get("direction")))
+                            prior=event_versions.get(key)
+                            if prior is None or t<prior[0]:event_versions[key]=(t,tag["version"],positive(r.get("atr5mPct")))
             except (ValueError,TypeError,KeyError):rejected["technical:invalid_row"]+=1
+    if "detail/events.csv" in available:
+        for r in records(z,"events"):
+            try:
+                t,cut=int(r["started_at"]),int(r["baseline_time"])
+                known=event_versions.get((r["symbol"],cut,r["filter_id"],side(r["direction"])))
+                if cut>=t or known is None or known[0]>t:
+                    rejected["events:missing_causal_version"]+=1;continue
+                add("events",known[1],r["filter_id"],r["symbol"],t,r["direction"],known[2])
+            except (ValueError,TypeError,KeyError):rejected["events:invalid_row"]+=1
+    if "detail/lab_r10.csv" in available:
+        for r in records(z,"lab_r10"):
+            try:
+                t,cut=int(r["decision"]),int(r["cutoff"])
+                if cut>t or r["source"] not in ("1m","5m"):raise ValueError("clock/source")
+                tags=json.loads(r["tags"])
+                if not isinstance(tags,list):raise ValueError("tags")
+                for tag in tags:
+                    if isinstance(tag,dict):
+                        add("r10_ledger:"+r["source"],tag.get("version"),tag.get("id"),r["symbol"],t,
+                            r["direction"],positive(r["atrPct"]))
+            except (ValueError,TypeError,KeyError):rejected["r10:invalid_row"]+=1
+    for name in ("lab_r11","lab_r111","lab_r112"):
+        if "detail/"+name+".csv" not in available:continue
+        for r in records(z,name):
+            try:
+                t,cut=int(r["decision"]),int(r["cutoff"])
+                if cut>t:raise ValueError("clock")
+                add(name,r["version"],r["rule"],r["symbol"],t,r["direction"],positive(r["atrPct"]))
+            except (ValueError,TypeError,KeyError):rejected[name+":invalid_row"]+=1
     if "detail/r12.csv" in available:
         unique=set()
         for r in records(z,"r12"):
@@ -104,11 +139,15 @@ def signals(z):
     return groups,rejected
 
 
-def outcome(path, direction, exit_spec, atr_pct):
+def prepare_path(path,direction):
     price=path[0].o
     bars=[Bar(b.close-M+1,b.o,b.h,b.l,b.c) for b in path]
     hi_lo=[extremes(b,price,direction) for b in bars]
-    mfe=max(0.,*(x[0] for x in hi_lo));mae=min(0.,*(x[1] for x in hi_lo))
+    return price,bars,hi_lo,max(0.,*(x[0] for x in hi_lo)),min(0.,*(x[1] for x in hi_lo))
+
+
+def outcome(path, direction, exit_spec, atr_pct, prepared=None):
+    price,bars,hi_lo,mfe,mae=prepared if prepared is not None else prepare_path(path,direction)
     kind=exit_spec["kind"]
     if kind=="HOLD":return signed(bars[-1].c,price,direction),mfe,mae
     if kind=="ATR" and atr_pct is None:return None
@@ -195,8 +234,9 @@ def run(z,cfg):
                             if not path or any(b.receipt>asof for b in path):
                                 counts["missing_path"]+=1;continue
                             counts["observed_path"]+=1
+                            prepared=prepare_path(path,direction)
                             for e in cfg["exits"]:
-                                result=outcome(path,direction,e,atr_pct)
+                                result=outcome(path,direction,e,atr_pct,prepared)
                                 if result is not None:
                                     rows[e["name"]].append((symbol,anchor,result,regime(t)))
                         for e in cfg["exits"]:
@@ -205,9 +245,9 @@ def run(z,cfg):
                                 counts=dict(counts),**robust(rows[e["name"]],h,cfg["costs"])))
     return {"schema":VERSION,"snapshotMs":asof,"config":cfg,"groups":output,
             "inputSections":manifest.get("sections"),"rejected":dict(rejected),
-            "coverage":"recorded technical tags and r12 ledger only; not all rule predicates",
+            "coverage":"recorded versioned event/technical and available R10/R11/R111/R112/R12/R7 ledgers; not full predicate re-evaluation",
             "unavailable":["exact R8 matched control/alpha","funding","independent replication",
-                           "calibration","R10/R11/R11.1/R11.2 full candidate ledgers",
+                           "calibration","predicates not captured in recorded ledgers or absent export sections",
                            "spread/order-book fills","live forward DB ingestion"],
             "notes":["No automated orders. Original and inverse are separate hypotheses.",
                      "Full-horizon path MFE/MAE are opportunity metrics, not realized post-exit excursions.",
@@ -239,12 +279,42 @@ def execute(source,directory,cfg):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("source",type=Path,help="immutable DETAIL.zip")
+    p.add_argument("source",type=Path,help="immutable DETAIL.zip, or export directory with --watch")
+    p.add_argument("--watch",action="store_true",help="poll complete exports; reload config between runs")
+    p.add_argument("--poll-seconds",type=int,default=30)
     p.add_argument("--config",type=Path)
     p.add_argument("--output-dir",type=Path,required=True)
     a=p.parse_args()
     a.output_dir.mkdir(parents=True,exist_ok=True)
-    print(execute(a.source,a.output_dir,config(a.config)))
+    if not a.watch:
+        print(execute(a.source,a.output_dir,config(a.config)))
+        return
+    if not a.source.is_dir() or a.poll_seconds<10:p.error("--watch requires a directory and poll >=10 seconds")
+    seen={};done=set()
+    while True:
+        try:
+            cfg=config(a.config)
+            fingerprint=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode()).hexdigest()
+            files=sorted(a.source.glob("scalp-radar-DETAIL-*.zip"))
+            for source in files:
+                stat=source.stat()
+                signature=(stat.st_size,stat.st_mtime_ns)
+                # Require unchanged metadata across polls; never open an in-progress export.
+                key=(str(source),signature,fingerprint)
+                if seen.get(source)!=signature:
+                    seen[source]=signature;continue
+                if key in done:continue
+                try:
+                    print(execute(source,a.output_dir,cfg),flush=True)
+                    done.add(key)
+                except (OSError,ValueError,KeyError,zipfile.BadZipFile) as exc:
+                    print("Lab input unavailable:",source.name,str(exc)[:180],flush=True)
+            # Bound bookkeeping to existing exports.
+            seen={p:v for p,v in seen.items() if p in files}
+            done={k for k in done if Path(k[0]) in seen and k[1]==seen[Path(k[0])] and k[2]==fingerprint}
+        except (OSError,ValueError,TypeError) as exc:
+            print("Lab config/input unavailable:",str(exc)[:180],flush=True)
+        time.sleep(a.poll_seconds)
 
 
 if __name__=="__main__":main()

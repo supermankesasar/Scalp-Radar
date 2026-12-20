@@ -12,6 +12,7 @@ on:
       - export_lite.py
       - eval_r8.py
       - stream_research.py
+      - research_history.py
       - research/lab_grid.py
       - tests/test_lab*.py
       - .github/workflows/r8-lab-offline.yml
@@ -34,3 +35,6 @@ jobs:
       - run: python -m unittest discover -s tests -p test_r8_frozen.py -v
       - run: python -m unittest discover -s tests -p test_detail.py -v
       - run: python -m unittest discover -s tests -p test_stream_engine.py -v
+      - run: python -m unittest discover -s tests -p test_research_history.py -v
+      - run: python -m unittest discover -s tests -p test_performance.py -v
+      - run: python -m unittest discover -s tests -p test_top_cards.py -v

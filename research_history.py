@@ -100,11 +100,13 @@ class ResearchHistory:
     def record_and_evaluate(self, row, candles, now):
         sym, t = row['symbol'], int(row['lastClosed5m'])
         tags = row.get('researchCandidates', [])
+        frozen = {k:v for k,v in row.items() if not k.startswith('_')}
+        frozen['schemaVersion'] = 3
+        payload=json.dumps(frozen,allow_nan=False,separators=(',',':'))
+        bars = {int(c['closeTime']):c for c in candles if int(c['closeTime']) < now}
         with self.connection() as db:
-            frozen = {k:v for k,v in row.items() if not k.startswith('_')}
-            frozen['schemaVersion'] = 3
             db.execute('INSERT OR IGNORE INTO research_snapshots VALUES(?,?,?,?)',
-                       (sym,t,now,json.dumps(frozen,allow_nan=False,separators=(',',':'))))
+                       (sym,t,now,payload))
             if tags:
                 atr = row['atr5mPct']
                 for tag in tags:
@@ -113,11 +115,12 @@ class ResearchHistory:
                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
                       (sym,t,tag['id'],tag['version'],tag['direction'],row['price'],
                        max(.65,1.5*atr),max(.4,atr),tag.get('score'),now))
-            bars = {int(c['closeTime']):c for c in candles if int(c['closeTime']) < now}
             if not bars:
                 return
             last = max(bars)
-            for c in db.execute("""SELECT * FROM research_candidates c WHERE complete=0 AND symbol=? AND candle_time<?""",(sym,last)).fetchall():
+            # Pending candidates outside the available window cannot acquire
+            # any new contiguous outcome; expiration is handled separately.
+            for c in db.execute("""SELECT * FROM research_candidates c WHERE complete=0 AND symbol=? AND candle_time BETWEEN ? AND ?""",(sym,min(bars)-STEP,last-min(HORIZONS)*60000)).fetchall():
                 sign = 1 if c['direction']=='UP' else -1
                 base = c['baseline']
                 signed = lambda p: sign*100*(p/base-1)
