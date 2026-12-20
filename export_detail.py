@@ -248,7 +248,7 @@ def append_detail(path, db, now, tables, notify, production=None):
             info['compressedBytes'] = z.getinfo(dest).compress_size
 
         def bars(interval):
-            section('candles_'+interval, ['market_observations'], 24, BARS, candles, interval)
+            section('candles_'+interval, ['market_observations'], 36 if interval=='15m' else 24, BARS, candles, interval)
 
         bars('5m')
         section('events', ['events'], 24,
