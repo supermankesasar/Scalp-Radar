@@ -362,6 +362,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     if STREAM is not None:
         STREAM.set_symbols(available)
         MOVE_WATCH.set_market(metadata)
+        if R12 is not None:R12.set_market(metadata)
         listings={}
         for item in exchange.get('symbols',[]):
             try:

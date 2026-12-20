@@ -236,7 +236,9 @@ def source_identity(root):
     """Record the checked-out commit when available and hash runtime inputs."""
     root = Path(root)
     files = ('app.py', 'stream_engine.py', 'market_archive.py', 'candle_recovery.py',
-             'signals.py', 'scan_math.py', 'scan_worker.py', 'move_path.py')
+             'signals.py', 'scan_math.py', 'scan_worker.py', 'move_path.py',
+             'radar_r12.py', 'r12_dataset.py', 'spot_flow.py',
+             'filters/r12.py', 'filters/r12_micro.py', 'filters/r7_live.py')
     digest = hashlib.sha256()
     for name in files:
         digest.update(name.encode() + b'\0' + (root / name).read_bytes())
@@ -251,6 +253,7 @@ def source_identity(root):
     except (OSError, subprocess.SubprocessError):
         pass
     return {'commit': commit, 'dirty': dirty, 'runtimeSha256': digest.hexdigest(),
+            'runtimeHashSchema':'r7-inclusive-v1','r7Forward':os.getenv('SCANNER_R7_FORWARD','0')=='1',
             'preserveHistory': os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'}
 
 

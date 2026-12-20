@@ -20,3 +20,8 @@ formula dari audit kantor yang negatif.**
 Export rumah sudah diaudit; runtime hash/heartbeat cocok, exact Git commit
 tidak tersedia. Perlu bukti independen lintas regime dan horizon lebih panjang,
 bukan pengulangan export yang sama. Baseline R08 dan R12 tetap negatif.
+
+**Next normal scanner run:** [R7 forward trial](R7_FORWARD_TRIAL.md).
+Seven separately versioned prospective rule families, opt-in
+`SCANNER_R7_FORWARD=1`. No need to rerun historical replay first or run
+individual formula sessions. One ordinary daily DETAIL export.

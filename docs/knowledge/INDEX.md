@@ -16,6 +16,7 @@ retrospektif bukan rekomendasi transaksi.
 - [Home 20 Dec — results](HOME_2026-12-20.md), [Office 19 Dec](OFFICE_2026-12-19.md),
   [long movement](LONG_MOVE_AUDIT_2026-12-20.md), [forward home](FORWARD_HOME_2026-12-20.md).
 - [Gemini round 6 — controlled discovery](GEMINI_ROUND6_2026-12-20.md).
+- [R7 forward trial — one scanner run](R7_FORWARD_TRIAL.md).
 - [R12 rule audit](R12_RULE_AUDIT_2026-12-20.md) dan [multi-target Baseline/Runner/Swing](MULTI_TARGET_RESEARCH_SPEC.md).
 - [Inventaris](REPO_INVENTORY_2026-12-20.md) — path dan keputusan perapian.
 

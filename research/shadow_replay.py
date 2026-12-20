@@ -306,13 +306,13 @@ def audit(z,cohort):
         i=bisect.bisect_left(mt.get(sym,()),t)-1
         return meta[sym][i] if i>=0 else None
     candidates=[];coverage=Counter();byrule=Counter()
-    def add(rule,sym,s,t,a,ok):
+    def add(rule,sym,s,t,a,ok,absolute=False):
         coverage[rule,'unknown' if ok is None else 'selected' if ok else 'rejected']+=1
         if ok:
             anchor=(t//M+1)*M
             m=snapshot(sym,t)
             if m and m[1]=='CRYPTO':
-                candidates.append((rule,sym,s,anchor,a));byrule[rule]+=1
+                candidates.append((rule,sym,s,anchor,a,absolute));byrule[rule]+=1
             else:coverage[rule,'nonCryptoOrMissingMetadata']+=1
     # R12 entries are already exact historical decisions; no WAIT/WATCH fabrication.
     seen=set();r12times=[]
@@ -321,6 +321,9 @@ def audit(z,cohort):
         seen.add(r['id']);t=int(r['decision']);r12times.append(t)
         if not start<=t<=end or r['direction'] not in ('UP','DOWN'):continue
         rule=r['rule'];sym=r['symbol'];s=1 if r['direction']=='UP' else -1
+        if rule.startswith('R7_') and r.get('version')=='r7-forward-v1':
+            add(rule,sym,s,t,number(r.get('atr')),True,absolute=True)
+            continue
         if rule not in ('R12_2_CONTINUATION','R12_1_SWEEP'):continue
         one=data['1m'].get(sym);five=data['5m'].get(sym)
         p=one.past(t,21) if one else None;f=five.past(t,15,skip=1) if five else None
@@ -374,9 +377,9 @@ def audit(z,cohort):
                 add('COILED_TRIGGER',sym,s,t,100*a/b.c if a else None,
                     trigger and watch_known if trigger is not None and (watch_known or known) else None)
     groups=defaultdict(list);censored=Counter();signal_symbols=defaultdict(set)
-    for rule,sym,s,anchor,a in candidates:signal_symbols[rule,s,anchor].add(sym)
+    for rule,sym,s,anchor,a,absolute in candidates:signal_symbols[rule,s,anchor].add(sym)
     previous_anchor=None;peer_cache={}
-    for rule,sym,s,anchor,a in sorted(candidates,key=lambda r:r[3]):
+    for rule,sym,s,anchor,a,absolute in sorted(candidates,key=lambda r:r[3]):
         if anchor!=previous_anchor:peer_cache={};previous_anchor=anchor
         one=data['1m'].get(sym)
         regime=direction_regime(data['1m'].get('BTCUSDT'),anchor-M)
@@ -397,7 +400,8 @@ def audit(z,cohort):
                     peers.append((peer,ret,number(m[2].get('atr5mPct')),number(m[2].get('turnover24h'))))
                 peer_cache[h]=peers
             market,matched=market_controls(peer_cache[h],sym,s,signal_symbols[rule,s,anchor])
-            for policy,(gross,hold) in exit_replay(path,s,a,prior).items():
+            risk=100*a/path[0].o if absolute and a else a
+            for policy,(gross,hold) in exit_replay(path,s,risk,prior).items():
                 groups[rule,s,h,policy].append(dict(symbol=sym,anchor=anchor,gross=gross,mfe=peak,mae=worst,first=first,hold=hold,regime=regime,
                     marketExcess=gross-market if policy in ('E0','E0_ATR_MATCHED') and market is not None else None,
                     matchedExcess=gross-matched if policy in ('E0','E0_ATR_MATCHED') and matched is not None else None))
@@ -407,7 +411,7 @@ def audit(z,cohort):
                            horizon=h,entryRule='NEXT_1M_OPEN',exitPolicy=policy,**robust(rs,h)))
     return dict(schema=CONTRACT,cohort=cohort,sessionStartAfterWarmup=start,sessionEnd=end,
                 exactCommit=rt.get('commit'),r12Ids=len(seen),r12DecisionRange=[min(r12times),max(r12times)] if r12times else None,
-                plannedTrialCountM=len(RULES)*2*len(HORIZONS)*len(POLICIES),
+                plannedTrialCountM=len(set(RULES)|{r[0] for r in candidates})*2*len(HORIZONS)*len(POLICIES),
                 trialCountM=len(groups),costScenarios=[.10,.20,.35],
                 coverage=[dict(rule=r,status=k,n=v) for (r,k),v in sorted(coverage.items())],
                 censored=[dict(rule=r,horizon=h,reason=k,n=v) for (r,h,k),v in sorted(censored.items())],
