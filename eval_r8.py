@@ -272,6 +272,23 @@ def summarize(items,rule,side,h,lane,cohort):
                 classification=classify(None if gross is None else gross-.20,None,0,0,None))
 
 
+def probe_entry(probe,t0,side):
+    """Only timestamp-valid probe statuses may contribute a BOOK path.
+    R7_T0 remains diagnostic; its exchange source time was not captured.
+    """
+    delay,due,stamp,source=(probe["delay_s"],probe["due_ts"],
+                            probe["sample_ts"],probe["source_ts"])
+    bid,ask=probe["bid"],probe["ask"]
+    valid=(delay in (0,15,30,60) and due==t0+delay*1000
+           and stamp is not None and due<=stamp<=due+5000
+           and all(isinstance(x,(int,float)) and math.isfinite(x) for x in (bid,ask))
+           and 0<bid<=ask and
+           ((delay==0 and stamp==t0 and probe["status"]=="R7_T0") or
+            (delay>0 and probe["status"]=="OK" and source is not None
+             and 0<=stamp-source<=5000)))
+    return (stamp,ask if side=="LONG" else bid) if valid else (None,None)
+
+
 def evaluate(production,research):
     """R8 diagnostic replay. Actual entry and aligned latency are separate."""
     from collections import defaultdict
@@ -287,8 +304,8 @@ def evaluate(production,research):
                 entries.append(("PATH",(t0//MINUTE+1)*MINUTE,None))
             else:
                 for probe in r8.execute("SELECT * FROM r8_quote_probes WHERE trigger_id=? ORDER BY delay_s",(r["trigger_id"],)):
-                    price=probe["ask" if side=="LONG" else "bid"]
-                    entries.append((f'BOOK_{probe["delay_s"]}s',probe["sample_ts"],price))
+                    stamp,price=probe_entry(probe,t0,side)
+                    entries.append((f'BOOK_{probe["delay_s"]}s',stamp,price))
             start=t0//MINUTE*MINUTE
             aligned=ceil_minute(t0+60000)
             bars=read_bars(prod,r["symbol"],start,aligned+(max(HORIZONS)+1)*MINUTE-1)

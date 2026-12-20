@@ -63,19 +63,22 @@ class StreamResearch:
                 r10.minute(records,engine,cutoff,now);r10.last_error=None
             except Exception as exc:
                 r10.last_error=str(exc)[:180];print('R10 minute ledger:',r10.last_error,flush=True)
+        # Build immutable payloads outside the shared SQLite writer lock.
+        # Never acquire the engine lock via candles() inside this transaction.
+        archive_rows=[('kline_1m',s,int(r[6]),now,json.dumps(r,separators=(',',':'))) for s,r in archive_tail]
+        prepared=[]
+        for s,rows,m,tags,base,a in records:
+            r5=engine.candles(s,'5m',1,cutoff+1,require=False,observed_at=now)
+            if r5:
+                archive_rows.append(('kline_5m',s,int(r5[-1][6]),now,json.dumps(r5[-1],separators=(',',':'))))
+            frozen={'micro':m,'tags':tags,'close':base,'atr1mPct':a,'lagMs':now-cutoff}
+            prepared.append((s,rows,tags,base,a,json.dumps(frozen,allow_nan=False,separators=(',',':'))))
         with self.db() as db:
-            # Reuse central raw archive when enabled. No fabricated data.
             archive=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_observations'").fetchone()
             if archive:
-                db.executemany("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",
-                    (('kline_1m',s,int(r[6]),now,json.dumps(r,separators=(',',':'))) for s,r in archive_tail))
-            for s,rows,m,tags,base,a in records:
-                if archive:
-                    # Keep exact synchronized 5m candles available for breadth.
-                    r5=engine.candles(s,'5m',1,cutoff+1,require=False,observed_at=now)
-                    if r5:db.execute("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",('kline_5m',s,int(r5[-1][6]),now,json.dumps(r5[-1],separators=(',',':'))))
-                frozen={'micro':m,'tags':tags,'close':base,'atr1mPct':a,'lagMs':now-cutoff}
-                cur=db.execute("INSERT OR IGNORE INTO ws_minute_snapshots VALUES(?,?,?,?)",(s,cutoff,now,json.dumps(frozen,allow_nan=False,separators=(',',':'))))
+                db.executemany("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",archive_rows)
+            for s,rows,tags,base,a,payload in prepared:
+                cur=db.execute("INSERT OR IGNORE INTO ws_minute_snapshots VALUES(?,?,?,?)",(s,cutoff,now,payload))
                 if cur.rowcount and a:
                     db.executemany("INSERT OR IGNORE INTO ws_candidates(symbol,candle_time,observed_at,filter_id,version,direction,baseline,target,stop,score) VALUES(?,?,?,?,?,?,?,?,?,?)",
                       [(s,cutoff,now,t['id'],microstructure.VERSION,t['direction'],base,max(.65,1.5*a),max(.4,a),t.get('score')) for t in tags])

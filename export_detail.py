@@ -174,7 +174,7 @@ def micro_anchor(runtime,now):
     return now
 
 
-def append_detail(path, db, now, tables, notify):
+def append_detail(path, db, now, tables, notify, production=None):
     """Bound compressed output by checking bytes actually written every 32 KiB."""
     sections = {}
     symbols = set()
@@ -255,6 +255,13 @@ def append_detail(path, db, now, tables, notify):
                 anchor=anchor)
         sections['micro_1m']['anchor']='matched_last_scan' if anchor!=now else 'export_snapshot'
     db.rollback()  # Audit only the exact rows delivered. Release the live WAL reader first.
+    research_r8 = {'status':'unavailable','reason':'production location not supplied'}
+    if production is not None:
+        from export_r8 import export_into
+        notify('Exporting rolling R8 capture snapshot ...')
+        with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            research_r8 = export_into(z, production, now, LIMIT-RESERVE-z.fp.tell())
+        notify('R8 capture: '+research_r8['status'])
     from formula_audit import replay
     from missed_moves import census
     from long_move_audit import audit as long_move_audit
@@ -288,7 +295,7 @@ def append_detail(path, db, now, tables, notify):
             long_info['status']='size_limit'
         index = dict(schema='scalp-radar-detail-v1', snapshotMs=now, maxZipBytes=LIMIT,
                      symbols5m=len(symbols), sections=sections, formulaAudit=audit, missedMoves=move_info,
-                     longMoves=long_info,
+                     longMoves=long_info, researchR8=research_r8,
                      notes=['UTF-8 CSV. Unix ms UTC. Join candles by symbol + closeMs. Check receivedMs, recordedMs and observedMs before replay.',
                             'Technical profile audit_core retains the audit inputs and live/R08 candidate identities only. Other technical columns and tag scores omitted to protect minute paths.',
                             'Taker net USDT = 2 * takerBuyQuote - quoteVolume. Missing or zero volume has no direction.',

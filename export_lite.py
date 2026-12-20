@@ -397,7 +397,7 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         else:raise RuntimeError('Required summary or requested coin data exceeds 9 MiB; reduce --hours for coin export.')
         if detail:
             from export_detail import append_detail
-            sections=append_detail(tmp,db,now,tables,notify)
+            sections=append_detail(tmp,db,now,tables,notify,production=source)
             incomplete=[key for key,v in sections.items() if v['status'] not in ('ok','empty') or v['invalid']]
             if incomplete:notify('Check detail/manifest.json for partial or unavailable sections: '+', '.join(incomplete))
         db.rollback()  # release the read snapshot before CRC verification

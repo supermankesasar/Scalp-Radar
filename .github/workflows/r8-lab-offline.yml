@@ -1,0 +1,36 @@
+name: R8 Lab offline regression
+on:
+  push:
+    branches:
+      - research/r8-lab-integration-20261220
+  pull_request:
+    branches:
+      - research/gemini-round5-audit
+    paths:
+      - export_r8.py
+      - export_detail.py
+      - export_lite.py
+      - eval_r8.py
+      - stream_research.py
+      - research/lab_grid.py
+      - tests/test_lab*.py
+      - .github/workflows/r8-lab-offline.yml
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q export_r8.py export_detail.py export_lite.py eval_r8.py stream_research.py research/lab_grid.py
+      - run: python -m unittest discover -s tests -p "test_lab*.py" -v
+      - run: python -m unittest discover -s tests -p test_r8_frozen.py -v
+      - run: python -m unittest discover -s tests -p test_detail.py -v
+      - run: python -m unittest discover -s tests -p test_stream_engine.py -v
