@@ -39,3 +39,10 @@ jobs:
       - run: python -m unittest discover -s tests -p test_research_history.py -v
       - run: python -m unittest discover -s tests -p test_performance.py -v
       - run: python -m unittest discover -s tests -p test_top_cards.py -v
+      - name: Windows launcher with stale heartbeat fixture
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -c "import sys,pathlib; sys.path.insert(0,'tests'); from test_lab_home import fixture; fixture(pathlib.Path.cwd())"
+          ./tools/HOME-LAB.ps1 -Database "$PWD/signals.sqlite3" -Detail "$PWD/scalp-radar-DETAIL-fixture.zip" -OutputRoot "$PWD/out" -Samples 1
+          if (-not (Get-ChildItem ./out -Filter 'lab-*.json' -Recurse)) { throw 'Report missing' }

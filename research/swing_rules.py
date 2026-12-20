@@ -87,3 +87,55 @@ def evaluate(db,symbol,entry,side,split,partition,rs=None):
                 barEndFunding=carry,netBarEnd=None if carry is None else realized-.20-carry,
                 resolution="4h",fundingTiming="full notional through exit bar end, approximate",
                 validation="SAMPLE_ONLY")
+
+
+def sweep(db,symbols,split,start,end):
+    from collections import Counter
+    from statistics import median
+    from eval_r8 import shrunk_beta
+    step=4*HOUR
+    counts=Counter()
+    reports=[]
+    for t in range(start,end,step):
+        # Relative strength from 120 previous 4h returns, ending before
+        # the 24h move. Require the same explicit universe at all timestamps.
+        history={}
+        for s in symbols:
+            x=full_bars(bars(db,s,"4h",t-127*step,t),t-127*step,t,step)
+            if x:history[s]=[b.c/a.c-1 for a,b in zip(x,x[1:])],x[-1].c/x[-7].c-1
+        ready=len(history)==len(symbols) and len(history)>=5
+        if ready:
+            market=[median(row[0][i] for row in history.values()) for i in range(120)]
+            change=median(row[1] for row in history.values())
+        for s in symbols:
+            for side in ("LONG","SHORT"):
+                rs=None
+                if ready:
+                    returns,move=history[s]
+                    beta=shrunk_beta(returns[:120],market,15)
+                    if beta is not None:rs=(1 if side=="LONG" else -1)*(move-beta*change)
+                partition="discovery" if t<split else "holdout"
+                r=evaluate(db,s,t,side,split,partition,rs)
+                counts[r["status"]]+=1
+                if rs is None:counts["S1_RS_UNAVAILABLE"]+=1
+                if r.get("rules"):reports.append(dict(r,symbol=s,side=side,entry=t,partition=partition))
+    return dict(schema="swing-diagnostic-v1",counts=dict(counts),rows=reports,
+                notes=["Explicit universe may have survivorship bias. 120 prior 4h beta is exploratory.",
+                       "Native 4h exits and full-notional bar-end carry are approximations. No validation."])
+
+if __name__=="__main__":
+    import argparse,json,sqlite3
+    from contextlib import closing
+    from pathlib import Path
+    cli=argparse.ArgumentParser()
+    cli.add_argument("--history",type=Path,required=True)
+    cli.add_argument("--symbols",nargs="+",required=True)
+    for k in ("split","start","end"):cli.add_argument("--"+k,type=int,required=True)
+    cli.add_argument("--output",type=Path,required=True)
+    a=cli.parse_args()
+    if not a.start<a.end or any(x%(4*HOUR) for x in (a.start,a.split,a.end)):
+        cli.error("use aligned UTC 4h timestamps in milliseconds")
+    with closing(sqlite3.connect(a.history.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+        db.execute("BEGIN")
+        report=sweep(db,sorted(set(a.symbols)),a.split,a.start,a.end)
+    with a.output.open("x",encoding="utf8") as file:json.dump(report,file,allow_nan=False)

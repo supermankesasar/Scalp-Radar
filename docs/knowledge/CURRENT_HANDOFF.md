@@ -32,3 +32,6 @@ lifecycle, controls and Swing parity/backtest completion.
 
 ## Isolated candidate branch
 See [R8/Lab integration checkpoint](LAB_INTEGRATION_2026-12-20.md). This branch is based on verified remote 7020fdc, not an assertion that the local 79512ab or Lab packages have been synchronized. No deployment/promotion.
+
+## Offline research checkpoint, 20 December
+[Panel and home runbook](R8_PANEL_HOME.md) supersedes the pending list for offline controls, lifecycle reconstruction, swing diagnostics and archived period comparison. No live activation. Review PR #27.
