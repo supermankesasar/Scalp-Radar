@@ -23,6 +23,13 @@ class HomeTests(unittest.TestCase):
         for k in q:np.testing.assert_allclose(q[k][:150],z[k][:150],equal_nan=True)
         np.testing.assert_array_equal(ra[:150],rz[:150])
         self.assertIn("SIDEWAYS_WIDE",set(ra))
+    def test_wide_range_candidate(self):
+        b=bars(140,True)
+        b[100]=b[100]._replace(o=97.8,h=98.2,l=97.2,c=98.,q=60000,buy=35000)
+        f=Features(Series(b,M));g=defaultdict(list);count=Counter()
+        range_groups("X",f,150*M,g,count)
+        self.assertTrue(any(rule.startswith("C6_") and any(row[1]==b[100].receipt and row[2]=="LONG" for row in rows)
+                            for (_,_,rule),rows in g.items()))
     def test_narrow_no_c6(self):
         f=Features(Series(bars(wide=False),M));g=defaultdict(list);c=Counter()
         range_groups("X",f,300*M,g,c)
@@ -87,14 +94,18 @@ class HomeTests(unittest.TestCase):
             tw.writerow(("symbol","closeMs","recordedMs","researchCandidates","atr5mPct","turnover24h","ema15mDistancePct"))
             for j in range(32):
                 symbol=f"X{j}USDT"
-                for v in bars(155,False):w.writerow((symbol,v.close,v.receipt,v.o,v.h,v.l,v.c,v.q,v.buy))
+                for k,v in enumerate(bars(155,False)):
+                    if k==93:v=v._replace(o=100.,h=100.3,l=98.5,c=100.2,q=100000.,buy=65000.)
+                    w.writerow((symbol,v.close,v.receipt,v.o,v.h,v.l,v.c,v.q,v.buy))
                 for minute in (35,90):
                     tw.writerow((symbol,minute*M-1,minute*M+100,json.dumps([{"version":"fixture","id":"R08_MULTI_CORE","direction":"LONG"}]),.5,1e7,0))
             with zipfile.ZipFile(src,"w") as z:
                 z.writestr("detail/manifest.json",json.dumps({"snapshotMs":155*M+500,"sections":{}}))
                 z.writestr("detail/candles_1m.csv",buf.getvalue());z.writestr("detail/technical.csv",tech.getvalue())
             r=evaluate(src,dest,delays=(0,))
-            self.assertGreater(r["results"],0);self.assertEqual(r["profile"],"HOME")
+            self.assertGreater(r["results"],0);self.assertEqual(r["profile"],"HOME");self.assertGreater(r["c7_events"],0)
+            self.assertIn("C7_", (dest/"fixture-home-scorecard.csv").read_text())
+            self.assertTrue((dest/"fixture-home-c7-incremental.csv").is_file())
             self.assertTrue((dest/"fixture-home-scorecard.csv").is_file())
             self.assertTrue((dest/"fixture-home-continuation.csv").is_file())
     def test_new_database_guard(self):

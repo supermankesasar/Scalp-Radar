@@ -1,6 +1,6 @@
 """Build canonical HOME package; production files remain byte-identical."""
 from pathlib import Path
-import argparse,json,subprocess,sys,tempfile,zipfile
+import argparse,copy,json,subprocess,sys,tempfile,zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import build_single_root as base
 
@@ -19,10 +19,10 @@ def build(root,out,commit=None):
         try:base.build(root,initial)
         finally:base.map_file=original;base.ROOT_LAUNCHERS.discard("START-HOME.bat")
         with zipfile.ZipFile(initial) as src,zipfile.ZipFile(out,"x",zipfile.ZIP_DEFLATED,compresslevel=6) as dest:
+            start=src.read("ScalpRadar/START-HOME.bat")
             for entry in src.infolist():
                 if entry.filename in ("ScalpRadar/START.bat","ScalpRadar/EXPORT.bat"):continue
-                dest.writestr(entry,src.read(entry))
-            start=src.read("ScalpRadar/START-HOME.bat")
+                dest.writestr(copy.copy(entry),src.read(entry))
             dest.writestr("ScalpRadar/START.bat",start)
             dest.writestr("ScalpRadar/EXPORT.bat",b'@echo off\r\ncd /d "%~dp0"\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0trial\\tools\\start-home.ps1" -Export\r\npause\r\n')
             dest.writestr("ScalpRadar/trial/home-release.json",json.dumps({"profile":"HOME_REGIME_TP_V1","sourceCommit":commit},indent=2))
