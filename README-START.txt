@@ -28,3 +28,7 @@ Stop through Ctrl+C and wait for graceful shutdown.
 Linux regression/restore/schema-init tested. Live scanner and PowerShell
 bootstrap on actual Windows not yet verified. R8 lifecycle, alpha, Swing and
 exact all-formula parity remain under investigation.
+
+The GitHub live trial channel polls every five minutes and stages tested trial
+releases without restarting the collector. See main/docs/knowledge/TRIAL_LIVE_UPDATE_2026-12-21.md.
+Main changes still require a normal restart; trial updates never promote signals.
