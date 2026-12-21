@@ -5,8 +5,17 @@ from datetime import datetime
 from pathlib import Path
 from research import unified_db
 
-ROOT=Path(__file__).resolve().parents[1]
-DATA=ROOT/"data";RESULTS=ROOT/"results";RUNTIME=ROOT/"runtime"
+CODE_ROOT=Path(__file__).resolve().parents[1]
+# Source checkout stays flat for Git; distributed app has three internal roots.
+if CODE_ROOT.name.lower()=="trial" and (CODE_ROOT.parent/"main/app.py").is_file():
+    ROOT=CODE_ROOT.parent
+    MAIN=ROOT/"main";TRIAL=CODE_ROOT
+else:
+    ROOT=CODE_ROOT;MAIN=CODE_ROOT;TRIAL=ROOT/"trial"
+DATA=ROOT/"database";RESULTS=TRIAL/"results";RUNTIME=MAIN/"runtime" if MAIN!=ROOT else ROOT/"main/runtime"
+# The trial process may import stable scanner primitives, but never edits them.
+for location in (str(MAIN),str(CODE_ROOT)):
+    if location not in sys.path:sys.path.insert(0,location)
 DEFAULTS=dict(intervalMinutes=180, regimes=True, minFreeGB=12,
               horizons=[5,15,30,60,120,240,480],entryDelays=[0,1,3],
               targetsPct=[.5,1,2,3,5,8,10,15,20],stopsPct=[.5,1,1.5,3])
@@ -39,7 +48,7 @@ def lock():
             except OSError:raise RuntimeError("Unified launcher is already running.")
         yield
 def settings():
-    p=ROOT/"research-settings.json"
+    p=TRIAL/"research-settings.json"
     if not p.exists():p.write_text(json.dumps(DEFAULTS,indent=2),encoding="utf8")
     cfg=DEFAULTS|json.loads(p.read_text(encoding="utf-8-sig"))
     if not 30<=cfg["intervalMinutes"]<=720:raise ValueError("intervalMinutes must be 30..720")
@@ -52,8 +61,8 @@ def select_db(allow_new=False):
     home=Path(os.environ.get("LOCALAPPDATA",str(Path.home()/".local/share")))/"ScalpRadar"
     legacy=home/"data/signals.sqlite3"
     candidates=unified_db.discovered(Path(ROOT.anchor))
-    archives=[ROOT/unified_db.ZIP_NAME,DATA/unified_db.ZIP_NAME,legacy.parent/unified_db.ZIP_NAME,
-              Path.home()/"Downloads"/unified_db.ZIP_NAME]
+    archives=[ROOT/unified_db.ZIP_NAME,DATA/unified_db.ZIP_NAME,(ROOT/"data")/unified_db.ZIP_NAME,
+              legacy.parent/unified_db.ZIP_NAME,Path.home()/"Downloads"/unified_db.ZIP_NAME]
     return unified_db.resolve(ROOT,legacy,unified_db.legacy_config(home),candidates,archives,allow_new)
 def heartbeat_fresh(db,started):
     try:
@@ -64,7 +73,9 @@ def heartbeat_fresh(db,started):
 def child(args,path,stop):
     flags=(subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name=="nt" else 0
     with path.open("w",encoding="utf8") as f:
-        p=subprocess.Popen([sys.executable,"-u",*map(str,args)],cwd=ROOT,stdout=f,stderr=subprocess.STDOUT,
+        env=dict(os.environ)
+        env["PYTHONPATH"]=os.pathsep.join(dict.fromkeys([str(MAIN),str(CODE_ROOT)]))
+        p=subprocess.Popen([sys.executable,"-u",*map(str,args)],cwd=MAIN,env=env,stdout=f,stderr=subprocess.STDOUT,
                            creationflags=flags,start_new_session=(os.name!="nt"))
         while p.poll() is None:
             if stop.wait(1):
@@ -130,7 +141,6 @@ def cycle(db,stop,cfg):
     log(f"Research batch {status['status']}: {dest}; upload DETAIL, AUDIT and RESEARCH-BATCH. ")
     if (dest/"RESEARCH-BATCH.zip").stat().st_size>100_000_000:log("Research ZIP >100 MB; individual files retained.")
 def worker(db,started,stop):
-    config=ROOT/"research-settings.json"
     while not stop.is_set():
         try:
             cfg=settings()
@@ -145,7 +155,7 @@ def worker(db,started,stop):
 def main():
     p=argparse.ArgumentParser();p.add_argument("--export",action="store_true");p.add_argument("--new",action="store_true");a=p.parse_args()
     if os.name=="nt" and ROOT.drive.upper()!="D:":raise RuntimeError("Extract to D:\\ScalpRadar; C: not allowed.")
-    for path in (DATA,RESULTS,RUNTIME,RUNTIME/"temp"):
+    for path in (DATA,TRIAL,RESULTS,RUNTIME,RUNTIME/"temp"):
         if os.name=="nt" and path.resolve().drive.upper()!="D:":raise RuntimeError(f"Path resolves outside D: {path}")
         path.mkdir(parents=True,exist_ok=True)
     os.environ.update(TEMP=str(RUNTIME/"temp"),TMP=str(RUNTIME/"temp"),TMPDIR=str(RUNTIME/"temp"))
