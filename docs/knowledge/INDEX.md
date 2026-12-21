@@ -42,3 +42,5 @@ audit dan index sebelumnya. Semua tetap dapat dibaca sebagai rekam jejak.
 - [Office unified research — 2026-12-21](OFFICE_UNIFIED_2026-12-21.md): raw replay, launcher, R8 status and open validation gates.
 
 - [Single-root installer (2026-12-21)](SINGLE_ROOT_2026-12-21.md): canonical START.bat, safe DB recovery, actual November replay, Windows verification gate.
+
+- [Canonical three-folder installation](THREE_FOLDER_LAYOUT_2026-12-21.md) — main, trial, database; identical paths, independent histories at home and office.
