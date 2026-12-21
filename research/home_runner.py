@@ -2,7 +2,7 @@
 Fresh database is explicit (--new) and never replaces an existing database.
 """
 from __future__ import annotations
-import argparse,concurrent.futures,hashlib,json,os,shutil,sys,threading,time,uuid,zipfile
+import argparse,concurrent.futures,hashlib,json,os,shutil,sys,tempfile,threading,time,uuid,zipfile
 from pathlib import Path
 from research import unified_runner as u, unified_db, office_batch as ob
 DEFAULTS={"intervalMinutes":30,"minFreeGB":12,"delays":[0,1,3]}
@@ -42,7 +42,31 @@ def choose_database(data,new=False):
         if new:raise RuntimeError("NEW refuses to replace existing database; start normally.")
         unified_db.check(db);return db
     if not new:raise RuntimeError("No database at canonical home path; use explicit --new once.")
-    return db # scanner initializes, no migration from office or C:
+    return db # explicit fresh HOME; initialized before collector startup
+
+def initialize_database(db):
+    """Build real collector tables on D: before local_runner validates the path."""
+    db=Path(db)
+    def refuse_existing():
+        for name in unified_db.DB_NAMES:
+            for suffix in ('','-wal','-shm','-journal'):
+                path=db.parent/(name+suffix)
+                if path.exists():raise RuntimeError(f'HOME NEW refuses existing database artifact: {path}')
+    refuse_existing()
+    from signals import SignalStore
+    from market_archive import MarketArchive
+    from research_history import ResearchHistory
+    with tempfile.TemporaryDirectory(prefix='.home-init-',dir=db.parent) as folder:
+        staged=Path(folder)/db.name
+        store=SignalStore(staged)
+        ResearchHistory(store.path,store.lock)
+        MarketArchive(store.path,store.lock)
+        # All schema constructors close their connections. Verify before publishing.
+        unified_db.check(staged,full=True)
+        refuse_existing()
+        unified_db.publish(staged,db)
+    unified_db.check(db)
+    return db
 
 def home_cycle(db,stop,cfg):
     dest=u.RESULTS/u.nowstamp();dest.mkdir(parents=True)
@@ -146,6 +170,9 @@ def main():
         ensure_site(u.TRIAL,u.DATA,a.new)
         db=choose_database(u.DATA,a.new)
         settings();os.environ.update(u.FLAGS,SCANNER_DB=str(db))
+        if a.new:
+            initialize_database(db)
+            u.log('HOME fresh database initialized and verified; starting collector.')
         u.log(f"HOME profile only; canonical data {db}; office auto-updater disabled.")
         stop=threading.Event();t=threading.Thread(target=worker,args=(db,time.time(),stop),name="home-research");t.start()
         history=threading.Thread(target=historical_worker,args=(stop,),name="home-history");history.start()
