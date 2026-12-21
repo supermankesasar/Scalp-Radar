@@ -14,31 +14,82 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from research import lab_grid as lg
 from research.shadow_replay import load_series, records, direction_regime, M
 
-H=np.array([5,15,30,60,120,240,480])
+# Fast intraday discovery profile; older launcher settings are safely intersected.
+GRID_VERSION="gross-vol5-v2"
+HORIZON_LIMIT=(5,15,30,60,120)
+TARGET_DEFAULT=(3.,5.,8.,10.,15.,20.)
+H=np.array(HORIZON_LIMIT)
 DELAYS=(0,1,3)
-TPS=(.5,1.,2.,3.,5.,8.,10.,15.,20.)
+TPS=TARGET_DEFAULT
 SLS=(.5,1.,1.5,3.)
-FIX=[(t,s) for t in TPS for s in SLS]+[(1.2,.8)]
-NAMES=["HOLD"]+[f"TP{t:g}_SL{s:g}" for t,s in FIX]+["TRAIL1_0.5","TRAIL2_1","ATR1M_2.5_1.5","ATR1M_3_2"]
-# Non-ATR outcomes shared across all delays, two ATR columns per delay.
-P=len(NAMES); BASE=P-2; K=BASE+2*len(DELAYS); MAX=int(H[-1]); COSTS=(.10,.20,.35)
+TRAILS=((3.,.5),(5.,1.))
+ATR_POLICIES=((2.5,1.5),(3.,2.))
+FIX=[(t,s) for t in TPS for s in SLS]
+NAMES=["HOLD"]+[f"TP{t:g}_SL{s:g}" for t,s in FIX]+[f"TRAIL{t:g}_{s:g}" for t,s in TRAILS]+[f"ATR1M_{t:g}_{s:g}_MIN3" for t,s in ATR_POLICIES]
+# Non-ATR outcomes shared across all delays; two ATR policies per delay.
+P=len(NAMES); BASE=P-2; K=BASE+2*len(DELAYS); MAX=int(H[-1])
+VOL_THRESHOLD=5.
+VOL_WINDOW=15*M
+VOL_MAX_RECEIPT_DELAY=60_000
 
 def configure(path):
-    # Immutable within a batch; worker reloads settings for each new export.
+    # Immutable within a batch; old persisted config cannot restore sub-3% targets
+    # or long horizons. Report the effective profile, not the original config.
     global H,DELAYS,TPS,SLS,FIX,NAMES,P,BASE,K,MAX
     obj=json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    def subset(key, default, allowed, limit):
+    def subset(key, default, allowed, limit, restrict=None):
         x=obj.get(key,list(default))
-        if not isinstance(x,list) or not 1<=len(x)<=limit or len(set(x))!=len(x) or any(type(v) not in (int,float) or not allowed(v) for v in x):
+        if not isinstance(x,list) or not 1<=len(x)<=limit or any(type(v) not in (int,float) or not allowed(v) for v in x) or len(set(x))!=len(x):
             raise ValueError("invalid "+key)
-        return tuple(sorted(x))
-    H=np.array(subset("horizons",H.tolist(),lambda v:type(v) is int and v in (5,15,30,60,120,240,480),7))
-    DELAYS=subset("entryDelays",DELAYS,lambda v:type(v) is int and 0<=v<=5,6)
-    TPS=subset("targetsPct",TPS,lambda v:np.isfinite(v) and .1<=v<=30,12)
-    SLS=subset("stopsPct",SLS,lambda v:np.isfinite(v) and .1<=v<=10,8)
-    FIX=list(dict.fromkeys([(t,s) for t in TPS for s in SLS]+[(1.2,.8)]))
-    NAMES=["HOLD"]+[f"TP{t:g}_SL{s:g}" for t,s in FIX]+["TRAIL1_0.5","TRAIL2_1","ATR1M_2.5_1.5","ATR1M_3_2"]
+        result=tuple(sorted(v for v in x if restrict is None or restrict(v)))
+        if not result:
+            print(f"{key}: obsolete settings excluded; using fast profile defaults",flush=True)
+            return tuple(default)
+        return result
+    H=np.array(subset("horizons",HORIZON_LIMIT,lambda v:type(v) is int and v in (*HORIZON_LIMIT,240,480),7,lambda v:v in HORIZON_LIMIT))
+    DELAYS=subset("entryDelays",(0,1,3),lambda v:type(v) is int and 0<=v<=5,6)
+    TPS=subset("targetsPct",TARGET_DEFAULT,lambda v:np.isfinite(v) and .1<=v<=30,12,lambda v:v>=3.)
+    SLS=subset("stopsPct",(.5,1.,1.5,3.),lambda v:np.isfinite(v) and .1<=v<=10,8)
+    FIX=[(t,s) for t in TPS for s in SLS]
+    NAMES=["HOLD"]+[f"TP{t:g}_SL{s:g}" for t,s in FIX]+[f"TRAIL{t:g}_{s:g}" for t,s in TRAILS]+[f"ATR1M_{t:g}_{s:g}_MIN3" for t,s in ATR_POLICIES]
     P=len(NAMES);BASE=P-2;K=BASE+2*len(DELAYS);MAX=int(H[-1])
+
+def extreme_signals(data,groups,rejected,asof):
+    """Causal 1m body/extension shocks and opposite shocks within 15m.
+    Only observed, closed candles; direction never infers wick order.
+    Delayed receipts are counted but not given a fresh entry.
+    A second shock is the earliest permissible whipsaw decision.
+    """
+    events=[]
+    for symbol,series in data.items():
+        prior={"LONG":None,"SHORT":None}
+        for b in sorted(series.b,key=lambda x:(x.receipt,x.close)):
+            if b.receipt>asof or b.close>=asof:continue
+            if not (np.isfinite([b.o,b.h,b.l,b.c]).all() and b.o>0 and b.l>0 and b.l<=min(b.o,b.c)<=max(b.o,b.c)<=b.h):
+                rejected["vol5:invalid_ohlc"]+=1;continue
+            # Compare prices directly so exact 5% is not rounded up by division.
+            up=b.h>b.o*1.05+abs(b.o)*1e-12
+            down=b.l<b.o*.95-abs(b.o)*1e-12
+            if not (up or down):continue
+            if b.receipt<=b.close or b.receipt-b.close>VOL_MAX_RECEIPT_DELAY:
+                rejected["vol5:stale_or_invalid_clock"]+=1;continue
+            t=b.receipt
+            def add(rule,direction):
+                groups[("volatility_1m",GRID_VERSION,rule)].append((symbol,t,direction,None))
+                events.append(dict(symbol=symbol,rule=rule,direction=direction,close_ms=b.close,decision_ms=t,
+                                   receipt_lag_ms=t-b.close,open=b.o,high=b.h,low=b.l,close=b.c,
+                                   up_pct=100*(b.h/b.o-1),down_pct=100*(b.l/b.o-1),body_pct=100*(b.c/b.o-1)))
+            for direction,hit,opposite in (("LONG",up,"SHORT"),("SHORT",down,"LONG")):
+                if not hit:continue
+                add("WICK_GT5",direction)
+                if (direction=="LONG" and b.c>b.o*1.05+abs(b.o)*1e-12) or (direction=="SHORT" and b.c<b.o*.95-abs(b.o)*1e-12):
+                    add("BODY_GT5",direction)
+                if up and down:add("DUAL_WICK_GT5_AMBIGUOUS",direction)
+                prev=prior[opposite]
+                if prev is not None and 0<b.close-prev<=VOL_WINDOW:add("OPPOSITE_SHOCK_WITHIN15M",direction)
+            for direction,hit in (("LONG",up),("SHORT",down)):
+                if hit:prior[direction]=max(b.close,prior[direction] or b.close)
+    return events
 
 def extra_signals(z, groups, rejected):
     """Older DETAIL exposes capped event histories, not new full ledgers."""
@@ -123,15 +174,15 @@ def precompute(series, anchors, asof):
             result[:,:,0]=close[:,H-1]
             mfe[off:end,side]=np.maximum(0,np.maximum.accumulate(hi,axis=1)[:,H-1])
             mae[off:end,side]=np.minimum(0,np.minimum.accumulate(lo,axis=1)[:,H-1])
-            target={t:first(hi>=t) for t in set(TPS+(1.2,))}
-            stop={s:first(lo<=-s) for s in set(SLS+(.8,))}
+            target={t:first(hi>=t) for t in set(TPS)}
+            stop={s:first(lo<=-s) for s in set(SLS)}
             for k,(t,s) in enumerate(FIX,1):
                 result[:,:,k]=gross_at(op,hi,lo,close,np.full(len(a),-s),stop[s],target[t],t)
-            result[:,:,BASE-2]=trail(op,hi,lo,close,received,a,1.,.5)
-            result[:,:,BASE-1]=trail(op,hi,lo,close,received,a,2.,1.)
+            for pi,(t,s) in enumerate(TRAILS):
+                result[:,:,BASE-2+pi]=trail(op,hi,lo,close,received,a,t,s)
             for di,risk in enumerate(atrs):
-                for pi,(t,s) in enumerate(((2.5,1.5),(3.,2.))):
-                    tp=risk*t; sl=risk*s
+                for pi,(t,s) in enumerate(ATR_POLICIES):
+                    tp=np.maximum(3.,risk*t); sl=risk*s
                     rr=gross_at(op,hi,lo,close,-sl,first(lo<=-sl[:,None]),first(hi>=tp[:,None]),tp)
                     result[:,:,BASE+2*di+pi]=np.where(np.isfinite(risk[:,None]),rr,np.nan)
             result[~valid]=np.nan
@@ -175,21 +226,22 @@ def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None):
     if ix is None:ix=choose_nonoverlap(syms,anchors,valid,h)
     if not len(ix):return None
     raw_n=int(valid.sum()); x=gross[ix]; sym=syms[ix]; tm=anchors[ix]
-    scores=np.bincount(sym,weights=x-.2,minlength=nsyms)
+    scores=np.bincount(sym,weights=x,minlength=nsyms)
     present=np.unique(sym); best=present[np.lexsort((present,-scores[present]))[:3]]
     mask=~np.isin(sym,best); q=x[mask]; qs=sym[mask]; qt=tm[mask]; n=len(q)
     out={"raw_n":raw_n,"nonoverlap_n":len(ix),"n":n,"symbols":len(np.unique(qs)),
-         "clusters15m":len(np.unique(qt//(15*M))),"raw_net020":float(np.mean(gross[valid])-.2),
-         "nonoverlap_net020":float(np.mean(x)-.2)}
+         "clusters15m":len(np.unique(qt//(15*M))),"raw_gross":float(np.mean(gross[valid])),
+         "nonoverlap_gross":float(np.mean(x))}
     if not n:return out
     out.update(mfe=float(np.mean(mfe[ix][mask])),mae=float(np.mean(mae[ix][mask])))
     ctrl=control[ix][mask]; ok=np.isfinite(ctrl)
     out["market_n"]=int(ok.sum())
     out["gross_excess_vs_market_hold"]=float(np.mean(q[ok]-ctrl[ok])) if ok.any() else None
-    for cost in COSTS:
-        net=q-cost;win=net[net>0];loss=net[net<0];tag=str(round(cost*100)).zfill(2)
-        out.update({f"net{tag}":float(net.mean()),f"win{tag}":float(len(win)/n),f"up{tag}":float(win.mean()) if len(win) else None,f"down{tag}":float(loss.mean()) if len(loss) else None})
-    out["rr020"]=out["up20"]/-out["down20"] if out["up20"] is not None and out["down20"] else None
+    win=q[q>0];loss=q[q<0]
+    out.update(gross=float(q.mean()),win=float(len(win)/n),up=float(win.mean()) if len(win) else None,
+               down=float(loss.mean()) if len(loss) else None,
+               path_mfe3_rate=float(np.mean(mfe[ix][mask]>=3.)))
+    out["rr"]=out["up"]/-out["down"] if out["up"] is not None and out["down"] else None
     return out
 
 def run(source, outdir, lower, regimes=False):
@@ -198,6 +250,13 @@ def run(source, outdir, lower, regimes=False):
         manifest=json.loads(z.read("detail/manifest.json")); asof=int(manifest["snapshotMs"])
         data=load_series(z,"1m",M); groups,rejected=lg.signals(z);extra_signals(z,groups,rejected)
         sections=list(manifest["sections"])
+    volatility=extreme_signals(data,groups,rejected,asof)
+    vol_path=outdir/(source.stem+"-volatility.csv")
+    with vol_path.open("x",newline="",encoding="utf8") as f:
+        columns=["symbol","rule","direction","close_ms","decision_ms","receipt_lag_ms","open","high","low","close","up_pct","down_pct","body_pct"]
+        writer=csv.DictWriter(f,columns);writer.writeheader()
+        for event in volatility:
+            if lower<event["decision_ms"]<asof:writer.writerow(event)
     groups={k:[r for r in v if lower<r[1]<asof and r[0] in data] for k,v in groups.items()}
     groups={k:v for k,v in groups.items() if v}
     if regimes:
@@ -229,7 +288,7 @@ def run(source, outdir, lower, regimes=False):
             cursor+=n
             if (i+1)%150==0:print(source.name,"paths",i+1,"/",len(requested),flush=True)
         dest=outdir/(source.stem+"-batch.csv")
-        fields=["source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_net020","nonoverlap_net020","mfe","mae","market_n","gross_excess_vs_market_hold"]+[f"{a}{b}" for b in ("10","20","35") for a in ("net","win","up","down")]+["rr020"]
+        fields=["source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_gross","nonoverlap_gross","mfe","mae","market_n","gross_excess_vs_market_hold","gross","win","up","down","rr","path_mfe3_rate"]
         counts=Counter()
         with dest.open("x",newline="",encoding="utf8") as f:
             writer=csv.DictWriter(f,fields);writer.writeheader()
@@ -257,19 +316,18 @@ def run(source, outdir, lower, regimes=False):
                                     counts["observed"]+=1
                                     if s["n"]>=30:
                                         counts["n30"]+=1
-                                        if s["net20"]>0:counts["positive20"]+=1
-                                        if s["net35"]>0:counts["positive35"]+=1
+                                        if s["gross"]>0:counts["positive_gross"]+=1
                                     writer.writerow(dict(source=origin,version=version,rule=rule,original=original,direction=("LONG","SHORT")[side],orientation=orient,delay=delay,horizon=h,exit=name,**s))
             f.flush()
         del arr,me,ma
-    report=dict(input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
+    report=dict(schema=GRID_VERSION,costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=15,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
                 seconds=round(time.monotonic()-t0,2),symbols=len(data),signals=sum(len(v) for v in groups.values()),formulaGroups=len(groups),grid=dict(counts),rejected=dict(rejected),sections=sections,
-                policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability.",
-                "Same-symbol full-horizon non-overlap; exclude top 3 contributing symbols at 0.20pp.",
+                policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,targetsPct=TPS,stopsPct=SLS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability.",
+                "Gross returns only, no simulated cost. Same-symbol horizon non-overlap; exclude top 3 contributing symbols by gross contribution.",
                 "Broad same-time market HOLD comparator, not frozen R8 NO_TRIGGER matched alpha; non-HOLD policies not like-for-like.",
-                "ATR is a new causal 1m prior-volatility variant, not original formula ATR.",
+                "ATR is a causal prior-volatility variant with 3% target floor, not original formula ATR. HOLD is comparator, stops/time exits can realize less than 3%. path_mfe3_rate measures full-path reach, not realized TP.",
                 "Legacy R112 archive version unverified, capped R11 exports; R10 exact entry unavailable without full ledger.",
-                "No P&L or automatic orders. Original/inverse separate. Periods use disjoint decision windows when --separate-periods."])
+                "Volatility cohorts use strict >5% 1m open-to-wick/body, opposite observed wicks within 15m; dual wicks ambiguous. No P&L or automatic orders. Original/inverse separate. Periods use disjoint decision windows when --separate-periods."])
     (outdir/(source.stem+"-batch.json")).write_text(json.dumps(report,indent=2))
     print(json.dumps(report,ensure_ascii=False),flush=True)
 
