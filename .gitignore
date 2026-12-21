@@ -33,3 +33,5 @@ database/
 main/runtime/
 trial/results/
 trial/research-settings.json
+
+trial/updates/
