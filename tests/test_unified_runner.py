@@ -18,7 +18,7 @@ class Runner(unittest.TestCase):
                 p=dest/"ScalpRadar-DETAIL.zip"
                 with zipfile.ZipFile(p,"w") as z:z.writestr("detail/manifest.json",json.dumps({"snapshotMs":123}))
                 return p,{"snapshotMs":123}
-            def fake_child(args,log,stop):
+            def fake_child(args,log,stop,release=None):
                 log.write_text("ok")
                 if "research.office_batch" in args:
                     (log.parent/"ScalpRadar-DETAIL-batch.json").write_text("{}")
