@@ -1,3 +1,6 @@
+## Latest research release (21 Dec 2026)
+[Gemini audit and causal trial results](GEMINI_AUDIT_TRIAL_2026-12-21.md): release `01ec6b1`, 49 tests and CI passed; three actual v3 replays complete, C5 did not improve production and no candidate promoted. Trial auto-update; main and database unchanged.
+
 ## Live trial updates (21 Dec 2026)
 See [GitHub live trial channel](TRIAL_LIVE_UPDATE_2026-12-21.md). Experiment code switches between batches without collector restart; main changes require a separate upgrade.
 
