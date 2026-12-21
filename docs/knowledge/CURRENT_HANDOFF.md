@@ -35,3 +35,6 @@ See [R8/Lab integration checkpoint](LAB_INTEGRATION_2026-12-20.md). This branch 
 
 ## Offline research checkpoint, 20 December
 [Panel and home runbook](R8_PANEL_HOME.md) supersedes the pending list for offline controls, lifecycle reconstruction, swing diagnostics and archived period comparison. No live activation. Review PR #27.
+
+## 2026-12-21: office unified research checkpoint (research only)
+See [OFFICE_UNIFIED_2026-12-21.md](OFFICE_UNIFIED_2026-12-21.md) for actual five-period raw replay, Windows single-launcher instructions, test results, R8 audit and limitations. No production promotion. Start with `START-OFFICE.bat`; verify fresh R8 capture and office benchmark on actual Windows. The portable package contains the user-provided scanner preview unchanged; Git source-only branch requires `-ScannerRoot` or `scanner-preview.zip`. Full frozen R8 lifecycle/alpha/Swing, exact R10 ledger, strict controls, calibration and prospective holdout remain open.
