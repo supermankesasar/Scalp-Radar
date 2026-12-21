@@ -8,3 +8,5 @@ SCALP RADAR OFFICE RESEARCH — 21 Dec 2026
 7. Windows launcher is not yet tested on this PC. Linux regression 18/18 passed plus custom grid smoke; actual replay and R8 historical audit performed on uploaded data. First export/grid can take several minutes. If error, send worker.log plus latest export.log, grid.log or r8.log. Preserve old C: source after migration until D: database verified. No auto order.
 
 8. Upload DETAIL.zip, matching AUDIT.json, and RESEARCH-BATCH.zip from Results. If research ZIP exceeds 100 MB, split selected outputs.
+
+9. Python startup fix: prefer py -3, ignore Store python.exe aliases, probe actual Python 3.10+, and start scanner with the verified executable. If no real Python is installed, install Python 3.12 and restart. Windows native stderr probes are nonfatal; actual exit codes checked.
