@@ -313,15 +313,19 @@ def continuation_rows(path,raw,rec,anchors,h,panel=None,rows=None,room=None):
                            confidence="EXPLORATORY_UNCALIBRATED" if n>=MIN_N else "INSUFFICIENT_SAMPLE",
                            action="WAIT_VALIDATION")
 
-def peer_outcomes(panel,peers,rows,delay,side,h,tp,sl):
+def peer_outcomes(panel,peers,rows,delay,side,h,tp,sl,runner_fraction=None):
     # Fixed geometry representatives only: known prior ATR/volume, same side/time/exit.
     p=np.full((len(rows),3),np.nan,np.float32);rr=[];idx=[]
     for i,r in enumerate(rows):
         for j,s in enumerate(peers.match(r[0],r[1])):
             rr.append((s,r[1],r[2],None));idx.append((i,j))
     if rr:
-        arr,_,_,valid,_,_=panel.bundle(rr,delay,maxh=h)
-        x,_=barrier(signed(arr,side),tp,sl,h);x[~valid[:,h-1]]=np.nan
+        arr,_,rec,valid,_,anchors=panel.bundle(rr,delay,maxh=h)
+        if runner_fraction is None:
+            x,_=barrier(signed(arr,side),tp,sl,h)
+        else:
+            x,_=partial(signed(arr,side),rec,anchors,tp,np.inf,sl,h,fraction=runner_fraction)
+        x[~valid[:,h-1]]=np.nan
         for (i,j),v in zip(idx,x):p[i,j]=v
     return np.median(p,axis=1)
 
@@ -365,14 +369,23 @@ def premove(panel,asof,lower):
     return [dict(feature=f,bin=b,regime=r,n=sum(v.values()),up=v["UP"],down=v["DOWN"],dual=v["DUAL"],no_shock=v["NO_SHOCK"],
                  coverage="OHLCV_ONLY: OI, funding, book, spot require causal joined observation") for (f,b,r),v in sorted(counts.items())]
 
+def recall_keys(baseline,c7by):
+    exact={(s,t,d) for (s,minute,d),times in c7by.items() for t in times}
+    yield "EXACT_DECISION_MS",set(baseline),exact
+    yield "NEXT_OPEN_MINUTE",{(s,t//M+1,d) for s,t,d in baseline},set(c7by)
+
 def incremental_recall(panel,baseline,c7by,lower,asof):
+    for basis,old,new in recall_keys(baseline,c7by):
+        yield from recall_panel(panel,old,new,lower,asof,basis)
+
+def recall_panel(panel,baseline,c7by,lower,asof,basis):
     """Unique actionable entry-minute/symbol/side union. Fixed 2.2/1.0
     same-sample net hurdle; not recall over all unobserved market opportunities."""
     keys=sorted(set(baseline)|set(c7by))
     for original in DIRS:
-        kk=[k for k in keys if k[2]==original and lower<k[1]*M<asof]
+        kk=[k for k in keys if k[2]==original and (basis!="EXACT_DECISION_MS" or lower<k[1]<asof)]
         if not kk:continue
-        rows=[(s,(minute-1)*M,di,None) for s,minute,di in kk]
+        rows=[(s,minute if basis=="EXACT_DECISION_MS" else (minute-1)*M,di,None) for s,minute,di in kk]
         old=np.asarray([k in baseline for k in kk]);new=np.asarray([k in c7by for k in kk])
         arr,raw,rec,valid,base,a=panel.bundle(rows,0)
         for ori,side in (("ORIGINAL",1 if original=="LONG" else -1),("INVERSE",-1 if original=="LONG" else 1)):
@@ -383,7 +396,7 @@ def incremental_recall(panel,baseline,c7by,lower,asof):
                 p=tuple(v[keep] for v in path);x,state=barrier(p,2.2,1.,h)
                 win=roe(x,COSTS["taker_slippage"])>=ROE_GOAL-1e-6
                 o=old[keep];n=new[keep];total=int(win.sum());only=int((win&n&~o).sum())
-                yield dict(original=original,orientation=ori,direction="LONG" if side==1 else "SHORT",horizon=h,
+                yield dict(match_basis=basis,original=original,orientation=ori,direction="LONG" if side==1 else "SHORT",horizon=h,
                            union_nonoverlap=len(keep),profitable_union=total,baseline_only=int((win&o&~n).sum()),
                            both=int((win&o&n).sum()),c7_only=only,c7_only_setups=int((n&~o).sum()),
                            incremental_share_of_captured_profitable=only/total if total>=MIN_N else None,
@@ -440,7 +453,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
             strata[(r[2],reg)].append(r)
         for (original,reg),rows in strata.items():
             cohorts[f"{rule}|{original}|{reg}"]+=len(rows)
-            if 0 in delays:planned[family(rule)]+=2*len(REP)
+            if 0 in delays:planned[family(rule)]+=2*(len(REP)+3*len(HORIZONS))
             if len(rows)<MIN_N:
                 coverage["subthreshold:raw_cohort"]+=1;continue
             for delay in delays:
@@ -468,7 +481,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                 test_id=hashlib.sha256(json.dumps([context,policy],sort_keys=True).encode()).hexdigest()[:24]
                                 out=dict(**context,policy=policy,**met,matched_n=0,matched_alpha=None,matched_blocks=0,p_value=None,test_id=test_id,forward_status="NOT_PROMOTED",
                                     runner_activated_rate=None,runner_stop_after_activation_rate=None,runner_profitable_after_activation_rate=None,runner_leg_net_positive_rate=None,runner_leg_BE_or_loss_rate=None,
-                                    same_sample_fixed_tp2_2_roe=None,same_sample_net_roe_delta=None,same_sample_fixed_net_pf=None)
+                                    same_sample_fixed_tp2_2_roe=None,same_sample_net_roe_delta=None,same_sample_fixed_net_pf=None,paired_win_rate=None,paired_loss_rate=None)
                                 if runner is not None:
                                     act=runner[v];den=int(act.sum())
                                     out["runner_activated_rate"]=float(act.mean())
@@ -481,7 +494,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                             out["runner_leg_net_positive_rate"]=float(np.mean(leg>COSTS["taker_slippage"]+1e-6))
                                             out["runner_leg_BE_or_loss_rate"]=float(np.mean(leg<=COSTS["taker_slippage"]+1e-6))
                                 if comparison is not None:
-                                    cmp=comparison[v];net=cmp-COSTS["taker_slippage"]
+                                    cmp=comparison[v];out["paired_win_rate"]=float(np.mean(x[v]>cmp+1e-6));out["paired_loss_rate"]=float(np.mean(x[v]<cmp-1e-6));net=cmp-COSTS["taker_slippage"]
                                     out["same_sample_fixed_tp2_2_roe"]=float(np.mean(roe(cmp,COSTS["taker_slippage"])))
                                     out["same_sample_net_roe_delta"]=float(np.mean(roe(x[v]-cmp)))
                                     out["same_sample_fixed_net_pf"]=float(net[net>0].sum()/-net[net<0].sum()) if np.any(net<0) else None
@@ -497,7 +510,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                 for sl in SLS:
                                     x,state=barrier(p,tp,sl,h);matched=None
                                     # Predeclared representative subset avoids correlated-grid winner selection.
-                                    if (h,tp,sl) in REP and delay==0 and fold=="HOLDOUT":
+                                    if ((h,tp,sl) in REP or (tp,sl)==(2.2,1.5)) and delay==0 and fold=="HOLDOUT":
                                         matched=peer_outcomes(panel,peers,[rows[k] for k in keep],delay,side,h,tp,sl)
                                     record(f"TP{tp:g}_SL{sl:g}",x,state,tp,sl,matched)
                             # Causal ATR and bounded actual-price box levels, not future learning.
@@ -524,6 +537,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                             # All full and partial runner variants on identical retained samples.
                             # 2.2% is a hurdle, not a maximum. INF = uncapped trail.
                             benchmark,_=barrier(p,2.2,1.5,h)
+                            paired=delay==0 and fold=="HOLDOUT"
                             # Exit timing is independent of position fraction: simulate once,
                             # then weight TP1 and remaining-leg return, exactly once.
                             for tp1 in (2.2,2.5,3.):
@@ -532,7 +546,10 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                     full,state,act=partial(p,rc,a,tp1,tp2,1.5,h,fraction=0.,details=True)
                                     for f in (0.,.33,.50,.70):
                                         x=np.where(act,f*tp1+(1-f)*full,full);name=("FULL_RUNNER" if f==0 else f"PART{f:g}")
-                                        record(f"{name}_TP1_{tp1:g}_RUN{tp2:g}_BE0.2_TRAIL1",x,state,runner=act,comparison=benchmark,fraction=f,hurdle=tp1)
+                                        control=None
+                                        if paired and tp1==2.2 and np.isinf(tp2) and f in (0.,.50):
+                                            control=peer_outcomes(panel,peers,[rows[k] for k in keep],delay,side,h,2.2,1.5,runner_fraction=f)
+                                        record(f"{name}_TP1_{tp1:g}_RUN{tp2:g}_BE0.2_TRAIL1",x,state,matched=control,runner=act,comparison=benchmark,fraction=f,hurdle=tp1)
                                 atrtrail=np.maximum(.25,1.5*risk[keep]);full,state,act=partial(p,rc,a,tp1,np.inf,1.5,h,fraction=0.,trail=atrtrail,details=True)
                                 for f in (0.,.33,.50,.70):
                                     x=np.where(act,f*tp1+(1-f)*full,full);name=("FULL_RUNNER" if f==0 else f"PART{f:g}")
@@ -571,7 +588,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                 caveats=["Home database independent. Chronological split is not independent forward validation.",
                          "Range edges use prior-only boxes; narrow/low-liquidity/chaotic bars do not trigger C6. WAIT/AVOID coverage is descriptive.",
                          "Fee scenarios only, no funding/MMR or realized liquidation model. Full path MAE risk proxy.",
-                         "No automatic orders or formula promotion. Matched inference limited to fixed representatives; q values join via test_id in home-matched-by.csv; reported empirical continuation is not calibrated.",
+                         "No automatic orders or formula promotion. Matched inference uses predeclared fixed and uncapped runner representatives; q values join via test_id in home-matched-by.csv; reported empirical continuation is not calibrated.",
                          "Spot metadata exported separately, unavailable feature joins not imputed. No claim of all indicator parity."])
     (outdir/(stem+"-home-summary.json")).write_text(json.dumps(report,indent=2),encoding="utf8")
     print(json.dumps({k:v for k,v in report.items() if k not in ("cohorts","regime_coverage","rejected")}),flush=True)

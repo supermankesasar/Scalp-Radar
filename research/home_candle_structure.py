@@ -61,6 +61,7 @@ def patterns(symbol,series,asof,tf):
     def emit(i,kind,side,**extra):
         if not ok[i]:return
         v=dict(symbol=symbol,rule=f"C7_{kind}_{tf}",timeframe=tf,decision=int(r[i]),cutoff=int(t[i]),direction=side,atr_pct=float(100*a[i]/c[i]),
+               upper_wick_body=float(upper[i]/body[i]) if body[i]>0 else None,lower_wick_body=float(lower[i]/body[i]) if body[i]>0 else None,
                upper_wick_ratio=float(upper[i]/rng[i]) if rng[i]>0 else None,lower_wick_ratio=float(lower[i]/rng[i]) if rng[i]>0 else None,
                close_location=float(pos[i]) if np.isfinite(pos[i]) else None,wick_atr=float((lower[i] if side=="LONG" else upper[i])/a[i]),
                body_atr=float(body[i]/a[i]),rvol=float(vol[i]) if np.isfinite(vol[i]) else None,
@@ -78,7 +79,7 @@ def patterns(symbol,series,asof,tf):
             br=(c[i]>h[i-2] if sgn==1 else c[i]<l[i-2])
             compression=(inside or nr4 or nr7) and br and sgn*(c[i]-o[i])>0
             if engulf or three or compression:
-                emit(i,"MOMENTUM_REVERSAL",side,subtype="ENGULF" if engulf else "THREE_BAR" if three else "NR_INSIDE_BREAK",engulf_ratio=float(body[i]/max(body[i-1],1e-12)))
+                emit(i,"MOMENTUM_REVERSAL",side,subtype="ENGULF" if engulf else "THREE_BAR" if three else "NR_INSIDE_BREAK",inside=bool(inside),nr4=bool(nr4),nr7=bool(nr7),three_bar=bool(three),body123_atr=(body[i-2:i+1]/a[i]).tolist(),engulf_ratio=float(body[i]/max(body[i-1],1e-12)))
             # Prior-window triangle / flag proxies; confirmation current close.
             first_h=max(h[i-20:i-10]);last_h=max(h[i-10:i]);first_l=min(l[i-20:i-10]);last_l=min(l[i-10:i])
             hs=(last_h-first_h)/a[i];ls=(last_l-first_l)/a[i]
@@ -135,7 +136,7 @@ def add_c7(data,groups,asof,lower=-1):
     parents=list(groups.items())
     for key,rows in parents:
         for row in rows:
-            if row[0] in data and lower<row[1]<asof and row[2] in ("LONG","SHORT") and (key[2].startswith(("C1_","C2_","C3_","C4_","C5_","C6_","R08"))):baseline[(row[0],row[1]//M+1,row[2])].add(key[2])
+            if row[0] in data and lower<row[1]<asof and row[2] in ("LONG","SHORT") and (key[2].startswith(("C1_","C2_","C3_","C4_","C5_","C6_","R08"))):baseline[(row[0],row[1],row[2])].add(key[2])
     for symbol,series in data.items():
         for k in (1,5,15):
             seq=aggregate(series,k)
