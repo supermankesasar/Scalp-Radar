@@ -1,3 +1,5 @@
+> **Layout superseded:** see [THREE_FOLDER_LAYOUT_2026-12-21.md](THREE_FOLDER_LAYOUT_2026-12-21.md). Historical validation below remains valid.
+
 # Single-root installer, 2026-12-21
 
 Supersedes the separate Office/Preview/Lab packages and manual database prompt.
