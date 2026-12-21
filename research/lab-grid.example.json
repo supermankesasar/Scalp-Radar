@@ -1,0 +1,54 @@
+{
+  "horizons": [
+    5,
+    15,
+    30,
+    60,
+    120,
+    240,
+    480
+  ],
+  "entryDelaysMinutes": [
+    0,
+    1
+  ],
+  "orientations": [
+    "ORIGINAL",
+    "INVERSE"
+  ],
+  "exits": [
+    {
+      "name": "HOLD",
+      "kind": "HOLD"
+    },
+    {
+      "name": "FIXED_1.2_0.8",
+      "kind": "FIXED",
+      "tp": 1.2,
+      "sl": 0.8
+    },
+    {
+      "name": "FIXED_3_1",
+      "kind": "FIXED",
+      "tp": 3,
+      "sl": 1
+    },
+    {
+      "name": "ATR_2.5_1.5",
+      "kind": "ATR",
+      "tp": 2.5,
+      "sl": 1.5
+    },
+    {
+      "name": "TRAIL_2_1",
+      "kind": "TRAIL",
+      "tp": 2,
+      "sl": 1
+    }
+  ],
+  "costs": [
+    0.1,
+    0.2,
+    0.35
+  ]
+}
