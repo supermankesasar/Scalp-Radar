@@ -5,7 +5,7 @@ are recorded decisions, not rebuilt predicates. Independent period windows
 are NOT independent market samples; do not promote from this discovery.
 """
 from __future__ import annotations
-import argparse, csv, hashlib, json, os, sys, time, zipfile, tempfile, warnings
+import argparse, csv, hashlib, json, os, sys, time, zipfile, tempfile, warnings, shutil
 from pathlib import Path
 from collections import defaultdict, Counter
 from functools import lru_cache
@@ -15,7 +15,9 @@ from research import lab_grid as lg
 from research.shadow_replay import load_series, records, direction_regime, M
 
 # Fast intraday discovery profile; older launcher settings are safely intersected.
-GRID_VERSION="gross-vol5-v2"
+GRID_VERSION="gross-vol5-v3"
+CHALLENGER_VERSION="gemini-proxy-v1"
+RETURN_BASIS="GROSS_NO_FEE"
 HORIZON_LIMIT=(5,15,30,60,120)
 TARGET_DEFAULT=(3.,5.,8.,10.,15.,20.)
 H=np.array(HORIZON_LIMIT)
@@ -29,7 +31,7 @@ NAMES=["HOLD"]+[f"TP{t:g}_SL{s:g}" for t,s in FIX]+[f"TRAIL{t:g}_{s:g}" for t,s 
 # Non-ATR outcomes shared across all delays; two ATR policies per delay.
 P=len(NAMES); BASE=P-2; K=BASE+2*len(DELAYS); MAX=int(H[-1])
 VOL_THRESHOLD=5.
-VOL_WINDOW=15*M
+VOL_WINDOWS=(5,15,30)
 VOL_MAX_RECEIPT_DELAY=60_000
 
 def configure(path):
@@ -85,11 +87,110 @@ def extreme_signals(data,groups,rejected,asof):
                 if (direction=="LONG" and b.c>b.o*1.05+abs(b.o)*1e-12) or (direction=="SHORT" and b.c<b.o*.95-abs(b.o)*1e-12):
                     add("BODY_GT5",direction)
                 if up and down:add("DUAL_WICK_GT5_AMBIGUOUS",direction)
+                tail=(b.h-max(b.o,b.c)) if direction=="LONG" else (min(b.o,b.c)-b.l)
+                if tail>b.o*.05+abs(b.o)*1e-12:add("TRUE_WICK_GT5",direction)
                 prev=prior[opposite]
-                if prev is not None and 0<b.close-prev<=VOL_WINDOW:add("OPPOSITE_SHOCK_WITHIN15M",direction)
+                if prev is not None:
+                    for window in VOL_WINDOWS:
+                        if 0<b.close-prev<=window*M:add(f"OPPOSITE_SHOCK_WITHIN{window}M",direction)
             for direction,hit in (("LONG",up),("SHORT",down)):
                 if hit:prior[direction]=max(b.close,prior[direction] or b.close)
     return events
+
+def challenger_signals(data,groups,rejected,asof):
+    """Causal candle-only challengers. New hypothesis versions, not R08 reconstructions.
+    Only closed contiguous 1m data known by decision receipt. No missing OI/spot/
+    order-book input is imputed. C3 below is explicitly a perp-flow proxy.
+    All candidates reuse the same price-path cache as recorded signal cohorts.
+    """
+    counts=Counter()
+    for symbol,series in data.items():
+        b=series.b
+        if len(b)<31:continue
+        x=np.asarray([(v.o,v.h,v.l,v.c,v.q,v.buy) for v in b],dtype=np.float64)
+        o,h,l,c,q,buy=x.T
+        close=np.asarray([v.close for v in b],dtype=np.int64)
+        recv=np.asarray([v.receipt for v in b],dtype=np.int64)
+        runs=np.asarray(series.run)
+        # Prior-window lookups end at i-1. All current and prior receipts
+        # must have arrived by the decision at the current candle receipt.
+        def roll(a,n,fn):
+            return fn(np.lib.stride_tricks.sliding_window_view(a,n),axis=1)[:-1]
+        def valid(n):
+            i=np.arange(n,len(b))
+            rmax=roll(recv,n,np.max)
+            return i, (runs[i-n]>=n+1)&(rmax<=recv[i])&(recv[i]>close[i])&(recv[i]-close[i]<=VOL_MAX_RECEIPT_DELAY)&(recv[i]<asof)&(close[i]<asof)
+        def emit(i,mask,rule,direction):
+            for j in i[mask]:
+                groups[("challenger_ohlcv",CHALLENGER_VERSION,rule)].append((symbol,int(recv[j]),direction,None))
+                counts[rule+":"+direction]+=1
+        i,ok=valid(30)
+        counts["eligible_30m"]+=int(ok.sum())
+        hi30=roll(h,30,np.max);lo30=roll(l,30,np.min)
+        tr=np.maximum(h-l,np.maximum(abs(h-np.r_[o[0],c[:-1]]),abs(l-np.r_[o[0],c[:-1]])))
+        risk=roll(tr,30,np.mean)
+        qmean=roll(q,30,np.mean);qsd=roll(q,30,np.std)
+        z=np.divide(q[i]-qmean,qsd,out=np.full(len(i),np.nan),where=qsd>0)
+        flow=np.divide(2*buy[i]-q[i],q[i],out=np.full(len(i),np.nan),where=q[i]>0)
+        body=(c[i]-o[i])/o[i]
+        top=h[i]-np.maximum(o[i],c[i]);bottom=np.minimum(o[i],c[i])-l[i]
+        # C2 and explicit false-breakout/exhaustion: closed-bar reclaim, never
+        # assumed tick ordering. Baseline and flow-confirmed variants separate.
+        for direction,side,sweep,tail in (
+            ("LONG",1,(l[i]<lo30)&(c[i]>lo30),bottom),
+            ("SHORT",-1,(h[i]>hi30)&(c[i]<hi30),top)):
+            hit=ok&(risk>0)&sweep&((tail>=1.5*risk)|(tail>o[i]*.025))
+            emit(i,hit,"C2_SWEEP_RECLAIM",direction)
+            emit(i,hit&(side*flow>=.10),"C2_SWEEP_FLOW",direction)
+            # C4 is an OHLCV exhaustion proxy, not RSI/MACD/liquidation parity.
+            prior=side*(c[i-4]-c[i-1])
+            fade=ok&(risk>0)&(prior>=3.5*risk)&(side*body>0)&(tail>=risk)&(side*flow>=0)
+            emit(i,fade,"C4_EXHAUSTION_PROXY",direction)
+            # C3 proxy uses observed perpetual taker flow, not unobserved spot.
+            breakout=(c[i]>hi30) if side==1 else (c[i]<lo30)
+            momentum=ok&(risk>0)&breakout&(z>=2)&(side*flow>=.25)&(side*body>0)&(abs(body)<=.015)
+            emit(i,momentum,"C3_PERP_FLOW_PROXY_NOT_SPOT",direction)
+        if len(b)<121:continue
+        i,ok=valid(120)
+        counts["eligible_120m"]+=int(ok.sum())
+        hi120=roll(h,120,np.max);lo120=roll(l,120,np.min)
+        hi15=roll(h,15,np.max)[105:];lo15=roll(l,15,np.min)[105:]
+        # Compression: 15m prior range <=25% of trailing 120m range.
+        compression=(hi120>lo120)&((hi15-lo15)<=.25*(hi120-lo120))
+        qmean=roll(q,30,np.mean)[90:];qsd=roll(q,30,np.std)[90:]
+        z=np.divide(q[i]-qmean,qsd,out=np.full(len(i),np.nan),where=qsd>0)
+        flow=np.divide(2*buy[i]-q[i],q[i],out=np.full(len(i),np.nan),where=q[i]>0)
+        body=(c[i]-o[i])/o[i]
+        for direction,side,breakout in (("LONG",1,c[i]>hi15),("SHORT",-1,c[i]<lo15)):
+            emit(i,ok&compression&breakout&(z>=2.5)&(side*flow>=.15)&(side*body>0)&(abs(body)<=.015),
+                 "C1_COMPRESSION_BREAK_PROXY",direction)
+    return dict(counts)
+
+def r08_meta_gate(z,groups,rejected):
+    """C5 recorded R08 core subset; require explicit fresh technical metadata.
+    Price-to-EMA distance proxy is not production anti-chase parity.
+    """
+    counts=Counter();seen=set()
+    if "detail/technical.csv" not in z.namelist():return dict(counts)
+    for r in records(z,"technical"):
+        try:
+            t,cut=int(r["recordedMs"]),int(r["closeMs"])
+            tags=json.loads(r["researchCandidates"] or "[]")
+            for tag in tags:
+                if not isinstance(tag,dict) or tag.get("id")!="R08_MULTI_CORE":continue
+                side=lg.side(tag.get("direction"));key=(r["symbol"],t,side)
+                if not side or key in seen:continue
+                seen.add(key);counts["baseline"]+=1
+                atr=float(r["atr5mPct"]);turnover=float(r["turnover24h"]);ema=float(r["ema15mDistancePct"])
+                if not np.isfinite([atr,turnover,ema]).all() or atr<=0:
+                    counts["unavailable"]+=1;continue
+                if not 0<t-cut<=60000 or turnover<5_000_000 or abs(ema)>3*atr:
+                    counts["avoided"]+=1;continue
+                groups[("challenger_recorded_gate",CHALLENGER_VERSION,"C5_R08_FRESH_LIQUID_EMA_GATE")].append((r["symbol"],t,side,atr))
+                counts["accepted"]+=1
+        except (ValueError,TypeError,KeyError):
+            counts["unavailable"]+=1
+    return dict(counts)
 
 def extra_signals(z, groups, rejected):
     """Older DETAIL exposes capped event histories, not new full ledgers."""
@@ -124,7 +225,13 @@ def gross_at(op,hi,lo,close,stop,si,ti,tp):
     fill=np.where(si<=ti,np.minimum(out,st),tp)
     return np.where(ix[:,None]<H[None,:],fill[:,None],close[:,H-1])
 
-def trail(op,hi,lo,close,receipts,opens,tp,sl):
+def barrier_state(si,ti):
+    """0 missing; 1 time; 2 TP; 3 SL; 4 same-bar ambiguity (SL-first)."""
+    ix=np.minimum(si,ti)
+    hit=np.where(si==ti,4,np.where(si<ti,3,2)).astype(np.uint8)
+    return np.where(ix[:,None]<H[None,:],hit[:,None],1).astype(np.uint8)
+
+def trail(op,hi,lo,close,receipts,opens,tp,sl,with_state=False):
     # Receipt-gated close updates cannot tighten against the same bar's wick.
     n=len(op); updates=np.full((n,MAX+1),-np.inf,np.float32)
     # Relative future bar open; ceil(receipt/minute) then subtract entry minute.
@@ -134,17 +241,20 @@ def trail(op,hi,lo,close,receipts,opens,tp,sl):
     stop=np.maximum.accumulate(updates[:,:MAX],axis=1)
     np.maximum(stop,-sl,out=stop)
     si=first(lo<=stop); ti=np.full(n,MAX,dtype=np.int16)
-    return gross_at(op,hi,lo,close,stop,si,ti,tp)
+    gross=gross_at(op,hi,lo,close,stop,si,ti,tp)
+    if with_state:return gross,np.where(si[:,None]<H[None,:],5,1).astype(np.uint8)
+    return gross
 
-def precompute(series, anchors, asof):
+def precompute(series, anchors, asof, with_state=False):
     """Vectorized all policies from each unique future price path."""
     n=len(anchors); cube=np.full((n,2,len(H),K),np.nan,np.float32)
     mfe=np.full((n,2,len(H)),np.nan,np.float32); mae=mfe.copy()
+    states=np.zeros(cube.shape,np.uint8) if with_state else None
     b=series.b; idx=np.array([series.idx.get(int(t)+M-1,-1) for t in anchors],np.int32)
     # Fixed chunks cap allocation even for long archives.
     values=np.array([(x.o,x.h,x.l,x.c) for x in b],np.float64)
     rec=np.array([x.receipt for x in b],np.int64); runs=np.array(series.run)
-    if not len(b):return cube,mfe,mae
+    if not len(b):return (cube,mfe,mae,states) if with_state else (cube,mfe,mae)
     tr=np.full(len(b),np.nan)
     tr[1:]=np.maximum.reduce([values[1:,1]-values[1:,2],abs(values[1:,1]-values[:-1,3]),abs(values[1:,2]-values[:-1,3])])
     for off in range(0,n,384):
@@ -171,23 +281,32 @@ def precompute(series, anchors, asof):
             lo=prices[:,:,2] if side==0 else -prices[:,:,1]
             close=prices[:,:,3] if side==0 else -prices[:,:,3]
             result=cube[off:end,side]
+            state=states[off:end,side] if with_state else None
             result[:,:,0]=close[:,H-1]
+            if with_state:state[:,:,0]=1
             mfe[off:end,side]=np.maximum(0,np.maximum.accumulate(hi,axis=1)[:,H-1])
             mae[off:end,side]=np.minimum(0,np.minimum.accumulate(lo,axis=1)[:,H-1])
             target={t:first(hi>=t) for t in set(TPS)}
             stop={s:first(lo<=-s) for s in set(SLS)}
             for k,(t,s) in enumerate(FIX,1):
                 result[:,:,k]=gross_at(op,hi,lo,close,np.full(len(a),-s),stop[s],target[t],t)
+                if with_state:state[:,:,k]=barrier_state(stop[s],target[t])
             for pi,(t,s) in enumerate(TRAILS):
-                result[:,:,BASE-2+pi]=trail(op,hi,lo,close,received,a,t,s)
+                if with_state:
+                    result[:,:,BASE-2+pi],state[:,:,BASE-2+pi]=trail(op,hi,lo,close,received,a,t,s,True)
+                else:result[:,:,BASE-2+pi]=trail(op,hi,lo,close,received,a,t,s)
             for di,risk in enumerate(atrs):
                 for pi,(t,s) in enumerate(ATR_POLICIES):
                     tp=np.maximum(3.,risk*t); sl=risk*s
-                    rr=gross_at(op,hi,lo,close,-sl,first(lo<=-sl[:,None]),first(hi>=tp[:,None]),tp)
-                    result[:,:,BASE+2*di+pi]=np.where(np.isfinite(risk[:,None]),rr,np.nan)
+                    si,ti=first(lo<=-sl[:,None]),first(hi>=tp[:,None])
+                    rr=gross_at(op,hi,lo,close,-sl,si,ti,tp)
+                    risk_ok=np.isfinite(risk[:,None])&(risk[:,None]>0)
+                    result[:,:,BASE+2*di+pi]=np.where(risk_ok,rr,np.nan)
+                    if with_state:state[:,:,BASE+2*di+pi]=np.where(risk_ok,barrier_state(si,ti),0)
             result[~valid]=np.nan
+            if with_state:state[~valid]=0
             mfe[off:end,side][~valid]=np.nan;mae[off:end,side][~valid]=np.nan
-    return cube,mfe,mae
+    return (cube,mfe,mae,states) if with_state else (cube,mfe,mae)
 
 def broad_market(data, start, stop, asof):
     """Same-anchor directional market median HOLD, NOT a NO_TRIGGER match.
@@ -221,7 +340,7 @@ def choose_nonoverlap(ids,anchors,valid,h):
         if t>=until:keep.append(i);until=t+h*M
     return np.array(keep,np.int64)
 
-def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None):
+def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None,states=None):
     valid=np.isfinite(gross)
     if ix is None:ix=choose_nonoverlap(syms,anchors,valid,h)
     if not len(ix):return None
@@ -242,6 +361,10 @@ def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None):
                down=float(loss.mean()) if len(loss) else None,
                path_mfe3_rate=float(np.mean(mfe[ix][mask]>=3.)))
     out["rr"]=out["up"]/-out["down"] if out["up"] is not None and out["down"] else None
+    if states is not None:
+        codes=states[ix][mask]
+        for code,name in ((1,"time_exit_rate"),(2,"tp_hit_rate"),(3,"sl_only_rate"),(4,"ambiguous_same_bar_rate"),(5,"trailing_stop_rate")):
+            out[name]=float(np.mean(codes==code))
     return out
 
 def run(source, outdir, lower, regimes=False):
@@ -249,8 +372,9 @@ def run(source, outdir, lower, regimes=False):
     with zipfile.ZipFile(source) as z:
         manifest=json.loads(z.read("detail/manifest.json")); asof=int(manifest["snapshotMs"])
         data=load_series(z,"1m",M); groups,rejected=lg.signals(z);extra_signals(z,groups,rejected)
-        sections=list(manifest["sections"])
+        sections=list(manifest["sections"]);meta_counts=r08_meta_gate(z,groups,rejected)
     volatility=extreme_signals(data,groups,rejected,asof)
+    challenger_counts=challenger_signals(data,groups,rejected,asof)
     vol_path=outdir/(source.stem+"-volatility.csv")
     with vol_path.open("x",newline="",encoding="utf8") as f:
         columns=["symbol","rule","direction","close_ms","decision_ms","receipt_lag_ms","open","high","low","close","up_pct","down_pct","body_pct"]
@@ -277,18 +401,24 @@ def run(source, outdir, lower, regimes=False):
     market,market_n=broad_market(data,start,stop,asof)
     # One price-path cache per period, not one replay per rule.
     offsets={}; ordered={}; total=sum(len(a) for a in requested.values())
+    # Cache size is known in advance; do not compete with the collector
+    # for the final free gigabytes of D:. No cleanup of history on failure.
+    cache_bytes=total*2*len(H)*(K*5+8)
+    if shutil.disk_usage(outdir).free<cache_bytes+2*1024**3:
+        raise RuntimeError("Insufficient free space for trial cache; collector history retained")
     with tempfile.TemporaryDirectory(prefix="office-grid-",dir=outdir) as d:
         arr=np.memmap(Path(d)/"gross.bin",dtype="float32",mode="w+",shape=(total,2,len(H),K))
         me=np.memmap(Path(d)/"mfe.bin",dtype="float32",mode="w+",shape=(total,2,len(H)))
         ma=np.memmap(Path(d)/"mae.bin",dtype="float32",mode="w+",shape=me.shape)
+        state=np.memmap(Path(d)/"state.bin",dtype="uint8",mode="w+",shape=arr.shape)
         cursor=0
         for i,(s,a) in enumerate(sorted(requested.items())):
             a=np.array(sorted(a),np.int64); n=len(a);ordered[s]=a;offsets[s]=cursor
-            arr[cursor:cursor+n],me[cursor:cursor+n],ma[cursor:cursor+n]=precompute(data[s],a,asof)
+            arr[cursor:cursor+n],me[cursor:cursor+n],ma[cursor:cursor+n],state[cursor:cursor+n]=precompute(data[s],a,asof,True)
             cursor+=n
             if (i+1)%150==0:print(source.name,"paths",i+1,"/",len(requested),flush=True)
         dest=outdir/(source.stem+"-batch.csv")
-        fields=["source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_gross","nonoverlap_gross","mfe","mae","market_n","gross_excess_vs_market_hold","gross","win","up","down","rr","path_mfe3_rate"]
+        fields=["experiment_track","return_basis","source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_gross","nonoverlap_gross","mfe","mae","market_n","gross_excess_vs_market_hold","gross","win","up","down","rr","path_mfe3_rate","time_exit_rate","tp_hit_rate","sl_only_rate","ambiguous_same_bar_rate","trailing_stop_rate"]
         counts=Counter()
         with dest.open("x",newline="",encoding="utf8") as f:
             writer=csv.DictWriter(f,fields);writer.writeheader()
@@ -304,30 +434,30 @@ def run(source, outdir, lower, regimes=False):
                         for orient,side in (("ORIGINAL",ori_idx),("INVERSE",1-ori_idx)):
                             sign=1 if side==0 else -1
                             for hi,h in enumerate(H):
-                                gs=arr[loc,side,hi][:,policy_idx]; mf=me[loc,side,hi]; mm=ma[loc,side,hi]
+                                gs=arr[loc,side,hi][:,policy_idx]; codes=state[loc,side,hi][:,policy_idx]; mf=me[loc,side,hi]; mm=ma[loc,side,hi]
                                 ctrl=sign*market[(a-start)//M,hi]
                                 counts["planned"]+=len(NAMES)
                                 # Reuse same non-overlap path geometry in robust statistics.
                                 ix_base=choose_nonoverlap(syms,a,np.isfinite(gs[:,0]),int(h))
                                 ix_atr=choose_nonoverlap(syms,a,np.isfinite(gs[:,-1]),int(h))
                                 for pi,name in enumerate(NAMES):
-                                    s=summarize(gs[:,pi],mf,mm,syms,a,ctrl,len(symbols),int(h),ix_base if pi<BASE else ix_atr)
+                                    s=summarize(gs[:,pi],mf,mm,syms,a,ctrl,len(symbols),int(h),ix_base if pi<BASE else ix_atr,states=codes[:,pi])
                                     if s is None:counts["no_observed"]+=1;continue
                                     counts["observed"]+=1
                                     if s["n"]>=30:
                                         counts["n30"]+=1
                                         if s["gross"]>0:counts["positive_gross"]+=1
-                                    writer.writerow(dict(source=origin,version=version,rule=rule,original=original,direction=("LONG","SHORT")[side],orientation=orient,delay=delay,horizon=h,exit=name,**s))
+                                    writer.writerow(dict(experiment_track=("challenger_raw_ohlcv" if origin=="challenger_ohlcv" else "challenger_recorded_subset" if origin=="challenger_recorded_gate" else "raw_volatility" if origin=="volatility_1m" else "recorded_replay"),return_basis=RETURN_BASIS,source=origin,version=version,rule=rule,original=original,direction=("LONG","SHORT")[side],orientation=orient,delay=delay,horizon=h,exit=name,**s))
             f.flush()
-        del arr,me,ma
-    report=dict(schema=GRID_VERSION,costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=15,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
-                seconds=round(time.monotonic()-t0,2),symbols=len(data),signals=sum(len(v) for v in groups.values()),formulaGroups=len(groups),grid=dict(counts),rejected=dict(rejected),sections=sections,
-                policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,targetsPct=TPS,stopsPct=SLS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability.",
+        del arr,me,ma,state
+    report=dict(schema=GRID_VERSION,costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
+                seconds=round(time.monotonic()-t0,2),pathCacheBytes=cache_bytes,uniqueEntryPaths=total,symbols=len(data),signals=sum(len(v) for v in groups.values()),formulaGroups=len(groups),grid=dict(counts),rejected=dict(rejected),sections=sections,
+                policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,targetsPct=TPS,stopsPct=SLS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability. Challenger raw OHLCV proxies are not exact Gemini formulas or live-forward evidence. Spot/OI/book/funding not imputed. C5 is recorded-subset meta gate.",
                 "Gross returns only, no simulated cost. Same-symbol horizon non-overlap; exclude top 3 contributing symbols by gross contribution.",
                 "Broad same-time market HOLD comparator, not frozen R8 NO_TRIGGER matched alpha; non-HOLD policies not like-for-like.",
-                "ATR is a causal prior-volatility variant with 3% target floor, not original formula ATR. HOLD is comparator, stops/time exits can realize less than 3%. path_mfe3_rate measures full-path reach, not realized TP.",
+                "ATR is a causal prior-volatility variant with 3% target floor, not original formula ATR. HOLD is comparator, stops/time exits can realize less than 3%. path_mfe3_rate measures full-path reach; tp_hit_rate and same-bar ambiguity count realized barriers. Ambiguity treated as SL-first.",
                 "Legacy R112 archive version unverified, capped R11 exports; R10 exact entry unavailable without full ledger.",
-                "Volatility cohorts use strict >5% 1m open-to-wick/body, opposite observed wicks within 15m; dual wicks ambiguous. No P&L or automatic orders. Original/inverse separate. Periods use disjoint decision windows when --separate-periods."])
+                "Volatility cohorts use strict >5% 1m open-to-extreme/body and true tail, opposite observed shocks within 5/15/30m; dual wicks ambiguous. No P&L or automatic orders. Original/inverse separate. Periods use disjoint decision windows when --separate-periods."])
     (outdir/(source.stem+"-batch.json")).write_text(json.dumps(report,indent=2))
     print(json.dumps(report,ensure_ascii=False),flush=True)
 
