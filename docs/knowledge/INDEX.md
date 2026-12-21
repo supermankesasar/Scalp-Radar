@@ -38,3 +38,5 @@ retrospektif bukan rekomendasi transaksi.
 
 [Knowledge archive](archive/README.md) — handoff lama, checkpoint,
 audit dan index sebelumnya. Semua tetap dapat dibaca sebagai rekam jejak.
+
+- [Office unified research — 2026-12-21](OFFICE_UNIFIED_2026-12-21.md): raw replay, launcher, R8 status and open validation gates.
