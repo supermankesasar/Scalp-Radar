@@ -42,3 +42,5 @@ audit dan index sebelumnya. Semua tetap dapat dibaca sebagai rekam jejak.
 - [Canonical three-folder installation](THREE_FOLDER_LAYOUT_2026-12-21.md) — same root on home and office, separate histories.
 
 - [Fast gross grid and extreme volatility cohorts](FAST_VOLATILITY_GRID_2026-12-21.md)
+
+- [Gemini audit and causal challenger trial](GEMINI_AUDIT_TRIAL_2026-12-21.md)
