@@ -27,3 +27,9 @@ database-location.json
 results/
 runtime/
 research-settings.json
+
+# Three-folder local state
+database/
+main/runtime/
+trial/results/
+trial/research-settings.json
