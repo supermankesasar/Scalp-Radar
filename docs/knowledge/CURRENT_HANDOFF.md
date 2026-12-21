@@ -1,5 +1,8 @@
-## Current canonical layout: three folders (21 Dec 2026)
-**[Read the current installer contract](THREE_FOLDER_LAYOUT_2026-12-21.md)**. Both PCs: D:\ScalpRadar\main, trial, database. Production and trial separated; single shared active DB per PC. Earlier flat layout superseded. No automatic trades or formula promotion; live Windows verification pending.
+## Live trial updates (21 Dec 2026)
+See [GitHub live trial channel](TRIAL_LIVE_UPDATE_2026-12-21.md). Experiment code switches between batches without collector restart; main changes require a separate upgrade.
+
+## Current installer layout (21 Dec 2026)
+Use [THREE_FOLDER_LAYOUT_2026-12-21.md](THREE_FOLDER_LAYOUT_2026-12-21.md). Canonical root is D:\ScalpRadar with main/, trial/, database/. Previous flat launchers are superseded.
 
 # Current handoff — 20 Dec 2026
 
@@ -32,15 +35,3 @@ individual formula sessions. One ordinary daily DETAIL export.
 **R8 next:** [frozen contract and capture preview](R8_FROZEN.md). Continue R7
 without restarting for this stage; full R8 validation remains blocked by
 lifecycle, controls and Swing parity/backtest completion.
-
-## Isolated candidate branch
-See [R8/Lab integration checkpoint](LAB_INTEGRATION_2026-12-20.md). This branch is based on verified remote 7020fdc, not an assertion that the local 79512ab or Lab packages have been synchronized. No deployment/promotion.
-
-## Offline research checkpoint, 20 December
-[Panel and home runbook](R8_PANEL_HOME.md) supersedes the pending list for offline controls, lifecycle reconstruction, swing diagnostics and archived period comparison. No live activation. Review PR #27.
-
-## 2026-12-21: office unified research checkpoint (research only)
-See [OFFICE_UNIFIED_2026-12-21.md](OFFICE_UNIFIED_2026-12-21.md) for actual five-period raw replay, Windows single-launcher instructions, test results, R8 audit and limitations. No production promotion. Start with `START-OFFICE.bat`; verify fresh R8 capture and office benchmark on actual Windows. The portable package contains the user-provided scanner preview unchanged; Git source-only branch requires `-ScannerRoot` or `scanner-preview.zip`. Full frozen R8 lifecycle/alpha/Swing, exact R10 ledger, strict controls, calibration and prospective holdout remain open.
-
-## Current canonical installer: single-root (2026-12-21)
-Use `START.bat` / `EXPORT.bat` and `README-START.txt`, not older Office/Preview/Lab launchers. All active data and research inside D:\ScalpRadar. See [SINGLE_ROOT_2026-12-21.md](SINGLE_ROOT_2026-12-21.md) for verified raw backup restore, historical replay and limitations. Production formula changes remain prohibited without validation. Windows live run unverified.
