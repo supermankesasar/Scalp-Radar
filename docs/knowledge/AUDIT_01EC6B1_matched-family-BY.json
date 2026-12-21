@@ -1,0 +1,164 @@
+{
+  "two_period_intersection_union_BY": {
+    "C4": {
+      "planned": 1740,
+      "common": 1740,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    },
+    "C2": {
+      "planned": 3480,
+      "common": 3480,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    },
+    "R08": {
+      "planned": 1740,
+      "common": 1740,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    },
+    "C1": {
+      "planned": 1740,
+      "common": 1740,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    },
+    "C3": {
+      "planned": 1740,
+      "common": 1740,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    },
+    "C5": {
+      "planned": 1740,
+      "common": 1740,
+      "paired_eligible_both": 0,
+      "positive_excess_both": 0,
+      "BY_significant": 0,
+      "min_q": 1.0
+    }
+  },
+  "per_period_BY": {
+    "19": {
+      "C1": {
+        "planned": 1740,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C2": {
+        "planned": 3480,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C3": {
+        "planned": 1740,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C4": {
+        "planned": 1740,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C5": {
+        "planned": 1740,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "R08": {
+        "planned": 1740,
+        "eligible": 0,
+        "BY_significant": 0,
+        "min_q": 1.0
+      }
+    },
+    "21": {
+      "C1": {
+        "planned": 1740,
+        "eligible": 1044,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C2": {
+        "planned": 3480,
+        "eligible": 2200,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C3": {
+        "planned": 1740,
+        "eligible": 1276,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C4": {
+        "planned": 1740,
+        "eligible": 1102,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "C5": {
+        "planned": 1740,
+        "eligible": 1276,
+        "BY_significant": 0,
+        "min_q": 1.0
+      },
+      "R08": {
+        "planned": 1740,
+        "eligible": 1384,
+        "BY_significant": 0,
+        "min_q": 1.0
+      }
+    }
+  },
+  "filter_contrasts": {
+    "19": {
+      "C2_SWEEP_FLOW": {
+        "denominator": 1740,
+        "retained_better": 818,
+        "median_retained": -0.015554017387330532,
+        "median_rejected": -0.022341934964060783,
+        "median_paired_delta": -0.006995586212724447
+      },
+      "C5_R08_FRESH_LIQUID_EMA_GATE": {
+        "denominator": 1740,
+        "retained_better": 712,
+        "median_retained": -0.030265511944890022,
+        "median_rejected": -0.017709611915051937,
+        "median_paired_delta": -0.022084396332502365
+      }
+    },
+    "21": {
+      "C2_SWEEP_FLOW": {
+        "denominator": 1740,
+        "retained_better": 756,
+        "median_retained": -0.02095644734799862,
+        "median_rejected": -0.03127200901508331,
+        "median_paired_delta": -0.004097156226634979
+      },
+      "C5_R08_FRESH_LIQUID_EMA_GATE": {
+        "denominator": 1740,
+        "retained_better": 334,
+        "median_retained": -0.04228183813393116,
+        "median_rejected": -0.009496880695223808,
+        "median_paired_delta": -0.04174165055155754
+      }
+    }
+  }
+}
