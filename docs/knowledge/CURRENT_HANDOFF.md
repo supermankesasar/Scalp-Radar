@@ -1,4 +1,7 @@
 ## Latest follow-up audit (21 Dec 2026)
+[Audit cd1aab4](AUDIT_CD1AAB4_2026-12-21.md). Release `4f9c7e5` verified in GitHub-tested live trial channel (57 local tests, CI success). Original/inverse and LONG/SHORT split, raw same-bar audit, strict common denominator, reduced representative BY (0 passes), archive receipt cadence identified. Auto companion adds read-only bounded spot projection to RESEARCH-BATCH.zip, original DETAIL unchanged. Main/database/R8 frozen unaffected. P2 design only. PC must confirm active commit and finished batch; spot data and edge still unverified, no promotion. Research scripts are reproducible offline; only allowlisted office_batch hot-loads.
+
+## Latest follow-up audit (21 Dec 2026)
 [Audit of 01ec6b1](AUDIT_01EC6B1_2026-12-21.md): trial telemetry release `cd1aab4`, 54/54 tests, GitHub Actions and channel verified. Integrated Dec 18 replay unchanged grid (83,412 observed) and new pipeline CSV/summary. Matched peer audit with BY correction produced no candidate eligible for promotion; no main/database edits. Spot feature coverage on active PC remains unverified. Offline tools in repository, not hot-loaded by original allowlist.
 
 ## Latest research release (21 Dec 2026)
