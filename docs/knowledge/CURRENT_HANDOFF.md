@@ -38,3 +38,6 @@ See [R8/Lab integration checkpoint](LAB_INTEGRATION_2026-12-20.md). This branch 
 
 ## 2026-12-21: office unified research checkpoint (research only)
 See [OFFICE_UNIFIED_2026-12-21.md](OFFICE_UNIFIED_2026-12-21.md) for actual five-period raw replay, Windows single-launcher instructions, test results, R8 audit and limitations. No production promotion. Start with `START-OFFICE.bat`; verify fresh R8 capture and office benchmark on actual Windows. The portable package contains the user-provided scanner preview unchanged; Git source-only branch requires `-ScannerRoot` or `scanner-preview.zip`. Full frozen R8 lifecycle/alpha/Swing, exact R10 ledger, strict controls, calibration and prospective holdout remain open.
+
+## Current canonical installer: single-root (2026-12-21)
+Use `START.bat` / `EXPORT.bat` and `README-START.txt`, not older Office/Preview/Lab launchers. All active data and research inside D:\ScalpRadar. See [SINGLE_ROOT_2026-12-21.md](SINGLE_ROOT_2026-12-21.md) for verified raw backup restore, historical replay and limitations. Production formula changes remain prohibited without validation. Windows live run unverified.
