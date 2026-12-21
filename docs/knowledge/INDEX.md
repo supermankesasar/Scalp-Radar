@@ -1,3 +1,5 @@
+- [Live trial GitHub update channel](TRIAL_LIVE_UPDATE_2026-12-21.md)
+
 # Scalp Radar — Knowledge Base
 
 **Aktif: PR #26, 20 Desember 2026.** Tidak mengubah main. Semua angka
@@ -15,8 +17,6 @@ retrospektif bukan rekomendasi transaksi.
   — definisi, sumber dan hasil termasuk negatif.
 - [Home 20 Dec — results](HOME_2026-12-20.md), [Office 19 Dec](OFFICE_2026-12-19.md),
   [long movement](LONG_MOVE_AUDIT_2026-12-20.md), [forward home](FORWARD_HOME_2026-12-20.md).
-- [Home overnight audit 21 Dec 07:20 — robustness and office priorities](HOME_OVERNIGHT_AUDIT_2026-12-21_072013.md).
-- [Home active export 23:19 — database divergence and validation](HOME_ACTIVE_AUDIT_2026-12-20_231947.md).
 - [Gemini round 6 — controlled discovery](GEMINI_ROUND6_2026-12-20.md).
 - [R7 forward trial — one scanner run](R7_FORWARD_TRIAL.md).
 - [R8 v1.0-frozen contract and capture preview](R8_FROZEN.md) — incomplete, not production.
@@ -39,8 +39,4 @@ retrospektif bukan rekomendasi transaksi.
 [Knowledge archive](archive/README.md) — handoff lama, checkpoint,
 audit dan index sebelumnya. Semua tetap dapat dibaca sebagai rekam jejak.
 
-- [Office unified research — 2026-12-21](OFFICE_UNIFIED_2026-12-21.md): raw replay, launcher, R8 status and open validation gates.
-
-- [Single-root installer (2026-12-21)](SINGLE_ROOT_2026-12-21.md): canonical START.bat, safe DB recovery, actual November replay, Windows verification gate.
-
-- [Canonical three-folder installation](THREE_FOLDER_LAYOUT_2026-12-21.md) — main, trial, database; identical paths, independent histories at home and office.
+- [Canonical three-folder installation](THREE_FOLDER_LAYOUT_2026-12-21.md) — same root on home and office, separate histories.
