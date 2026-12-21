@@ -15,15 +15,30 @@ function Assert-DFile([string]$p) {
     if ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($p)) -ne 'D:\') { throw "Database wajib di D: $p" }
 }
 function Get-Python {
-    $p=Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($p) {
-        & $p.Source -c 'import sys;assert sys.version_info.major==3' 2>$null
-        if ($LASTEXITCODE -eq 0) { return $p.Source }
+    # PowerShell 5.1 treats redirected native stderr as an ErrorRecord.
+    # A failed interpreter probe is expected and must not abort fallback.
+    $ErrorActionPreference='Continue'
+    $probe='import sys; assert sys.version_info >= (3,10); print(sys.executable)'
+    $py=Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($py) {
+        $out=& $py.Source -3 -c $probe 2>$null
+        if ($LASTEXITCODE -eq 0 -and $out) {
+            $exe=[string]($out | Select-Object -Last 1)
+            if (Test-Path -LiteralPath $exe -PathType Leaf) {return $exe}
+        }
     }
-    $py=Get-Command py -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    $path=& $py.Source -3 -c 'import sys;print(sys.executable)'
-    if ($LASTEXITCODE -ne 0) { throw 'Python 3 tidak tersedia' }
-    return [string]($path | Select-Object -Last 1)
+    $paths=@(Get-Command python.exe -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object Source)
+    foreach ($base in @("$env:LOCALAPPDATA\Programs\Python",$env:ProgramFiles,'D:\')) {
+        if ($base -and (Test-Path -LiteralPath $base)) {
+            $paths+=@(Get-ChildItem -LiteralPath $base -Directory -Filter 'Python*' -ErrorAction SilentlyContinue | ForEach-Object {Join-Path $_.FullName 'python.exe'})
+        }
+    }
+    foreach ($exe in ($paths | Where-Object {$_ -and $_ -notlike '*\Microsoft\WindowsApps\*'} | Select-Object -Unique)) {
+        if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {continue}
+        $out=& $exe -c $probe 2>$null
+        if ($LASTEXITCODE -eq 0 -and $out) {return [string]($out | Select-Object -Last 1)}
+    }
+    throw 'Python 3.10+ tidak ditemukan. Install Python asli (bukan shortcut Microsoft Store), lalu jalankan ulang.'
 }
 if (!$Worker) {
     if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) {
@@ -54,8 +69,12 @@ if (!$Worker) {
     $default='D:\ScalpRadar-Office-Data\Active\signals.sqlite3'
     if (!$Database) {
         Write-Host 'Mendeteksi database Scalp Radar secara otomatis...' -ForegroundColor Cyan
-        $resolved = & $python (Join-Path $root 'research\office_database.py') $ScannerRoot
-        if ($LASTEXITCODE -ne 0 -or !$resolved) { throw 'Deteksi database berhenti; lihat pesan di atas. Tidak membuat database pengganti.' }
+        try {
+            $ErrorActionPreference='Continue'
+            $resolved = & $python (Join-Path $root 'research\office_database.py') $ScannerRoot
+            $dbExit=$LASTEXITCODE
+        } finally { $ErrorActionPreference='Stop' }
+        if ($dbExit -ne 0 -or !$resolved) { throw 'Deteksi database berhenti; lihat pesan di atas. Tidak membuat database pengganti.' }
         $Database = [string]($resolved | Select-Object -Last 1)
     }
     Assert-DFile $Database
@@ -73,7 +92,11 @@ if (!$Worker) {
     } finally { Pop-Location }
     Write-Host "Database: $Database"
     Write-Host "Scanner: $ScannerRoot"
-    Start-Process -FilePath $env:ComSpec -ArgumentList '/k START-WINDOWS.bat' -WorkingDirectory $ScannerRoot
+    # Use the same verified interpreter for scanner and worker, avoiding another PATH/Store lookup.
+    $env:SCALPRADAR_OFFICE_PYTHON=$python
+    $env:PATH=(Split-Path -Parent $python)+';'+$env:PATH
+    $scannerBat=Join-Path $root 'tools\START-OFFICE-SCANNER.bat'
+    Start-Process -FilePath $env:ComSpec -ArgumentList ('/k ""'+$scannerBat+'""') -WorkingDirectory $ScannerRoot
     $argsList=@('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $script + '"'),'-Worker','-Database',('"' + $Database + '"'),'-ScannerRoot',('"' + $ScannerRoot + '"'),'-OutputRoot',('"' + $OutputRoot + '"'))
     Start-Process -FilePath 'powershell.exe' -ArgumentList $argsList -WindowStyle Hidden
     explorer.exe $OutputRoot
@@ -88,8 +111,12 @@ function Log([string]$s){("$(Get-Date -Format s) $s") | Tee-Object -FilePath $lo
 try {
     (Get-Process -Id $PID).PriorityClass='BelowNormal'
     $python=Get-Python
-    & $python -c 'import numpy' 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    try {
+        $ErrorActionPreference='Continue'
+        & $python -c 'import numpy' 2>$null
+        $numpyExit=$LASTEXITCODE
+    } finally { $ErrorActionPreference='Stop' }
+    if ($numpyExit -ne 0) {
         $venv=Join-Path $OutputRoot 'venv'
         & $python -m venv $venv
         if ($LASTEXITCODE) {throw 'venv failed'}
@@ -130,8 +157,12 @@ try {
             Log "Export $detail"
             Push-Location $ScannerRoot
             try {
-                & $python export_lite.py --database $Database --daily --complete --detail --output $detail *> (Join-Path $dest 'export.log')
-                if ($LASTEXITCODE -ne 0 -or !(Test-Path $detail)) {throw 'Export failed; inspect export.log'}
+                try {
+                    $ErrorActionPreference='Continue'
+                    & $python export_lite.py --database $Database --daily --complete --detail --output $detail *> (Join-Path $dest 'export.log')
+                    $exportExit=$LASTEXITCODE
+                } finally { $ErrorActionPreference='Stop' }
+                if ($exportExit -ne 0 -or !(Test-Path $detail)) {throw 'Export failed; inspect export.log'}
             } finally {Pop-Location}
             $probe=Join-Path (Split-Path $Database) 'research_r8.sqlite'
             $r8job=Start-Job -ArgumentList $root,$python,$detail,$probe,$dest -ScriptBlock {
@@ -145,8 +176,12 @@ try {
             try {
                 $arg=@('-m','research.office_batch',$detail,'--output',$dest,'--lower-ms',$lower,'--config',$cfgPath)
                 if ($cfg.regimes) {$arg+='--regimes'}
-                & $python @arg *> (Join-Path $dest 'grid.log')
-                if ($LASTEXITCODE) {throw 'Grid failed; inspect grid.log'}
+                try {
+                    $ErrorActionPreference='Continue'
+                    & $python @arg *> (Join-Path $dest 'grid.log')
+                    $gridExit=$LASTEXITCODE
+                } finally { $ErrorActionPreference='Stop' }
+                if ($gridExit) {throw 'Grid failed; inspect grid.log'}
             } finally { Pop-Location }
             Receive-Job $r8job -Wait -AutoRemoveJob -ErrorAction Continue | Out-File (Join-Path $dest 'r8-job.log')
             New-Item -ItemType File -Path (Join-Path $dest 'benchmark.stop') -Force | Out-Null
