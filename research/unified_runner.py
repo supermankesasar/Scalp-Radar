@@ -16,7 +16,7 @@ DATA=ROOT/"database";RESULTS=TRIAL/"results";RUNTIME=MAIN/"runtime" if MAIN!=ROO
 # The trial process may import stable scanner primitives, but never edits them.
 for location in (str(MAIN),str(CODE_ROOT)):
     if location not in sys.path:sys.path.insert(0,location)
-DEFAULTS=dict(intervalMinutes=180, regimes=True, minFreeGB=12,
+DEFAULTS=dict(intervalMinutes=180, regimes=True, minFreeGB=12, trialAutoUpdate=True, trialUpdateMinutes=5,
               horizons=[5,15,30,60,120,240,480],entryDelays=[0,1,3],
               targetsPct=[.5,1,2,3,5,8,10,15,20],stopsPct=[.5,1,1.5,3])
 FLAGS=dict(SCANNER_OVERNIGHT="1",SCANNER_BACKGROUND="1",SCANNER_WEBSOCKET="1",
@@ -53,6 +53,7 @@ def settings():
     cfg=DEFAULTS|json.loads(p.read_text(encoding="utf-8-sig"))
     if not 30<=cfg["intervalMinutes"]<=720:raise ValueError("intervalMinutes must be 30..720")
     if not 2<=cfg["minFreeGB"]<=500:raise ValueError("minFreeGB must be 2..500")
+    if not 1<=cfg["trialUpdateMinutes"]<=60:raise ValueError("trialUpdateMinutes must be 1..60")
     return cfg
 def select_db(allow_new=False):
     if (DATA/"signals.sqlite3").is_file():
@@ -70,12 +71,12 @@ def heartbeat_fresh(db,started):
         now=time.time()
         return listening() and 0<=now-float(hb["time"])<=180 and float(hb["started"])>=started-5
     except (ValueError,TypeError,KeyError,OSError):return False
-def child(args,path,stop):
+def child(args,path,stop,release=None):
     flags=(subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name=="nt" else 0
     with path.open("w",encoding="utf8") as f:
         env=dict(os.environ)
-        env["PYTHONPATH"]=os.pathsep.join(dict.fromkeys([str(MAIN),str(CODE_ROOT)]))
-        p=subprocess.Popen([sys.executable,"-u",*map(str,args)],cwd=MAIN,env=env,stdout=f,stderr=subprocess.STDOUT,
+        env["PYTHONPATH"]=os.pathsep.join(([str(release)] if release else [])+[str(MAIN),str(CODE_ROOT)])
+        p=subprocess.Popen([sys.executable,"-u",*map(str,args)],cwd=release or MAIN,env=env,stdout=f,stderr=subprocess.STDOUT,
                            creationflags=flags,start_new_session=(os.name!="nt"))
         while p.poll() is None:
             if stop.wait(1):
@@ -107,6 +108,8 @@ def benchmark(db,dest,stop,done):
         with (dest/"benchmark.jsonl").open("a",encoding="utf8") as f:f.write(json.dumps(r)+"\n")
         done.wait(5)
 def cycle(db,stop,cfg):
+    from live_trial_update import active
+    release=active(TRIAL,MAIN) if cfg.get("trialAutoUpdate",True) else None
     dest=RESULTS/nowstamp();dest.mkdir(parents=True)
     done=threading.Event();b=threading.Thread(target=benchmark,args=(db,dest,stop,done));b.start()
     try:
@@ -120,7 +123,7 @@ def cycle(db,stop,cfg):
         jobs={"GRID":(grid,dest/"grid.log"),"R8":(["-m","research.office_r8",detail,db.parent/"research_r8.sqlite",dest/"R8"],dest/"r8.log")}
         failures={}
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            futures={pool.submit(child,*args,stop):name for name,args in jobs.items()}
+            futures={pool.submit(child,*args,stop,release):name for name,args in jobs.items()}
             for f in concurrent.futures.as_completed(futures):
                 try:f.result()
                 except Exception as e:failures[futures[f]]=str(e)
@@ -128,7 +131,7 @@ def cycle(db,stop,cfg):
         grid_state="evaluated" if grid_report.is_file() else "no_observed_or_failed"
         r8_state=("evaluated" if (dest/"R8/r8-panel.json").is_file() else
                   "capture_unavailable" if (dest/"R8/R8-UNAVAILABLE.json").is_file() else "not_evaluated")
-        status=dict(snapshotMs=manifest.get("snapshotMs"),scope="rolling exploratory; overlaps previous cycles",failures=failures,
+        status=dict(snapshotMs=manifest.get("snapshotMs"),trialCommit=release.name if release else "bundled",scope="rolling exploratory; overlaps previous cycles",failures=failures,
                     grid=grid_state,r8=r8_state,
                     status="partial" if failures or grid_state!="evaluated" or r8_state!="evaluated" else "complete")
         (dest/"batch-status.json").write_text(json.dumps(status,indent=2),encoding="utf8")
@@ -140,7 +143,28 @@ def cycle(db,stop,cfg):
         for f in files:z.write(f,f.relative_to(dest))
     log(f"Research batch {status['status']}: {dest}; upload DETAIL, AUDIT and RESEARCH-BATCH. ")
     if (dest/"RESEARCH-BATCH.zip").stat().st_size>100_000_000:log("Research ZIP >100 MB; individual files retained.")
-def worker(db,started,stop):
+def update_worker(stop,ready):
+    from live_trial_update import refresh
+    while not stop.is_set():
+        try:
+            cfg=settings()
+            if cfg.get("trialAutoUpdate",True):
+                release=refresh(MAIN,TRIAL)
+                if release:
+                    log(f"GitHub trial update staged: {release.name}; next batch will use it. Collector unchanged.")
+                    ready.set()
+            delay=cfg["trialUpdateMinutes"]*60
+        except Exception as e:
+            log(f"Trial update retained current version: {e}")
+            delay=300
+        stop.wait(delay)
+def wait_for_next(stop,ready,seconds):
+    end=time.monotonic()+seconds
+    while not stop.is_set() and time.monotonic()<end:
+        if ready.wait(min(1,max(0,end-time.monotonic()))):
+            ready.clear();return
+
+def worker(db,started,stop,ready):
     while not stop.is_set():
         try:
             cfg=settings()
@@ -148,8 +172,9 @@ def worker(db,started,stop):
                 log("Research paused: insufficient free disk space");stop.wait(60);continue
             if not heartbeat_fresh(db,started):
                 log("Waiting for a fresh scanner heartbeat");stop.wait(30);continue
+            ready.clear() # any already-staged release is captured at cycle start
             cycle(db,stop,cfg)
-            stop.wait(cfg["intervalMinutes"]*60)
+            wait_for_next(stop,ready,cfg["intervalMinutes"]*60)
         except InterruptedError:return
         except Exception as e:log(f"Research error: {e}");stop.wait(120)
 def main():
@@ -171,9 +196,10 @@ def main():
         settings()
         os.environ.update(FLAGS,SCANNER_DB=str(db))
         log(f"Active database: {db}; research output: {RESULTS}")
-        stop=threading.Event();started=time.time()
-        thread=threading.Thread(target=worker,args=(db,started,stop),name="unified-research")
-        thread.start()
+        stop=threading.Event();ready=threading.Event();started=time.time()
+        thread=threading.Thread(target=worker,args=(db,started,stop,ready),name="unified-research")
+        updater=threading.Thread(target=update_worker,args=(stop,ready),name="trial-github-update",daemon=True)
+        thread.start();updater.start()
         try:
             import local_runner
             return local_runner.main()
