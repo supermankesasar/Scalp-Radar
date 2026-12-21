@@ -1,3 +1,5 @@
+SUPERSEDED: use START.bat and README-START.txt for the one-root D:\ScalpRadar distribution.
+
 SCALP RADAR OFFICE RESEARCH — 21 Dec 2026
 1. Extract this ZIP to any folder on D:. Close any currently running Scalp Radar scanner normally. Do not delete old databases.
 2. Double-click START-OFFICE.bat (PowerShell / Python 3 on Windows).
