@@ -22,7 +22,7 @@ PARTITIONS={"C2_REJECTED_FLOW":("C2_SWEEP_RECLAIM","C2_SWEEP_FLOW"),
             "R08_REJECTED_C5":("R08_MULTI_CORE","C5_R08_FRESH_LIQUID_EMA_GATE")}
 FIELDS=["period","rule","family","original","orientation","direction","delay","horizon","exit",
         "raw_n","raw_nonoverlap_n","raw_gross","raw_trim_n","raw_trim_gross",
-        "matched_n","blocks","paired_gross","peer_gross","excess","block_mean_excess","p_one_sided"]
+        "ambiguous_n","clean_n","clean_gross","matched_n","blocks","paired_gross","peer_gross","excess","block_mean_excess","p_one_sided"]
 def identity(row):return row[:3]
 def collections_from(z,data,asof):
     groups,rejected=lg.signals(z);ob.challenger_signals(data,groups,rejected,asof);gate=ob.r08_meta_gate(z,groups,rejected)
@@ -38,7 +38,8 @@ def collections_from(z,data,asof):
         a,b=set(out[base]),set(out[kept])
         if b-a:raise ValueError(f"Non-subset partition: {kept}: {len(b-a)}")
         out[reject]={k:out[base][k] for k in a-b}
-        partition[reject]={"baseline":len(a),"retained":len(b),"rejected":len(a-b),"rejected_fraction":len(a-b)/len(a) if a else None}
+        partition[reject]={"baseline":len(a),"retained":len(b),"rejected":len(a-b),"rejected_fraction":len(a-b)/len(a) if a else None,
+                           "by_original":{side:{"baseline":sum(k[2]==side for k in a),"retained":sum(k[2]==side for k in b),"rejected":sum(k[2]==side for k in a-b)} for side in ("LONG","SHORT")}}
     return {k:list(v.values()) for k,v in out.items()},partition,gate
 
 class PeerPanel:
@@ -103,10 +104,10 @@ def evaluate(archive,period,dest):
                 a=(t//M+1+d)*M;requested[s].add(a)
                 for peer in matches[s,t]:requested[peer].add(a)
     print(period,"matched decisions",sum(bool(x) for x in matches.values()),"/",len(matches),"paths",sum(map(len,requested.values())),flush=True)
-    cache={};lookup={}
+    cache={};states={};lookup={}
     for s,aa in requested.items():
         a=np.array(sorted(aa),np.int64);lookup[s]={t:i for i,t in enumerate(a)}
-        cache[s]=ob.precompute(data[s],a,asof)[0]
+        cache[s],_,_,states[s]=ob.precompute(data[s],a,asof,True)
     total=Counter()
     with dest.open("x",encoding="utf8",newline="") as f:
         w=csv.DictWriter(f,FIELDS);w.writeheader()
@@ -118,6 +119,7 @@ def evaluate(archive,period,dest):
                 for di,delay in enumerate(ob.DELAYS):
                     a=(t//M+1+delay)*M;ix=list(range(ob.BASE))+[ob.BASE+2*di,ob.BASE+2*di+1]
                     own=np.stack([cache[r[0]][lookup[r[0]][int(aa)]] for r,aa in zip(rows,a)])[...,ix]
+                    own_state=np.stack([states[r[0]][lookup[r[0]][int(aa)]] for r,aa in zip(rows,a)])[...,ix]
                     peer=np.full((len(rows),2,len(ob.H),len(ix)),np.nan,np.float32)
                     for k,(r,aa) in enumerate(zip(rows,a)):
                         ss=matches[r[0],r[1]]
@@ -133,6 +135,14 @@ def evaluate(archive,period,dest):
                                 raw_ix=ob.choose_nonoverlap(syms,a,np.isfinite(x),int(h))
                                 raw=ob.summarize(x,np.zeros_like(x),np.zeros_like(x),syms,a,np.zeros_like(x),len(panel.symbols),int(h),raw_ix)
                                 if raw is None:raw={}
+                                # Same frozen nonoverlap and top-three trim as primary,
+                                # only remove ambiguous outcomes AFTER selection.
+                                sym=syms[raw_ix];present=np.unique(sym)
+                                scores=np.bincount(sym,weights=x[raw_ix],minlength=len(panel.symbols))
+                                best=present[np.lexsort((present,-scores[present]))[:3]]
+                                trimmed=raw_ix[~np.isin(sym,best)]
+                                ambiguous=own_state[trimmed,side,hi,pi]==4
+                                clean=x[trimmed[~ambiguous]]
                                 # Predeclared 4h blocks, full-horizon nonoverlap, no top-three
                                 # outcome-based trimming for hypothesis test. Missing pairs excluded.
                                 valid=np.isfinite(x)&np.isfinite(y)&((a+int(h)*M-1)//BLOCK==a//BLOCK)
@@ -143,6 +153,7 @@ def evaluate(archive,period,dest):
                                 r=dict(period=period,rule=rule,family=family,original=original,orientation=orient,direction=direction,
                                     delay=delay,horizon=int(h),exit=name,raw_n=raw.get("raw_n",0),raw_nonoverlap_n=len(raw_ix),raw_gross=mean(x[raw_ix]),
                                     raw_trim_n=raw.get("n",0),raw_trim_gross=raw.get("gross"),
+                                    ambiguous_n=int(ambiguous.sum()),clean_n=len(clean),clean_gross=mean(clean),
                                     matched_n=len(keep),blocks=nblock,paired_gross=mean(x[keep]),peer_gross=mean(y[keep]),excess=mean(delta),
                                     block_mean_excess=bmean,p_one_sided=p if family!="partition_descriptive" else None)
                                 w.writerow(r);total[family]+=1

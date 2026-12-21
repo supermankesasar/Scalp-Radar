@@ -432,9 +432,136 @@ def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None,states=
     out["rr"]=out["up"]/-out["down"] if out["up"] is not None and out["down"] else None
     if states is not None:
         codes=states[ix][mask]
+        clean=q[codes!=4]
+        out["clean_n"]=len(clean)
+        out["clean_gross"]=float(clean.mean()) if len(clean) else None
         for code,name in ((1,"time_exit_rate"),(2,"tp_hit_rate"),(3,"sl_only_rate"),(4,"ambiguous_same_bar_rate"),(5,"trailing_stop_rate")):
             out[name]=float(np.mean(codes==code))
     return out
+
+# R12 companion: no change to the immutable DETAIL or main exporter.
+SPOT_KEYS=("spotMoneyFlow","spotCvdZ","spotPerpCvdZ")
+SPOT_CONTEXT=("tfi","ret5","ret1","ret15","cvdZ","moneyFlow","candleMoneyFlow","spreadPct","atr5m","receiptAt","decisionAt","cutoff","price")
+def decode_r12_payload(payload):
+    """Known feature BLOB is zlib; events are JSON. Bound decompressed size."""
+    import zlib
+    if payload is None:return None,"null_payload"
+    try:
+        if isinstance(payload,(bytes,bytearray,memoryview)):
+            raw=bytes(payload)
+            if len(raw)>1_048_576:raise ValueError("payload too large")
+            if raw.lstrip().startswith((b"{",b"[",b'"')):
+                payload=raw.decode("utf8");codec="json_bytes"
+            else:
+                dec=zlib.decompressobj();raw=dec.decompress(raw,1_048_577)
+                if len(raw)>1_048_576 or not dec.eof:raise ValueError("truncated/oversized zlib")
+                payload=raw.decode("utf8");codec="zlib_json"
+        else:codec="json_text"
+        if len(payload)>1_048_576:raise ValueError("payload too large")
+        obj=json.loads(payload)
+        if isinstance(obj,str):obj=json.loads(obj);codec+="_double"
+        if not isinstance(obj,(dict,list)):return None,"invalid_shape"
+        return obj,codec
+    except (ValueError,TypeError,UnicodeError,zlib.error,RecursionError):return None,"decode_error"
+
+def spot_numeric(obj):
+    # Booleans, strings and empty dictionaries are not numeric measurements.
+    if isinstance(obj,bool):return False
+    if isinstance(obj,(int,float)):
+        try:return bool(np.isfinite(obj))
+        except (TypeError,OverflowError):return False
+    if isinstance(obj,dict):return any(spot_numeric(v) for v in obj.values())
+    if isinstance(obj,list):return any(spot_numeric(v) for v in obj)
+    return False
+
+def spot_projection(obj,is_feature):
+    # Known contractual path only is eligible for future C3; other nested keys
+    # are recorded for diagnosis, never silently treated as causal features.
+    root=obj.get("features") if is_feature and isinstance(obj,dict) else obj
+    root=root if isinstance(root,dict) else {}
+    values={k:root[k] for k in SPOT_KEYS if k in root}
+    paths=[]
+    def walk(x,path,depth):
+        if depth>32:return
+        if isinstance(x,dict):
+            for k,v in x.items():
+                if k in SPOT_KEYS:paths.append((path+"."+k,spot_numeric(v)))
+                walk(v,path+"."+k,depth+1)
+        elif isinstance(x,list):
+            for i,v in enumerate(x):walk(v,path+f"[{i}]",depth+1)
+    walk(obj,"$",0)
+    return values,{k:root[k] for k in SPOT_CONTEXT if k in root},paths
+
+def local_spot_db(outdir):
+    # Only the existing canonical installed layout. Never search C: or create DB.
+    dest=Path(outdir).resolve();results=dest.parent;trial=results.parent;root=trial.parent
+    if results.name.lower()!="results" or trial.name.lower()!="trial" or root.name.lower()!="scalpradar":return None
+    p=root/"database"/"signals.sqlite3"
+    if (root/"main"/"app.py").is_file() and p.is_file():return p.resolve()
+    return None
+
+def export_spot_companion(dbpath,outdir,stem,manifest,detail_hash,*,scan_limit=150000,byte_limit=20*1024**2,seconds=20):
+    """Read-only bounded projection of feature samples and event spot payload.
+    Each SELECT is short, no transaction across batches, no checkpoint/DDL.
+    Output is linked to DETAIL cutoff/hash and auto-included in RESEARCH-BATCH.
+    """
+    import sqlite3
+    from contextlib import closing
+    outdir=Path(outdir);dbpath=Path(dbpath).resolve()
+    report={"schema":"r12-spot-companion-v1","detailSHA256":detail_hash,
+            "snapshotMs":int(manifest["snapshotMs"]),"lowerExclusiveMs":manifest["sections"].get("candles_1m",{}).get("fromExclusiveMs"),
+            "source":"read-only bounded rowid scan, NOT complete raw feature export",
+            "spotFields":list(SPOT_KEYS),"contextFields":list(SPOT_CONTEXT),"tables":{}}
+    low=report["lowerExclusiveMs"];low=int(low) if low is not None else -1;high=report["snapshotMs"]
+    for table in ("r12_feature_samples","r12_events"):
+        counts=Counter();versions=defaultdict(Counter);reasons=Counter();recent=Counter();status="complete";size=0;last=None;seen=0
+        path=outdir/(stem+"-"+table+"-spot.jsonl")
+        deadline=time.monotonic()+seconds
+        try:
+            with closing(sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True,timeout=1,isolation_level=None)) as db:
+                db.row_factory=sqlite3.Row
+                db.execute("PRAGMA query_only=ON");db.execute("PRAGMA busy_timeout=1000")
+                db.set_progress_handler(lambda:int(time.monotonic()>deadline),2000)
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                    status="table_missing"
+                else:
+                    with path.open("xb") as f:
+                        while seen<scan_limit and time.monotonic()<deadline:
+                            where="" if last is None else " WHERE rowid<?"
+                            args=() if last is None else (last,)
+                            query="SELECT rowid AS _rid,* FROM "+table+where+" ORDER BY rowid DESC LIMIT ?"
+                            batch=db.execute(query,(*args,min(500,scan_limit-seen))).fetchall()
+                            if not batch:break
+                            for row in batch:
+                                last=row["_rid"];seen+=1;item=dict(row);item.pop("_rid")
+                                cutoff=int(item["cutoff"]);decision=item.get("decision")
+                                if not low<cutoff<high or (decision is not None and int(decision)>high):
+                                    counts["outside_detail_window"]+=1;continue
+                                raw=item.pop("payload",None)
+                                obj,codec=decode_r12_payload(raw);values,context,paths=spot_projection(obj,table=="r12_feature_samples")
+                                numeric=any(spot_numeric(v) for v in values.values())
+                                known_paths={("$.features." if table=="r12_feature_samples" else "$.")+k for k in SPOT_KEYS}
+                                item.update(codec=codec,spot=values,context=context,otherSpotPaths=[p for p in paths if p[0] not in known_paths])
+                                encoded=(json.dumps(item,separators=(",",":"),allow_nan=False,default=str)+"\n").encode("utf8")
+                                if size+len(encoded)>byte_limit:status="byte_cap";break
+                                f.write(encoded);size+=len(encoded)
+                                counts["exported"]+=1;counts[codec]+=1
+                                category="nonnull_numeric" if numeric else "present_no_numeric" if values else "missing_keys"
+                                counts[category]+=1;versions[str(item.get("version"))][category]+=1
+                                if any(nonnull for _,nonnull in paths):counts["any_nested_numeric"]+=1
+                                for k in SPOT_KEYS:
+                                    if k in values:counts[k+"_present"]+=1
+                                    if spot_numeric(values.get(k)):counts[k+"_numeric"]+=1
+                                if counts["exported"]<=1000:recent[category]+=1;recent[codec]+=1
+                                reasons[str(item.get("reason",item.get("state","unknown")))]+=1
+                            if status!="complete":break
+                        else:status="scan_cap" if seen>=scan_limit else "time_cap"
+        except (sqlite3.Error,OSError,ValueError,TypeError,RecursionError) as exc:
+            status="partial_error";counts["error"]=str(exc)[:240]
+        report["tables"][table]=dict(status=status,scanned_rows=seen,bytes=size,counts=dict(counts),recent_exported_1000=dict(recent),by_version={k:dict(v) for k,v in versions.items()},by_reason=dict(reasons))
+    (outdir/(stem+"-r12-spot-summary.json")).write_text(json.dumps(report,indent=2),encoding="utf8")
+    return report
+
 
 def run(source, outdir, lower, regimes=False):
     t0=time.monotonic(); source=Path(source)
@@ -443,6 +570,13 @@ def run(source, outdir, lower, regimes=False):
         data=load_series(z,"1m",M); groups,rejected=lg.signals(z);extra_signals(z,groups,rejected)
         sections=list(manifest["sections"]);meta_counts=r08_meta_gate(z,groups,rejected)
         pipeline=pipeline_audit(z,outdir,source.stem)
+    # Only an installed trial sees the live DB; cloud replays remain archive-only.
+    spot_db=local_spot_db(outdir)
+    if spot_db is not None:
+        try:
+            export_spot_companion(spot_db,outdir,source.stem,manifest,hashlib.sha256(source.read_bytes()).hexdigest())
+        except (OSError,ValueError,RuntimeError) as exc:
+            print("R12 spot companion unavailable:",str(exc)[:240],flush=True)
     volatility=extreme_signals(data,groups,rejected,asof)
     challenger_counts=challenger_signals(data,groups,rejected,asof)
     vol_path=outdir/(source.stem+"-volatility.csv")
@@ -488,7 +622,7 @@ def run(source, outdir, lower, regimes=False):
             cursor+=n
             if (i+1)%150==0:print(source.name,"paths",i+1,"/",len(requested),flush=True)
         dest=outdir/(source.stem+"-batch.csv")
-        fields=["experiment_track","return_basis","source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_gross","nonoverlap_gross","mfe","mae","market_n","gross_excess_vs_market_hold","gross","win","up","down","rr","path_mfe3_rate","time_exit_rate","tp_hit_rate","sl_only_rate","ambiguous_same_bar_rate","trailing_stop_rate"]
+        fields=["experiment_track","return_basis","source","version","rule","original","direction","orientation","delay","horizon","exit","raw_n","nonoverlap_n","n","symbols","clusters15m","raw_gross","nonoverlap_gross","mfe","mae","market_n","gross_excess_vs_market_hold","gross","win","up","down","rr","path_mfe3_rate","time_exit_rate","tp_hit_rate","sl_only_rate","ambiguous_same_bar_rate","trailing_stop_rate","clean_n","clean_gross"]
         counts=Counter()
         with dest.open("x",newline="",encoding="utf8") as f:
             writer=csv.DictWriter(f,fields);writer.writeheader()
