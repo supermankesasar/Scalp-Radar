@@ -22,3 +22,8 @@ database-location.json
 *.bak
 *.log
 .pytest_cache/
+
+# Single-root local runtime
+results/
+runtime/
+research-settings.json
