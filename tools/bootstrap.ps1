@@ -1,9 +1,18 @@
 param([ValidateSet('Start','Export','New')][string]$Mode='Start')
 $ErrorActionPreference='Stop'
-$root=Split-Path -Parent $PSScriptRoot
-Set-Location -LiteralPath $root
+$code=Split-Path -Parent $PSScriptRoot
+if ((Split-Path -Leaf $code) -eq 'main' -and (Test-Path (Join-Path (Split-Path -Parent $code) 'trial\research\unified_runner.py'))) {
+    $root=Split-Path -Parent $code
+    $trial=Join-Path $root 'trial'
+} else {
+    # Allow a flat Git checkout for developers; packaged distribution is three roots.
+    $root=$code
+    $trial=$code
+}
+Set-Location -LiteralPath $code
+$env:PYTHONPATH="$code;$trial"
 if ([IO.Path]::GetPathRoot($root) -ne 'D:\') {throw 'Extract package into D:\ScalpRadar. Database will never use C:.'}
-$runtime=Join-Path $root 'runtime'
+$runtime=Join-Path $root 'main\runtime'
 New-Item -ItemType Directory -Path (Join-Path $runtime 'temp') -Force | Out-Null
 $env:TEMP=Join-Path $runtime 'temp'
 $env:TMP=$env:TEMP
@@ -41,7 +50,7 @@ $venv=Join-Path $runtime 'venv'
 $python=Join-Path $venv 'Scripts\python.exe'
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     $base=Find-Python
-    Write-Host "Python: $base; installing local runtime inside $root\runtime"
+    Write-Host "Python: $base; installing local runtime inside $root\main\runtime"
     Invoke-Checked $base @('-m','venv',$venv)
 }
 try{
@@ -51,7 +60,7 @@ try{
 } finally {$ErrorActionPreference='Stop'}
 if (!$ok) {
     Write-Host 'Installing dependencies into D: local runtime...' -ForegroundColor Cyan
-    Invoke-Checked $python @('-m','pip','install','--no-cache-dir','-r',(Join-Path $root 'requirements-unified.txt'))
+    Invoke-Checked $python @('-m','pip','install','--no-cache-dir','-r',(Join-Path $code 'requirements-unified.txt'))
 }
 $argsList=@('-u','-m','research.unified_runner')
 if ($Mode -eq 'Export') {$argsList+='--export'}
