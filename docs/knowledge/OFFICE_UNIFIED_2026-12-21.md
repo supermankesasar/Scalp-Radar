@@ -44,3 +44,6 @@ Open issues: full exact R10 entry ledger unavailable in older exports; exact R11
 
 ### Launcher follow-up: automatic database resolution
 Office launcher no longer requires a database prompt each launch. Configured existing D: has priority; without config bounded Scalp Radar path discovery is used. A sole non-D: legacy database is backed up to default D: (with R8/Swing sidecars and original preserved); no known history creates a new D: DB. Missing configured path, competing known histories, orphan sidecars or conflicts stop instead of silently resetting. Explicit -Database remains recovery override. Seven resolver/backup tests passed on Linux; actual Windows launch unverified.
+
+### Office startup hotfix
+Reported Windows PowerShell NativeCommandError from Microsoft Store python.exe alias. Prefer py -3, skip WindowsApps python alias, validate real interpreter >=3.10, pass verified executable to scanner wrapper, and locally allow expected native stderr during DB discovery, NumPy probe, export, and grid. No DB or formula changes. Actual Windows execution still unverified.
