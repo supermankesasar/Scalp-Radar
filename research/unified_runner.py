@@ -17,8 +17,8 @@ DATA=ROOT/"database";RESULTS=TRIAL/"results";RUNTIME=MAIN/"runtime" if MAIN!=ROO
 for location in (str(MAIN),str(CODE_ROOT)):
     if location not in sys.path:sys.path.insert(0,location)
 DEFAULTS=dict(intervalMinutes=180, regimes=True, minFreeGB=12, trialAutoUpdate=True, trialUpdateMinutes=5,
-              horizons=[5,15,30,60,120,240,480],entryDelays=[0,1,3],
-              targetsPct=[.5,1,2,3,5,8,10,15,20],stopsPct=[.5,1,1.5,3])
+              horizons=[5,15,30,60,120],entryDelays=[0,1,3],
+              targetsPct=[3,5,8,10,15,20],stopsPct=[.5,1,1.5,3])
 FLAGS=dict(SCANNER_OVERNIGHT="1",SCANNER_BACKGROUND="1",SCANNER_WEBSOCKET="1",
     SCANNER_R10="1",SCANNER_R11="1",SCANNER_R111="1",SCANNER_R112="1",
     SCANNER_R12="1",SCANNER_R12_SPOT="1",SCANNER_R7_FORWARD="1",SCANNER_R8_CAPTURE="1",
