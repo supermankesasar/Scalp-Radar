@@ -53,28 +53,10 @@ if (!$Worker) {
     $python=Get-Python
     $default='D:\ScalpRadar-Office-Data\Active\signals.sqlite3'
     if (!$Database) {
-        if (Test-Path $default -PathType Leaf) {$Database=$default}
-        else {
-            Write-Host 'Masukkan path database existing di D:; atau MIGRATE-C untuk backup database scanner C: ke D:; atau NEW untuk database D: kosong.' -ForegroundColor Cyan
-            $choice=Read-Host 'Database'
-            if ($choice -eq 'MIGRATE-C') {
-                $source=Join-Path $env:LOCALAPPDATA 'ScalpRadar\data\signals.sqlite3'
-                if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Database C: tidak ditemukan' }
-                Push-Location $ScannerRoot
-                try {
-                    & $python -c "import migrate_database as m,sys; assert not m.port_active(); m.migrate(sys.argv[1],sys.argv[2])" $source $default
-                    if ($LASTEXITCODE) { throw 'Migrasi gagal; sumber tetap disimpan' }
-                } finally { Pop-Location }
-                $Database=$default
-                Write-Host 'Migrasi berhasil; sumber C: masih dipertahankan sampai verifikasi.'
-            } elseif ($choice -eq 'NEW') {
-                if (Test-Path $default) { throw 'Target sudah ada' }
-                New-Item -ItemType Directory -Path (Split-Path $default) -Force | Out-Null
-                & $python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('PRAGMA user_version=0'); c.close()" $default
-                if ($LASTEXITCODE) { throw 'Tidak dapat membuat database baru' }
-                $Database=$default
-            } else {$Database=$choice.Trim('"')}
-        }
+        Write-Host 'Mendeteksi database Scalp Radar secara otomatis...' -ForegroundColor Cyan
+        $resolved = & $python (Join-Path $root 'research\office_database.py') $ScannerRoot
+        if ($LASTEXITCODE -ne 0 -or !$resolved) { throw 'Deteksi database berhenti; lihat pesan di atas. Tidak membuat database pengganti.' }
+        $Database = [string]($resolved | Select-Object -Last 1)
     }
     Assert-DFile $Database
     if (!(Test-Path -LiteralPath $Database -PathType Leaf)) { throw 'Database tidak ditemukan; tidak membuat otomatis' }
