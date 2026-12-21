@@ -1,5 +1,7 @@
 @echo off
 cd /d "%~dp0"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\bootstrap.ps1" -Mode Start
+set "BOOT=%~dp0main\tools\bootstrap.ps1"
+if not exist "%BOOT%" set "BOOT=%~dp0tools\bootstrap.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%BOOT%" -Mode Start
 if errorlevel 1 echo Failed. Review message above.
 pause
