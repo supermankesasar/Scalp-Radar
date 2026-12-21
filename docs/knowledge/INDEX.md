@@ -44,3 +44,5 @@ audit dan index sebelumnya. Semua tetap dapat dibaca sebagai rekam jejak.
 - [Fast gross grid and extreme volatility cohorts](FAST_VOLATILITY_GRID_2026-12-21.md)
 
 - [Gemini audit and causal challenger trial](GEMINI_AUDIT_TRIAL_2026-12-21.md)
+
+- [01ec6b1 follow-up — denominators, matched control, telemetry](AUDIT_01EC6B1_2026-12-21.md)
