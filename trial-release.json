@@ -1,0 +1,26 @@
+{
+  "schema": "scalpradar-trial-v1",
+  "sourceCommit": "0a15192b539374180f0f5275555fdc08f0f3fbb3",
+  "files": {
+    "research/office_batch.py": "02081023a54580b86b7d160a252bf9a70a751919fe0892022ca560a028aa64a3",
+    "research/lab_grid.py": "09d322102d32c54a605bd6a5b9e61790e130d018da54ddb58340dffcf671fd9b",
+    "research/office_r8.py": "acb53faeb2af7f5bfc576cdff6cc67e0ba4fa69719b1155eef8fe75cb475ff4e",
+    "research/r8_panel.py": "56727191ead723043eaf1389265d474cd941ac20eced4e6e29e8e79a89c8f460",
+    "research/r8_lifecycle.py": "fd8a68be0a7ab02d3d0bf319341060f3f5270507f52f7db6fb68a6518fdc754a",
+    "research/shadow_replay.py": "6714fa3f2715e33f9eddefcb9610ed98f52a0540c2b31187cf17f5d21cc9f97e",
+    "eval_r8.py": "b1cc5031ae8b99b5817dc2673bba384ac8cd1aa975d57a561e5b2dd07b8b05b5"
+  },
+  "mainCompatibility": {
+    "r8_shadow.py": "149a58d33b7451a393ff53fd94bd47b0fe10c274a9a61b7584eafbf04200f0f5",
+    "filters/r7_live.py": "f923bb88c8af6a49941d4d8497bee1edb760bb6b62853b4adf0f7db490fe9202",
+    "filters/r12.py": "ba14323c88c779fddf3eae4c48ee1247121bdb6c32378de190bb9eedf651186c",
+    "filters/r12_micro.py": "a77d92a50859d9f03aded0ef10a1d0ff3782c1655fef1d7685c16cfdc2f81f37",
+    "move_path.py": "fad769c3690c5a8f963124d316cf05697a7f8efb2cd712f3510938d80a2ccac3",
+    "precursor_study.py": "795f3633e696f3a830e45eba2feb58a9cfcffd7c517111d0dbc9fb5edaeee5d5",
+    "rest_guard.py": "4b5b1d2943baad0e1ee2013598ee71e9b2c078bfbf73db4b324abb7b88c72f8f",
+    "candle_recovery.py": "9e93db2a293dd943faf8fd0e2bf55da22a0a30cbba5eba0c23ba7e5c029bb589",
+    "export_lite.py": "95c6a0b1ccbefe614f56f92656f89b3767ef4e793268bc7020dcfb8201f9d284",
+    "export_detail.py": "4fdad9d4c3538f8c84729b9947c53cd37abb5cf38717e57b6fa1a86c48919235",
+    "export_r8.py": "058c7cc85a06791db403f14e11ffed0138fdbd0879b46b6697ef9fb367dfade9"
+  }
+}
