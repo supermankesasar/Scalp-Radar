@@ -1,3 +1,6 @@
+## Latest follow-up audit (21 Dec 2026)
+[Audit of 01ec6b1](AUDIT_01EC6B1_2026-12-21.md): trial telemetry release `cd1aab4`, 54/54 tests, GitHub Actions and channel verified. Integrated Dec 18 replay unchanged grid (83,412 observed) and new pipeline CSV/summary. Matched peer audit with BY correction produced no candidate eligible for promotion; no main/database edits. Spot feature coverage on active PC remains unverified. Offline tools in repository, not hot-loaded by original allowlist.
+
 ## Latest research release (21 Dec 2026)
 [Gemini audit and causal trial results](GEMINI_AUDIT_TRIAL_2026-12-21.md): release `01ec6b1`, 49 tests and CI passed; three actual v3 replays complete, C5 did not improve production and no candidate promoted. Trial auto-update; main and database unchanged.
 
