@@ -1,4 +1,3 @@
 @echo off
-cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\START-OFFICE-RESEARCH.ps1"
-pause
+rem Superseded by single-root launcher.
+call "%~dp0START.bat"
