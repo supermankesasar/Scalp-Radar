@@ -1,0 +1,10 @@
+SCALP RADAR - SINGLE ROOT / 21 DEC 2026
+
+1. Extract the ZIP so D:\ScalpRadar\START.bat exists. Do not extract a second ScalpRadar folder inside it.
+2. Double click START.bat. The launcher detects real Python, sets up dependencies in runtime\venv, and recovers the existing SQLite history into data\signals.sqlite3. If the original C: DB has already been removed, put ScalpRadar-Backup.zip beside START.bat. It will restore it automatically. Keep the backup. If no DB or ZIP is found the launcher refuses to silently create an empty database.
+3. Only one scanner, same data for all integrated research; no automatic trading. The dashboard opens on http://127.0.0.1:8765. The first fresh-heartbeat export triggers parallel grid and R8 evaluation, subsequent cycles default to 180 minutes. Progress shown in console and runtime\worker.log.
+4. All new data, research, temporary files, dependency runtime and exports stay inside D:\ScalpRadar. Legacy originals retained; after verifying D: operation, users may decide whether to remove C: originals. No database merges or overwrites.
+5. EXPORT.bat performs one manual DETAIL export into results and opens the output folder. It does not launch another collector. Automatic results contain DETAIL ZIP, AUDIT JSON, RESEARCH-BATCH ZIP and batch-status.json; upload these for audit. Research ZIP may exceed 100 MB; individual files retained.
+6. Edit research-settings.json for next cycle. Rolling decision windows overlap intentionally so immature paths can be re-evaluated; never treat repeated rolling results as independent test samples. No promotion of signals or calibrated probabilities. R8 full lifecycle, alpha, Swing and exact all-formula validation still incomplete.
+7. Stop using Ctrl+C in scanner terminal; wait for normal shutdown. Do not launch a second instance.
+8. Windows startup not executed on this machine; Linux regression and actual backup restore verification performed. If startup error, send console text or runtime\worker.log. All historical database files are kept independent of app updates.
