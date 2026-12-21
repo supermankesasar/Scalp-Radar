@@ -17,7 +17,7 @@ class UnifiedDB(unittest.TestCase):
     def test_migrate_keeps_original(self):
         fixture(self.legacy)
         target=db.resolve(self.root,self.legacy)
-        self.assertEqual(target,self.root/"data/signals.sqlite3")
+        self.assertEqual(target,self.root/"database/signals.sqlite3")
         self.assertTrue(self.legacy.is_file())
         with sqlite3.connect(target) as c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],3)
         self.assertEqual(db.resolve(self.root,self.legacy),target)
@@ -32,15 +32,22 @@ class UnifiedDB(unittest.TestCase):
     def test_conflict_without_selection_stops(self):
         fixture(self.legacy);other=fixture(self.base/"other/signals.sqlite3")
         with self.assertRaises(RuntimeError):db.resolve(self.root,self.legacy,other=[other])
+    def test_upgrade_prior_single_root_preferred(self):
+        fixture(self.legacy,2)
+        prior=fixture(self.root/"data/signals.sqlite3",7)
+        target=db.resolve(self.root,self.legacy)
+        with sqlite3.connect(target) as c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],7)
+        self.assertTrue(prior.exists())
+        self.assertTrue(self.legacy.exists())
     def test_no_db_no_automatic_empty(self):
         with self.assertRaises(RuntimeError):db.resolve(self.root,self.legacy)
-        self.assertFalse((self.root/"data/signals.sqlite3").exists())
+        self.assertFalse((self.root/"database/signals.sqlite3").exists())
     def test_research_sidecar(self):
         fixture(self.legacy)
         side=self.legacy.parent/"research_r8.sqlite"
         with sqlite3.connect(side) as c:c.execute("create table test(id)");c.execute("insert into test values (42)")
         db.resolve(self.root,self.legacy)
-        with sqlite3.connect(self.root/"data/research_r8.sqlite") as c:self.assertEqual(c.execute("select * from test").fetchone(),(42,))
+        with sqlite3.connect(self.root/"database/research_r8.sqlite") as c:self.assertEqual(c.execute("select * from test").fetchone(),(42,))
     def test_wal_snapshot(self):
         fixture(self.legacy)
         c=sqlite3.connect(self.legacy)
