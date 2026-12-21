@@ -1,3 +1,20 @@
+## HOME research collaboration update (22 Dec 2026)
+
+- Read [Multi-AI collaboration protocol](AI_COLLABORATION_PROTOCOL.md)
+  before interpreting forwarded AI messages. AI feedback is advisory;
+  the project owner sets scope and ChatGPT independently coordinates
+  technical implementation.
+- [Independent AI review](AI_REVIEW_2026-12-22.md) records the latest
+  response to Gemini, evidence limitations, and statistical decisions.
+- HOME source checkpoint preceding this documentation update:
+  `29a7a74228ed74003e88043cbbe3c3c4bce5e8bc` (297 GitHub tests passed).
+  Transfer utilities are implemented but actual downloads and integrated
+  replay are unverified. Latest supplied HOME batch ran `2b6a8fb`;
+  do not infer deployment from a GitHub commit.
+- HOME uptime is intermittent; separate nodes and provenance. Resume
+  implementation/testing of replay and data quality before additional
+  methodological debate. No changes to main, existing database or R8 Frozen.
+
 ## Latest follow-up audit (21 Dec 2026)
 [Audit cd1aab4](AUDIT_CD1AAB4_2026-12-21.md). Release `4f9c7e5` verified in GitHub-tested live trial channel (57 local tests, CI success). Original/inverse and LONG/SHORT split, raw same-bar audit, strict common denominator, reduced representative BY (0 passes), archive receipt cadence identified. Auto companion adds read-only bounded spot projection to RESEARCH-BATCH.zip, original DETAIL unchanged. Main/database/R8 frozen unaffected. P2 design only. PC must confirm active commit and finished batch; spot data and edge still unverified, no promotion. Research scripts are reproducible offline; only allowlisted office_batch hot-loads.
 

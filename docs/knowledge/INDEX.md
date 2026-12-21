@@ -9,6 +9,9 @@ retrospektif bukan rekomendasi transaksi.
 
 ## Mulai di sini
 
+- [Multi-AI collaboration protocol](AI_COLLABORATION_PROTOCOL.md) — identity, authority, evidence and copy-ready handoffs.
+- [Independent AI review, 22 Dec 2026](AI_REVIEW_2026-12-22.md) — decisions, statistical corrections and ChatGPT reply to Gemini.
+
 - [CURRENT_HANDOFF.md](CURRENT_HANDOFF.md) — satu handoff aktif.
 - [CURRENT_STATUS.md](CURRENT_STATUS.md), [MASTER_PROJECT.md](MASTER_PROJECT.md)
   — status, ruang lingkup dan arsitektur.
