@@ -192,6 +192,75 @@ def r08_meta_gate(z,groups,rejected):
             counts["unavailable"]+=1
     return dict(counts)
 
+def origin_label(raw,explicit=None):
+    """Transport/provenance only, never classify old REST by elapsed time."""
+    if explicit in ("LIVE_WS","REST_POLL","RECOVERY_BACKFILL"):return explicit
+    return {"websocket":"LIVE_WS","websocket_held":"LIVE_WS","archive":"RECOVERY_BACKFILL"}.get(raw)
+
+def pipeline_audit(z,outdir,stem):
+    """Trial-only log, not a main instrumentation or DB migration.
+    Archived first receipt is a proxy, not necessarily the receipt consumed
+    by the scanner; unknown provenance or invalid joins remain null.
+    """
+    if not {"detail/technical.csv","detail/candles_5m.csv"}<=set(z.namelist()):
+        return {"status":"missing technical or candle archive"}
+    import bisect
+    receipts={}
+    for r in records(z,"candles_5m"):
+        try:
+            key=(r["symbol"],int(r["closeMs"]));t=int(r["receivedMs"])
+            if t>key[1]:receipts[key]=min(t,receipts.get(key,t))
+        except (ValueError,TypeError,KeyError):continue
+    cycles=[]
+    if "scan_live_cycles.csv" in z.namelist():
+        import io
+        with z.open("scan_live_cycles.csv") as f:
+            for r in csv.DictReader(io.TextIOWrapper(f,"utf8")):
+                try:
+                    a,b=int(r["started_at"]),int(r["finished_at"]);payload=json.loads(r["payload"])
+                    if a<=b:cycles.append((a,b,payload))
+                except (ValueError,TypeError,KeyError):continue
+    cycles.sort(key=lambda x:x[0]);starts=[c[0] for c in cycles]
+    def stats(values):
+        if not values:return {"n":0}
+        a=np.asarray(values,dtype=float)
+        return dict(n=len(values),p50_ms=float(np.percentile(a,50)),p95_ms=float(np.percentile(a,95)),p99_ms=float(np.percentile(a,99)))
+    counts=Counter();metrics=defaultdict(list)
+    cols=["symbol","close_ms","recorded_ms","candle_source","data_origin","origin_status","archive_received_ms","ingest_lag_ms","compute_lag_ms","total_lag_ms","lag_basis","cycle_started_ms","cycle_start_lag_ms","cycle_to_decision_ms"]
+    with (outdir/(stem+"-pipeline-lag.csv")).open("x",encoding="utf8",newline="") as f:
+        w=csv.DictWriter(f,cols);w.writeheader()
+        for r in records(z,"technical"):
+            try:t,cut=int(r["recordedMs"]),int(r["closeMs"]);sym=r["symbol"]
+            except (ValueError,TypeError,KeyError):counts["invalid_row"]+=1;continue
+            raw=r.get("candleSource");origin=origin_label(raw,r.get("data_origin"))
+            recv=receipts.get((sym,cut));ok=recv is not None and cut<recv<=t
+            total=t-cut if t>cut else None
+            ingest=recv-cut if ok else None;compute=t-recv if ok else None
+            j=bisect.bisect_right(starts,t)-1
+            start=cycles[j][0] if j>=0 and cycles[j][0]<=t<=cycles[j][1] else None
+            cstart=start-cut if start is not None and start>=cut else None
+            cwork=t-start if start is not None else None
+            label=origin or "UNKNOWN"
+            counts["rows"]+=1;counts["origin:"+label]+=1;counts["receipt_join_valid" if ok else "receipt_join_unavailable"]+=1
+            for key,value in (("total",total),("ingest",ingest),("compute",compute),("cycle_start",cstart),("cycle_to_decision",cwork)):
+                if value is not None:metrics[key].append(value);metrics[label+":"+key].append(value)
+            w.writerow(dict(symbol=sym,close_ms=cut,recorded_ms=t,candle_source=raw,data_origin=origin,
+                            origin_status="mapped" if origin else "ambiguous_legacy_rest" if raw=="rest" else "not_recorded",
+                            archive_received_ms=recv if ok else None,ingest_lag_ms=ingest,compute_lag_ms=compute,total_lag_ms=total,
+                            lag_basis="ARCHIVE_RECEIPT_PROXY" if ok else "UNAVAILABLE",cycle_started_ms=start,cycle_start_lag_ms=cstart,cycle_to_decision_ms=cwork))
+    phase=defaultdict(list);computed=[]
+    for a,b,p in cycles:
+        if not p.get("computed"):continue
+        computed.append(b-a)
+        for k in ("cacheCheckMs","computeWallMs","dbLockWaitMs","dbBatchMs","researchStageMs","contextSumMs"):
+            v=p.get("phaseMetrics",{}).get(k)
+            if isinstance(v,(int,float)) and np.isfinite(v):phase[k].append(v)
+    report=dict(status="ARCHIVE_PROXY_ONLY",counts=dict(counts),lag={k:stats(v) for k,v in metrics.items()},
+                cyclesWithCompute=len(computed),cycleDuration=stats(computed),phase={k:stats(v) for k,v in phase.items()},
+                note="Recorded is the frozen decision time, not SQLite commit. Archive receipt may differ from scanner receipt; compute residual is not isolated CPU time. Unknown legacy REST remains null; cycle context sums are not wall time.")
+    (outdir/(stem+"-pipeline-summary.json")).write_text(json.dumps(report,indent=2),encoding="utf8")
+    return report
+
 def extra_signals(z, groups, rejected):
     """Older DETAIL exposes capped event histories, not new full ledgers."""
     seen=set()
@@ -373,6 +442,7 @@ def run(source, outdir, lower, regimes=False):
         manifest=json.loads(z.read("detail/manifest.json")); asof=int(manifest["snapshotMs"])
         data=load_series(z,"1m",M); groups,rejected=lg.signals(z);extra_signals(z,groups,rejected)
         sections=list(manifest["sections"]);meta_counts=r08_meta_gate(z,groups,rejected)
+        pipeline=pipeline_audit(z,outdir,source.stem)
     volatility=extreme_signals(data,groups,rejected,asof)
     challenger_counts=challenger_signals(data,groups,rejected,asof)
     vol_path=outdir/(source.stem+"-volatility.csv")
@@ -450,7 +520,7 @@ def run(source, outdir, lower, regimes=False):
                                     writer.writerow(dict(experiment_track=("challenger_raw_ohlcv" if origin=="challenger_ohlcv" else "challenger_recorded_subset" if origin=="challenger_recorded_gate" else "raw_volatility" if origin=="volatility_1m" else "recorded_replay"),return_basis=RETURN_BASIS,source=origin,version=version,rule=rule,original=original,direction=("LONG","SHORT")[side],orientation=orient,delay=delay,horizon=h,exit=name,**s))
             f.flush()
         del arr,me,ma,state
-    report=dict(schema=GRID_VERSION,costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
+    report=dict(schema=GRID_VERSION,pipelineAudit=pipeline["status"],costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
                 seconds=round(time.monotonic()-t0,2),pathCacheBytes=cache_bytes,uniqueEntryPaths=total,symbols=len(data),signals=sum(len(v) for v in groups.values()),formulaGroups=len(groups),grid=dict(counts),rejected=dict(rejected),sections=sections,
                 policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,targetsPct=TPS,stopsPct=SLS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability. Challenger raw OHLCV proxies are not exact Gemini formulas or live-forward evidence. Spot/OI/book/funding not imputed. C5 is recorded-subset meta gate.",
                 "Gross returns only, no simulated cost. Same-symbol horizon non-overlap; exclude top 3 contributing symbols by gross contribution.",
