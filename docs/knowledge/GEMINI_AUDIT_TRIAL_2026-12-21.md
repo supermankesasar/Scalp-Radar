@@ -77,3 +77,61 @@ Windows benchmark. Do not promote from discovery; perform disjoint time
 validation, cost stress and independent forward evidence. Keep user
 gross-only phase separate from production validation. No production edits,
 schema migration, database moves, or collector restart for this update.
+
+## Actual completed v3 replays (cloud Linux)
+Research release `01ec6b1fa3eee0a114dde47bfad8590ef996a397`, 49/49 local
+tests and GitHub Actions publish successful. Trial PCs not directly verified.
+Three immutable DETAIL archives replayed; Dec 18/19 windows overlap each other,
+so do NOT pool them. Dec 19 and Dec 21 quote/candle windows are disjoint.
+
+| Archive | Groups | Observed grid | n>=30 | Gross positive n>=30 | Seconds |
+|---|---:|---:|---:|---:|---:|
+| Dec 18 23:08 | 80 | 83,412 | 24,057 | 11,826 | 16.10 |
+| Dec 19 08:21 | 181 | 271,348 | 204,444 | 74,495 | 152.30 |
+| Dec 21 07:20 | 221 | 305,980 | 217,245 | 83,827 | 161.00 |
+
+660,740 observed combinations across reports, not unique configurations
+or samples. 793,440 planned. Combined wall timings not an apples-to-apples
+speed comparison: v3 adds cohorts/barrier states and replays ran concurrently.
+Dec 18 had only 28 eligible 30m lookbacks, thus no raw challenger signals.
+Dec 19/21 had 314,779/504,075 eligible 30m and 248,674/472,274 eligible 120m
+lookbacks. Extreme labels 63/64, respectively, overlapping categories.
+
+Exact key match (track, source, version, rule, original/actual side,
+orientation, delay, horizon, exit), Dec 19 vs Dec 21:
+146,778 settings have >=30 retained non-overlapping samples in EACH period;
+14,079 gross-positive in both (10,685 recorded, 3,131 raw challenger,
+263 recorded-gate). Retrospective selection and multiple testing remain;
+not independent prospective confirmation or net edge.
+
+| Base challenger (unstratified) | Same configs n>=30 each | Gross-positive both |
+|---|---:|---:|
+| C1 compression | 1,740 | 145 |
+| C2 sweep reclaim | 1,740 | 394 |
+| C2 sweep + flow | 1,740 | 398 |
+| C3 perp-flow proxy | 1,740 | 389 |
+| C4 exhaustion proxy | 1,740 | 90 |
+| C5 R08 recorded subset | 1,740 | 125 |
+
+C5 vs recorded R08 core, same configuration keys (distinct filtered samples,
+descriptive not matched causal evidence): Dec 19, only 676/1740 C5 improved
+gross, positive count baseline 705 vs C5 598. Dec 21 only 301/1740 improved,
+positive baseline 789 vs C5 561. **Do not promote C5.** C2/C3 deserve further
+out-of-sample evaluation, not production changes. No cost or multiple-testing
+adjustment, no calibrated probability, no claim of strategy profitability.
+
+## Archived receipt latency, not live Windows benchmark
+Dec 21 DETAIL sampled records:
+| Stream | Rows | p50 seconds | p95 seconds | p99 seconds | >60s |
+|---|---:|---:|---:|---:|---:|
+| Technical | 99,824 | 23.456 | 29.193 | 260.445 | 1,980 |
+| 1m candles | 664,455 | 5.655 | 4,670.888 | 5,698.199 | 146,515 |
+| 5m candles | 223,488 | 1,485.531 | 29,573.273 | 33,007.906 | 118,911 |
+| Micro 1m | 93,118 | 5.536 | 5.929 | 5.983 | 0 |
+
+Receipt distributions include historical recovery/backfill; they are not
+pure live ingestion latency and should not be compared directly to Gemini
+live SLO. Need separate live vs recovered metadata and phase metrics on PC.
+Prioritize fresh 1m/technical data, protect history, avoid assigning delayed
+backfill fresh decision times. Do not modify main blindly based on those
+archived quantiles.
