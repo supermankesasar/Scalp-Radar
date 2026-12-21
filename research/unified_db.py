@@ -1,0 +1,121 @@
+"""Single-root DB discovery/restore. Never overwrites or removes source history."""
+from __future__ import annotations
+import hashlib, json, os, shutil, sqlite3, tempfile, zipfile
+from contextlib import closing
+from pathlib import Path
+
+DB_NAMES = ("signals.sqlite3", "research_r8.sqlite", "swing_history.sqlite")
+LOG_NAMES = ("r10-heartbeat.json", "r10-runtime.jsonl")
+ZIP_NAME = "ScalpRadar-Backup.zip"
+
+def check(path, full=False):
+    if not path.is_file() or path.stat().st_size < 100:
+        raise RuntimeError(f"Not a complete SQLite file: {path}")
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)) as db:
+        rows=db.execute("PRAGMA integrity_check" if full else "PRAGMA quick_check").fetchall()
+        if rows != [("ok",)]: raise RuntimeError(f"SQLite integrity failed: {path}: {rows[:3]}")
+        if path.name=="signals.sqlite3":
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"events","market_observations"} <= tables:
+                raise RuntimeError(f"Not an initialized Scalp Radar history: {path}")
+
+def backup(source, dest):
+    with closing(sqlite3.connect(source.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)) as a, closing(sqlite3.connect(dest)) as b:
+        a.backup(b,pages=1000,sleep=.05)
+    check(dest)
+
+def publish(src, dest):
+    if dest.exists(): raise RuntimeError(f"Restore destination exists: {dest}")
+    if os.name=="nt":src.rename(dest)
+    else:os.link(src,dest)
+
+def migrate(source_dir, data, archive=None):
+    """Stage each DB, verify, publish primary last. Original/ZIP always retained."""
+    data.mkdir(parents=True,exist_ok=True)
+    if (data/DB_NAMES[0]).exists():raise RuntimeError("Primary history already exists; no overwrite")
+    for n in DB_NAMES[1:]:
+        if (data/n).exists():raise RuntimeError(f"Orphan research history at destination: {data/n}; refusing overwrite")
+    size=0
+    if archive:
+        with zipfile.ZipFile(archive) as z:
+            members={i.filename:i for i in z.infolist() if i.filename in set(DB_NAMES+LOG_NAMES+tuple(n+"-wal" for n in DB_NAMES))}
+            if DB_NAMES[0] not in members:raise RuntimeError("Backup ZIP has no signals.sqlite3")
+            if len(members)!=sum(i.filename in members for i in z.infolist()):raise RuntimeError("Duplicate DB member in backup")
+            size=sum(i.file_size for i in members.values())*2
+    else:size=sum((source_dir/n).stat().st_size for n in DB_NAMES+tuple(n+"-wal" for n in DB_NAMES) if (source_dir/n).is_file())
+    if shutil.disk_usage(data).free<size+128*1024*1024:
+        raise RuntimeError("Insufficient D: space for verified restore; source untouched")
+    with tempfile.TemporaryDirectory(prefix=".restore-",dir=data) as t:
+        stage=Path(t);ready=stage/"verified";ready.mkdir()
+        if archive:
+            source_dir=stage/"source";source_dir.mkdir()
+            with zipfile.ZipFile(archive) as z:
+                for n in members:
+                    with z.open(n) as a,(source_dir/n).open("xb") as b:shutil.copyfileobj(a,b,1024*1024)
+        for n in DB_NAMES:
+            src=source_dir/n
+            if src.is_file():
+                backup(src,ready/n)
+        if not (ready/DB_NAMES[0]).is_file():raise RuntimeError("No signals.sqlite3 found")
+        for n in LOG_NAMES:
+            src=source_dir/n
+            if src.is_file() and not (data/("legacy-"+n)).exists():shutil.copy2(src,ready/("legacy-"+n))
+        # Stop before publishing any file if a destination appeared.
+        for src in ready.iterdir():
+            if (data/src.name).exists():raise RuntimeError(f"Restore collision: {src.name}")
+        for src in sorted(ready.iterdir(),key=lambda x:x.name==DB_NAMES[0]):publish(src,data/src.name)
+    check(data/DB_NAMES[0])
+    return data/DB_NAMES[0]
+
+def discovered(drive):
+    paths=[]
+    for f in drive.iterdir():
+        if not f.is_dir() or not f.name.lower().startswith(("scalpradar","scalp-radar","scalp radar")):continue
+        paths += [f/"signals.sqlite3",f/"data/signals.sqlite3",f/"Active/signals.sqlite3",
+                  f/"hybrid-trials/V3-Windows/data/signals.sqlite3"]
+        for sub in f.glob("ScalpRadar*"):
+            if sub.is_dir():paths += [sub/"signals.sqlite3",sub/"data/signals.sqlite3"]
+    return paths
+
+def legacy_config(home):
+    paths=[]
+    if os.environ.get("SCANNER_DB"):paths.append(Path(os.environ["SCANNER_DB"]))
+    cfg=home/"database-location.json"
+    if cfg.is_file():
+        try:paths.append(Path(json.loads(cfg.read_text(encoding="utf-8-sig"))["database"]))
+        except (OSError,ValueError,TypeError,KeyError):print(f"Ignoring malformed legacy path metadata: {cfg}",flush=True)
+    return paths
+
+def resolve(root, legacy, configured=(), other=(), archives=(), allow_new=False):
+    data=root/"data";dest=data/DB_NAMES[0]
+    if dest.is_file():
+        check(dest)
+        return dest
+    if any((data/n).exists() for n in DB_NAMES[1:]):raise RuntimeError("Research history exists but primary missing; refusing empty DB")
+    # A valid configured source wins over unconfigured archives; obsolete missing
+    # paths may refer to deleted installations. Never manufacture a replacement.
+    active=list(dict.fromkeys(p.resolve() for p in configured if p.is_file()))
+    candidates=list(dict.fromkeys(p.resolve() for p in [legacy,*other] if p.is_file()))
+    sources=active or candidates
+    if len(sources)>1:raise RuntimeError("Multiple existing DB histories; select/retain correct backup first: "+", ".join(map(str,sources)))
+    if sources:
+        print(f"Restoring existing history from {sources[0]} (original retained)",flush=True)
+        return migrate(sources[0].parent,data)
+    found=list(dict.fromkeys(p.resolve() for p in archives if p.is_file()))
+    if len(found)>1:
+        hashes={_digest(p) for p in found}
+        if len(hashes)>1:raise RuntimeError("Multiple different backup ZIPs; put the desired one in the application folder")
+    if found:
+        print(f"Restoring {found[0]} (backup retained)",flush=True)
+        return migrate(None,data,found[0])
+    if not allow_new:raise RuntimeError("No prior DB/backup found. Put ScalpRadar-Backup.zip next to START.bat and retry. No empty DB created.")
+    data.mkdir(parents=True,exist_ok=True)
+    with dest.open("xb"):pass
+    # Only an explicit new installation may initialize an empty DB.
+    return dest
+
+def _digest(p):
+    h=hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+    return h.hexdigest()
