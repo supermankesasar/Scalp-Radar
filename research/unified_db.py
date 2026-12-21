@@ -71,7 +71,7 @@ def discovered(drive):
     paths=[]
     for f in drive.iterdir():
         if not f.is_dir() or not f.name.lower().startswith(("scalpradar","scalp-radar","scalp radar")):continue
-        paths += [f/"signals.sqlite3",f/"data/signals.sqlite3",f/"Active/signals.sqlite3",
+        paths += [f/"signals.sqlite3",f/"data/signals.sqlite3",f/"database/signals.sqlite3",f/"Active/signals.sqlite3",
                   f/"hybrid-trials/V3-Windows/data/signals.sqlite3"]
         for sub in f.glob("ScalpRadar*"):
             if sub.is_dir():paths += [sub/"signals.sqlite3",sub/"data/signals.sqlite3"]
@@ -87,16 +87,19 @@ def legacy_config(home):
     return paths
 
 def resolve(root, legacy, configured=(), other=(), archives=(), allow_new=False):
-    data=root/"data";dest=data/DB_NAMES[0]
+    data=root/"database";dest=data/DB_NAMES[0]
     if dest.is_file():
         check(dest)
         return dest
     if any((data/n).exists() for n in DB_NAMES[1:]):raise RuntimeError("Research history exists but primary missing; refusing empty DB")
     # A valid configured source wins over unconfigured archives; obsolete missing
     # paths may refer to deleted installations. Never manufacture a replacement.
+    # Prior single-root release used data/. Prefer its already-active history,
+    # even if the retained C: original still exists. Never overwrite database/.
+    prior=root/"data"/DB_NAMES[0]
     active=list(dict.fromkeys(p.resolve() for p in configured if p.is_file()))
     candidates=list(dict.fromkeys(p.resolve() for p in [legacy,*other] if p.is_file()))
-    sources=active or candidates
+    sources=[prior.resolve()] if prior.is_file() else active or candidates
     if len(sources)>1:raise RuntimeError("Multiple existing DB histories; select/retain correct backup first: "+", ".join(map(str,sources)))
     if sources:
         print(f"Restoring existing history from {sources[0]} (original retained)",flush=True)
