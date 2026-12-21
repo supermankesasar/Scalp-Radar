@@ -1,3 +1,6 @@
+## Current canonical layout: three folders (21 Dec 2026)
+**[Read the current installer contract](THREE_FOLDER_LAYOUT_2026-12-21.md)**. Both PCs: D:\ScalpRadar\main, trial, database. Production and trial separated; single shared active DB per PC. Earlier flat layout superseded. No automatic trades or formula promotion; live Windows verification pending.
+
 # Current handoff — 20 Dec 2026
 
 PR #26 `research/gemini-round5-audit`; main tidak berubah. Jalankan scanner
