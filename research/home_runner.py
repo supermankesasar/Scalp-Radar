@@ -2,10 +2,17 @@
 Fresh database is explicit (--new) and never replaces an existing database.
 """
 from __future__ import annotations
-import argparse,concurrent.futures,json,os,shutil,sys,threading,time,zipfile
+import argparse,concurrent.futures,hashlib,json,os,shutil,sys,threading,time,uuid,zipfile
 from pathlib import Path
 from research import unified_runner as u, unified_db, office_batch as ob
 DEFAULTS={"intervalMinutes":30,"minFreeGB":12,"delays":[0,1,3]}
+RESEARCH_SLOTS=threading.BoundedSemaphore(2)
+def bounded_child(args,path,stop):
+    while not stop.is_set():
+        if RESEARCH_SLOTS.acquire(timeout=1):
+            try:return u.child(args,path,stop)
+            finally:RESEARCH_SLOTS.release()
+    raise InterruptedError("HOME research stopped")
 def settings():
     p=u.TRIAL/"home-settings.json"
     if not p.exists():p.write_text(json.dumps(DEFAULTS,indent=2),encoding="utf8")
@@ -14,6 +21,20 @@ def settings():
     if not 2<=float(cfg["minFreeGB"])<=500:raise ValueError("minFreeGB must be 2..500")
     if not cfg["delays"] or any(d not in (0,1,3) for d in cfg["delays"]):raise ValueError("delays 0,1,3 only")
     return cfg
+
+def ensure_site(trial,data,new=False):
+    """PC-local label; never silently adopt an existing unlabeled history."""
+    trial=Path(trial);data=Path(data);p=trial/"site.json";db=data/"signals.sqlite3"
+    if p.exists():
+        info=json.loads(p.read_text(encoding="utf8"))
+        if info.get("site")!="HOME" or info.get("database")!=str(db.resolve()):
+            raise RuntimeError("HOME refused: wrong site marker or database path")
+        return info
+    if db.exists() or not new:
+        raise RuntimeError("HOME refused: unlabeled existing history (no automatic OFFICE adoption)")
+    info={"site":"HOME","installationId":uuid.uuid4().hex,"database":str(db.resolve()),"createdUtcMs":int(time.time()*1000)}
+    with p.open("x",encoding="utf8") as f:json.dump(info,f,indent=2)
+    return info
 
 def choose_database(data,new=False):
     db=Path(data)/"signals.sqlite3"
@@ -33,7 +54,7 @@ def home_cycle(db,stop,cfg):
         grid=["-m","research.home_pattern_lab",detail,"--output",dest,"--delays",",".join(map(str,cfg["delays"]))]
         jobs={"HOME":(grid,dest/"home-grid.log"),"R8":(["-m","research.office_r8",detail,db.parent/"research_r8.sqlite",dest/"R8"],dest/"r8.log")}
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            fs={pool.submit(u.child,*args,stop):name for name,args in jobs.items()}
+            fs={pool.submit(bounded_child,*args,stop):name for name,args in jobs.items()}
             for f in concurrent.futures.as_completed(fs):
                 try:f.result()
                 except Exception as exc:failures[fs[f]]=str(exc)
@@ -43,7 +64,8 @@ def home_cycle(db,stop,cfg):
             except Exception as e:failures["SPOT_COMPANION"]=str(e)
         release_meta=u.TRIAL/"home-release.json"
         commit=json.loads(release_meta.read_text(encoding="utf8")).get("sourceCommit") if release_meta.is_file() else "unverified_source"
-        state={"site":"HOME","profile":"HOME_REGIME_TP_V1","trialCommit":commit,"snapshotMs":manifest["snapshotMs"],"scope":"separate HOME history; rolling exploratory, no promotion",
+        site=json.loads((u.TRIAL/"site.json").read_text(encoding="utf8"))
+        state={"site":"HOME","installationId":site["installationId"],"profile":"HOME_REGIME_TP_V1","trialCommit":commit,"snapshotMs":manifest["snapshotMs"],"scope":"separate HOME history; rolling exploratory, no promotion",
                "grid":"evaluated" if (dest/(detail.stem+"-home-summary.json")).is_file() else "not_evaluated",
                "r8":"evaluated" if (dest/"R8/r8-panel.json").is_file() else "not_evaluated",
                "failures":failures}
@@ -57,6 +79,43 @@ def home_cycle(db,stop,cfg):
             for f in files:z.write(f,f.relative_to(dest))
         u.log(f"HOME batch {state['status']}: {dest}; HOME RESEARCH-BATCH {package.stat().st_size/1024**2:.2f} MiB")
         if package.stat().st_size>100_000_000:u.log("HOME result >100 MB; upload home-summary and selected tables if needed; all files retained")
+
+def historical_worker(stop):
+    """Explicit archive inbox; never import raw records into HOME production DB.
+    Immutable archive cohorts, replay only when input/profile fingerprint changes."""
+    inbox=u.TRIAL/"archives";inbox.mkdir(parents=True,exist_ok=True)
+    cache=u.TRIAL/"home-historical-completed.json"
+    while not stop.is_set():
+        try:
+            cfg=settings()
+            if shutil.disk_usage(u.ROOT).free<float(cfg["minFreeGB"])*1024**3:
+                stop.wait(60);continue
+            done=json.loads(cache.read_text(encoding="utf8")) if cache.is_file() else {}
+            sources=[]
+            for file in inbox.glob("*.zip"):
+                # Ignore result ZIPs and incomplete copies: validate manifest.
+                try:
+                    with zipfile.ZipFile(file) as z:
+                        m=json.loads(z.read("detail/manifest.json"))
+                        if "detail/candles_1m.csv" not in z.namelist():continue
+                    sources.append((int(m["snapshotMs"]),file))
+                except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
+            sources.sort()
+            if sources:
+                # Re-evaluate ordered disjoint decision windows when archive set
+                # changes; never combine archives with fresh HOME forward rows.
+                sig=hashlib.sha256(json.dumps([(t,p.name,p.stat().st_size,p.stat().st_mtime_ns) for t,p in sources]+[cfg["delays"],hashlib.sha256(Path(__file__).with_name("home_pattern_lab.py").read_bytes()+Path(__file__).with_name("home_candle_structure.py").read_bytes()).hexdigest()]).encode()).hexdigest()
+                if sig not in done:
+                    dest=u.RESULTS/("HISTORICAL-"+u.nowstamp());dest.mkdir(parents=True)
+                    args=["-m","research.home_pattern_lab",*[p for t,p in sources],"--output",dest,"--delays",",".join(map(str,cfg["delays"]))]
+                    bounded_child(args,dest/"historical.log",stop)
+                    (dest/"historical-status.json").write_text(json.dumps({"site":"HISTORICAL_ARCHIVES","scope":"separate archives, chronological windows, not HOME forward", "status":"complete","inputs":[p.name for t,p in sources]},indent=2),encoding="utf8")
+                    done[sig]=dest.name;tmp=cache.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(done,indent=2),encoding="utf8");os.replace(tmp,cache)
+                    u.log(f"HOME historical replay complete: {dest}")
+        except InterruptedError:return
+        except Exception as exc:u.log(f"HOME historical replay error: {exc}")
+        stop.wait(60)
 
 def worker(db,started,stop):
     while not stop.is_set():
@@ -79,19 +138,21 @@ def main():
         path.mkdir(parents=True,exist_ok=True)
     os.environ.update(TEMP=str(u.RUNTIME/"temp"),TMP=str(u.RUNTIME/"temp"),TMPDIR=str(u.RUNTIME/"temp"))
     if a.export:
-        db=choose_database(u.DATA);dest=u.RESULTS/u.nowstamp();u.export(db,dest,threading.Event())
+        ensure_site(u.TRIAL,u.DATA);db=choose_database(u.DATA);dest=u.RESULTS/u.nowstamp();u.export(db,dest,threading.Event())
         if os.name=="nt":os.startfile(dest)
         return
     with u.lock():
         if u.listening():raise RuntimeError("Scanner already listening on 8765; do not start a second collector.")
+        ensure_site(u.TRIAL,u.DATA,a.new)
         db=choose_database(u.DATA,a.new)
         settings();os.environ.update(u.FLAGS,SCANNER_DB=str(db))
         u.log(f"HOME profile only; canonical data {db}; office auto-updater disabled.")
         stop=threading.Event();t=threading.Thread(target=worker,args=(db,time.time(),stop),name="home-research");t.start()
+        history=threading.Thread(target=historical_worker,args=(stop,),name="home-history");history.start()
         try:
             import local_runner
             return local_runner.main()
-        finally:stop.set();t.join()
+        finally:stop.set();t.join();history.join()
 if __name__=="__main__":
     try:sys.exit(main() or 0)
     except (OSError,RuntimeError,ValueError) as exc:print(f"HOME START STOPPED: {exc}",file=sys.stderr,flush=True);sys.exit(1)

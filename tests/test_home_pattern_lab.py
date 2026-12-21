@@ -105,4 +105,53 @@ class HomeTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):choose_database(p,False)
             (p/"signals.sqlite3").touch()
             with self.assertRaises(RuntimeError):choose_database(p,True)
+    def test_full_partial_and_full_runner_same_sample(self):
+        op=np.array([[0.,2.4,2.8,4.4]]);hi=np.array([[2.3,3.,4.8,5.1]])
+        lo=np.array([[.1,2.1,2.7,4.2]]);cl=np.array([[2.2,2.8,4.4,5.]])
+        p=(op,hi,lo,cl);rec=np.array([[M,2*M,3*M,4*M]]);a=np.array([0])
+        fixed,_=barrier(p,2.2,1.5,4)
+        part,_=partial(p,rec,a,2.2,5.,1.5,4,.5)
+        full,_=partial(p,rec,a,2.2,5.,1.5,4,0.)
+        np.testing.assert_allclose([fixed[0],part[0],full[0]],[2.2,3.6,5.])
+        np.testing.assert_allclose(roe(np.array([fixed[0],part[0],full[0]]),.2),[20,34,48])
+        # Reversal after milestone: remaining original position, BE only once.
+        op[0,1]=.3;hi[0,1]=.5;lo[0,1]=.1;cl[0,1]=.2
+        part,_=partial(p,rec,a,2.2,5.,1.5,4,.5,trail=10.)
+        full,_=partial(p,rec,a,2.2,5.,1.5,4,0.,trail=10.)
+        np.testing.assert_allclose([part[0],full[0]],[1.2,.2],atol=1e-6)
+    def test_c7_pivot_confirmation_and_future_mutation(self):
+        from research.home_candle_structure import confirmed_pivots,patterns
+        b=[Bar((i+1)*M-1,(i+1)*M+100,100,100.6,99.4,100,50000,25000) for i in range(70)]
+        b[30]=b[30]._replace(l=95.)
+        b[38]=b[38]._replace(h=105.)
+        b[45]=b[45]._replace(l=95.1)
+        piv=confirmed_pivots(Series(b,M),3)
+        self.assertIn((48,45,"LOW"),piv)
+        self.assertFalse(any(p==45 and j<48 for j,p,k in piv))
+        first=patterns("X",Series(b,M),100*M,"1m")
+        event=[e for e in first if e["rule"]=="C7_EARLY_PIVOT2_K3_1m" and e["pivot2_close"]==b[45].close]
+        self.assertEqual(len(event),1);self.assertEqual(event[0]["decision"],b[48].receipt)
+        altered=b[:49]+[x._replace(h=150,l=40) for x in b[49:]]
+        second=patterns("X",Series(altered,M),100*M,"1m")
+        limit=b[48].receipt
+        self.assertEqual([e for e in first if e["decision"]<=limit],[e for e in second if e["decision"]<=limit])
+    def test_c7_aggregation_receipts(self):
+        from research.home_candle_structure import aggregate
+        b=bars(10);b[2]=b[2]._replace(receipt=6*M)
+        f=aggregate(Series(b,M),5)
+        self.assertEqual(f.b[0].receipt,6*M)
+        self.assertEqual(f.b[0].close,5*M-1)
+        self.assertEqual(len(aggregate(Series(b[:2]+b[3:],M),5).b),1)
+    def test_site_marker_prevents_office_overwrite(self):
+        from research.home_runner import ensure_site
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder);t=p/"trial";d=p/"database";t.mkdir();d.mkdir()
+            (d/"signals.sqlite3").touch()
+            with self.assertRaises(RuntimeError):ensure_site(t,d,True)
+            (d/"signals.sqlite3").unlink()
+            (t/"site.json").write_text(json.dumps({"site":"OFFICE","database":str((d/"signals.sqlite3").resolve())}))
+            with self.assertRaises(RuntimeError):ensure_site(t,d,True)
+            (t/"site.json").unlink()
+            self.assertEqual(ensure_site(t,d,True)["site"],"HOME")
+            self.assertEqual(ensure_site(t,d,False)["site"],"HOME")
 if __name__=="__main__":unittest.main()

@@ -12,9 +12,10 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from research.shadow_replay import load_series,M
 from research import lab_grid as lg, office_batch as ob
 from research.matched_trial_audit import PeerPanel,block_test,by
+from research.home_candle_structure import add_c7
 
 HORIZONS=(5,15,30,60,120)
-TPS=(2.,2.2,2.5,3.,5.,8.,10.,15.,20.)
+TPS=(2.,2.2,2.5,3.,5.,8.,10.,15.,20.,25.,30.)
 SLS=(.75,1.,1.5,2.)
 WINDOWS=(30,60,120,240)
 WIDTHS=(2.8,3.5,4.5,6.)
@@ -148,11 +149,11 @@ def barrier(path,tp,sl,h):
     valid=np.isfinite(tp)&np.isfinite(sl)&(tp>0)&(sl>0)
     return np.where(valid,gross,np.nan),np.where(valid,state,0)
 
-def partial(path,receipts,anchors,tp1,tp2,sl,h,fraction=.5,be=.20,trail=1.):
+def partial(path,receipts,anchors,tp1,tp2,sl,h,fraction=.5,be=.20,trail=1.,details=False):
     """SL-first at TP1; contingent TP2 and BE/trail activate only after TP1 receipt.
     Each close update goes into a receipt-indexed event slot. No same-bar trail."""
     op,hi,lo,cl=(v[:,:h] for v in path);n=len(op)
-    tp1=np.broadcast_to(np.asarray(tp1),(n,));tp2=np.broadcast_to(np.asarray(tp2),(n,));sl=np.broadcast_to(np.asarray(sl),(n,))
+    tp1=np.broadcast_to(np.asarray(tp1),(n,));tp2=np.broadcast_to(np.asarray(tp2),(n,));sl=np.broadcast_to(np.asarray(sl),(n,));trail=np.broadcast_to(np.asarray(trail),(n,))
     result=np.zeros(n);active=np.ones(n,bool);runner=np.zeros(n,bool);state=np.ones(n,np.uint8)
     stop=-sl.copy();activate=np.full(n,np.iinfo(np.int64).max,np.int64)
     updates=np.full((n,h),-np.inf,np.float32)
@@ -178,10 +179,27 @@ def partial(path,receipts,anchors,tp1,tp2,sl,h,fraction=.5,be=.20,trail=1.):
         due[eligible]=np.maximum(j+1,(np.maximum(receipts[eligible,j],activate[eligible])-anchors[eligible]+M-1)//M)
         upd=active&runner&(due<h)
         k=np.flatnonzero(upd)
-        if len(k):np.maximum.at(updates,(k,due[k].astype(int)),np.maximum(be,cl[k,j]-trail))
+        if len(k):np.maximum.at(updates,(k,due[k].astype(int)),np.maximum(be,cl[k,j]-trail[k]))
     result[active]=np.where(runner[active],fraction*tp1[active]+(1-fraction)*cl[active,-1],cl[active,-1])
-    valid=np.isfinite(tp1)&np.isfinite(tp2)&np.isfinite(sl)&(tp1>0)&(tp2>tp1)&(sl>0)
-    return np.where(valid,result,np.nan),np.where(valid,state,0)
+    valid=np.isfinite(tp1)&~np.isnan(tp2)&np.isfinite(sl)&np.isfinite(trail)&(trail>0)&(tp1>0)&(tp2>tp1)&(sl>0)
+    values=(np.where(valid,result,np.nan),np.where(valid,state,0))
+    return (*values,runner&valid) if details else values
+
+def box_breakout_exit(path,raw,rec,anchors,tp,sl,bound,h):
+    """Adverse box close with 1.5x prior 5-bar volume; receipt-gated next open."""
+    op,hi,lo,cl=(v[:,:h] for v in path);n=len(op)
+    tp=np.broadcast_to(np.asarray(tp),(n,));sl=np.broadcast_to(np.asarray(sl),(n,));bound=np.asarray(bound)
+    x,state=barrier(path,tp,sl,h)
+    end=np.minimum(first(hi>=tp[:,None]),first(lo<=-sl[:,None]))
+    for j in range(5,h-1):
+        mean=raw[:,j-5:j,0].mean(1)
+        known=(rec[:,j-5:j]<=rec[:,j,None]).all(1)
+        ok=np.isfinite(x)&known&(mean>0)&(raw[:,j,0]>=1.5*mean)&(cl[:,j]<-bound)
+        when=np.maximum(j+1,(rec[:,j]-anchors+M-1)//M)
+        m=ok&(when<h)&(when<end)
+        if m.any():
+            k=np.flatnonzero(m);x[k]=op[k,when[k].astype(int)];state[k]=6;end[k]=when[k]
+    return x,state
 
 def structure_exit(path,raw,rec,anchors,tp,sl,h,initial_rvol):
     """Close-confirmed, volume-associated reversal; execute at first later known open."""
@@ -219,6 +237,7 @@ def metrics(x,state,mfe,mae,anchors,sl=None,tp=None):
             "win_rate":float(np.mean(x>0)),"net_positive_rate":float(np.mean(net>0)),
             "goal_20roe_rate":float(np.mean(roe(net)>=ROE_GOAL)),
             "profit_factor":float(pos.sum()/-neg.sum()) if len(neg) else None,
+            "net_profit_factor":float(net[net>0].sum()/-net[net<0].sum()) if np.any(net<0) else None,
             "actual_rr":float(pos.mean()/-neg.mean()) if len(pos) and len(neg) else None,
             "median_mfe":float(np.median(mfe)),"median_mae":float(np.median(mae)),
             "trim_top1_gross":trim(.01),"trim_top5_gross":trim(.05),
@@ -246,17 +265,46 @@ def continuation(path,raw,rec,anchors,h,first_tp,higher):
     flow=np.divide(2*buy-volume,volume,out=np.full(n,np.nan),where=volume>0)
     tail=hi-first_tp;draw=lo-first_tp
     mfe=np.max(np.where(after,tail,-np.inf),axis=1);mae=np.min(np.where(after,draw,np.inf),axis=1)
-    return dict(reach=reach,same=same,good=good,win=win,reverse=reverse,amb=amb,t1=t1,t2=t2,flow=flow,mfe=mfe,mae=mae)
+    volume_ratio=np.full(n,np.nan)
+    k=np.flatnonzero(reach&(idx>=5))
+    if len(k):
+        prev=idx[k,None]-np.arange(5,0,-1)
+        known=(rec[k[:,None],prev]<=rec[k,idx[k],None]).all(1)
+        mean=raw[k[:,None],prev,0].mean(1)
+        use=known&(mean>0);volume_ratio[k[use]]=volume[k[use]]/mean[use]
+    return dict(reach=reach,same=same,good=good,win=win,reverse=reverse,amb=amb,t1=t1,t2=t2,flow=flow,mfe=mfe,mae=mae,rvol=volume_ratio)
 
-def continuation_rows(path,raw,rec,anchors,h):
+def regimes_at(panel,symbols,times):
+    ans=np.full(len(times),"UNKNOWN",dtype="U18");by=defaultdict(list)
+    for j,s in enumerate(symbols):
+        if s in panel.data:by[s].append(j)
+    for s,ix in by.items():
+        f=panel.feature(s);_,reg=f.window(60);ix=np.asarray(ix)
+        tt=(times[ix]//M)*M-1;loc=np.searchsorted(f.t,tt);safe=np.minimum(loc,len(f.t)-1)
+        ok=(loc<len(f.t))&(f.t[safe]==tt)&(f.r[safe]<=times[ix])
+        ans[ix[ok]]=reg[safe[ok]]
+    return ans
+
+def continuation_rows(path,raw,rec,anchors,h,panel=None,rows=None,room=None):
     for t in (2.,2.2,2.5,3.,5.):
-        for higher in (3.,5.,8.,10.,15.,20.):
+        for higher in (3.,5.,8.,10.,15.,20.,25.,30.):
             if higher<=t:continue
             d=continuation(path,raw,rec,anchors,h,t,higher)
-            for label,mask in (("ALL",np.ones(len(anchors),bool)),("FLOW_BUY",d["flow"]>=.10),("FLOW_SELL",d["flow"]<=-.10),
-                               ("FLOW_NEUTRAL",(d["flow"]>-.10)&(d["flow"]<.10)),("FLOW_MISSING",~np.isfinite(d["flow"]))):
+            masks=[("ALL",np.ones(len(anchors),bool)),("FLOW_BUY",d["flow"]>=.10),("FLOW_SELL",d["flow"]<=-.10),
+                   ("FLOW_NEUTRAL",(d["flow"]>-.10)&(d["flow"]<.10)),("FLOW_MISSING",~np.isfinite(d["flow"])),
+                   ("RVOL_HIGH",d["rvol"]>=1.5),("RVOL_LOW",d["rvol"]<1.5),("RVOL_MISSING",~np.isfinite(d["rvol"]))]
+            if room is not None:
+                remaining=np.asarray(room)-t
+                masks.extend((("ROOM_LT2_2",remaining<2.2),("ROOM_GE2_2",remaining>=2.2),("ROOM_UNKNOWN",~np.isfinite(remaining))))
+            if panel is not None:
+                times=rec[np.arange(len(anchors)),np.minimum(d["t1"],h-1)]
+                btc=regimes_at(panel,["BTCUSDT"]*len(times),times)
+                coin=regimes_at(panel,[x[0] for x in rows],times)
+                masks.extend(("BTC_"+str(v),btc==v) for v in np.unique(btc))
+                masks.extend(("TP1_COIN_"+str(v),coin==v) for v in np.unique(coin))
+            for label,mask in masks:
                 good=d["good"]&mask;n=int(good.sum());k=int((d["win"]&mask).sum());rv=int((d["reverse"]&mask).sum());p,lo,hi=wilson(k,n)
-                yield dict(tp1=t,tp2=higher,tp1_flow=label,tp1_hits=int((d["reach"]&mask).sum()),
+                yield dict(tp1=t,tp2=higher,tp1_condition=label,tp1_hits=int((d["reach"]&mask).sum()),
                            tp1_samebar_excluded=int((d["same"]&mask).sum()),n=n,continuation=k,reverse=rv,censored=n-k-rv,
                            samebar_slfirst=int((d["amb"]&mask).sum()),probability_empirical=p,wilson_low=lo,wilson_high=hi,
                            median_remaining_mfe=float(np.median(d["mfe"][good])) if n else None,
@@ -278,7 +326,9 @@ def peer_outcomes(panel,peers,rows,delay,side,h,tp,sl):
     return np.median(p,axis=1)
 
 def family(rule):
+    if "|C7_CONFIRM" in rule:return "C7_FILTER"
     if rule.startswith("C6_"):return "C6"
+    if rule.startswith("C7_"):return "C7"
     if rule[:2] in ("C1","C2","C3","C4","C5"):return rule[:2]
     return rule.split("_")[0]
 
@@ -315,6 +365,45 @@ def premove(panel,asof,lower):
     return [dict(feature=f,bin=b,regime=r,n=sum(v.values()),up=v["UP"],down=v["DOWN"],dual=v["DUAL"],no_shock=v["NO_SHOCK"],
                  coverage="OHLCV_ONLY: OI, funding, book, spot require causal joined observation") for (f,b,r),v in sorted(counts.items())]
 
+def incremental_recall(panel,baseline,c7by,lower,asof):
+    """Unique actionable entry-minute/symbol/side union. Fixed 2.2/1.0
+    same-sample net hurdle; not recall over all unobserved market opportunities."""
+    keys=sorted(set(baseline)|set(c7by))
+    for original in DIRS:
+        kk=[k for k in keys if k[2]==original and lower<k[1]*M<asof]
+        if not kk:continue
+        rows=[(s,(minute-1)*M,di,None) for s,minute,di in kk]
+        old=np.asarray([k in baseline for k in kk]);new=np.asarray([k in c7by for k in kk])
+        arr,raw,rec,valid,base,a=panel.bundle(rows,0)
+        for ori,side in (("ORIGINAL",1 if original=="LONG" else -1),("INVERSE",-1 if original=="LONG" else 1)):
+            path=signed(arr,side)
+            for h in HORIZONS:
+                keep=nonoverlap(rows,a,valid[:,h-1],h,panel.sid)
+                if not len(keep):continue
+                p=tuple(v[keep] for v in path);x,state=barrier(p,2.2,1.,h)
+                win=roe(x,COSTS["taker_slippage"])>=ROE_GOAL-1e-6
+                o=old[keep];n=new[keep];total=int(win.sum());only=int((win&n&~o).sum())
+                yield dict(original=original,orientation=ori,direction="LONG" if side==1 else "SHORT",horizon=h,
+                           union_nonoverlap=len(keep),profitable_union=total,baseline_only=int((win&o&~n).sum()),
+                           both=int((win&o&n).sum()),c7_only=only,c7_only_setups=int((n&~o).sum()),
+                           incremental_share_of_captured_profitable=only/total if total>=MIN_N else None,
+                           status="EXPLORATORY" if total>=MIN_N else "INSUFFICIENT_SAMPLE",policy="TP2.2_SL1_NET_EST_10X")
+
+def market_context(data,start,end):
+    """Descriptive common period; require start/end within 5m and >=70% native bars."""
+    returns=[];btc=None
+    for s,series in data.items():
+        rows=[v for v in series.b if start<=v.close<end and v.receipt<=end]
+        if len(rows)<2 or rows[0].close-start>5*M or end-rows[-1].close>5*M:continue
+        if len(rows)<.70*(end-start)/M:continue
+        move=100*(rows[-1].c/rows[0].o-1)
+        if not np.isfinite(move):continue
+        returns.append(move)
+        if s=="BTCUSDT":
+            r=np.asarray([math.log(y.c/x.c)*100 for x,y in zip(rows,rows[1:]) if y.close-x.close==M])
+            btc={"return_pct":move,"one_minute_log_return_sd_pct":float(np.std(r)) if len(r) else None,"observed":len(rows)}
+    return {"startMs":start,"endMs":end,"coins_with_coverage":len(returns),"market_median_return_pct":float(np.median(returns)) if returns else None,"btc":btc}
+
 def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
     start=time.monotonic();outdir=Path(outdir)
     with zipfile.ZipFile(source) as z:
@@ -326,6 +415,11 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
     panel=PricePanel(data,asof);coverage=Counter()
     # Box generation and all signals share native features; explicit WAIT when no box.
     for s in data:range_groups(s,panel.feature(s),asof,groups,coverage)
+    c7events,baseline,c7by=add_c7(data,groups,asof,lower)
+    stem=Path(source).stem
+    with (outdir/(stem+"-home-c7-events.jsonl")).open("x",encoding="utf8") as f:
+        for e in c7events:
+            if lower<e["decision"]<asof:f.write(json.dumps(e,allow_nan=False,separators=(",",":"))+"\n")
     # Archive windows may overlap; restrict decisions to later snapshot and purge split.
     first_ms=max(lower,min(F.b[0].close for F in data.values()))
     split=first_ms+(asof-first_ms)//2
@@ -347,6 +441,8 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
         for (original,reg),rows in strata.items():
             cohorts[f"{rule}|{original}|{reg}"]+=len(rows)
             if 0 in delays:planned[family(rule)]+=2*len(REP)
+            if len(rows)<MIN_N:
+                coverage["subthreshold:raw_cohort"]+=1;continue
             for delay in delays:
                 arr,raw,receipt,valid,base,anchors=panel.bundle(rows,delay)
                 for orientation,side in (("ORIGINAL",1 if original=="LONG" else -1),("INVERSE",-1 if original=="LONG" else 1)):
@@ -365,12 +461,30 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                 coverage[f"subthreshold:{fold}:{h}"]+=1;continue
                             p=tuple(v[keep] for v in path);q=raw[keep];rc=receipt[keep];a=anchors[keep];mfe=np.max(p[1][:,:h],axis=1);mae=np.min(p[2][:,:h],axis=1)
                             context=dict(formula=rule,source=source_name,version=version,regime=reg,original=original,orientation=orientation,direction=direction,delay=delay,horizon=h,fold=fold)
-                            def record(policy,x,state,tp=None,sl=None,matched=None):
+                            def record(policy,x,state,tp=None,sl=None,matched=None,runner=None,comparison=None,fraction=None,hurdle=None):
                                 v=np.isfinite(x);met=metrics(x[v],state[v],mfe[v],mae[v],a[v],sl,tp)
                                 if not met["n"]:return
                                 # Uniform field set, missing matched explicitly null.
                                 test_id=hashlib.sha256(json.dumps([context,policy],sort_keys=True).encode()).hexdigest()[:24]
-                                out=dict(**context,policy=policy,**met,matched_n=0,matched_alpha=None,matched_blocks=0,p_value=None,test_id=test_id,forward_status="NOT_PROMOTED")
+                                out=dict(**context,policy=policy,**met,matched_n=0,matched_alpha=None,matched_blocks=0,p_value=None,test_id=test_id,forward_status="NOT_PROMOTED",
+                                    runner_activated_rate=None,runner_stop_after_activation_rate=None,runner_profitable_after_activation_rate=None,runner_leg_net_positive_rate=None,runner_leg_BE_or_loss_rate=None,
+                                    same_sample_fixed_tp2_2_roe=None,same_sample_net_roe_delta=None,same_sample_fixed_net_pf=None)
+                                if runner is not None:
+                                    act=runner[v];den=int(act.sum())
+                                    out["runner_activated_rate"]=float(act.mean())
+                                    if den:
+                                        out["runner_stop_after_activation_rate"]=float(np.mean(np.isin(state[v][act],(3,4))))
+                                        out["runner_profitable_after_activation_rate"]=float(np.mean(x[v][act]>COSTS["taker_slippage"]))
+                                        if fraction is not None and hurdle is not None:
+                                            hv=np.broadcast_to(np.asarray(hurdle),x.shape)[v][act]
+                                            leg=(x[v][act]-fraction*hv)/(1-fraction)
+                                            out["runner_leg_net_positive_rate"]=float(np.mean(leg>COSTS["taker_slippage"]+1e-6))
+                                            out["runner_leg_BE_or_loss_rate"]=float(np.mean(leg<=COSTS["taker_slippage"]+1e-6))
+                                if comparison is not None:
+                                    cmp=comparison[v];net=cmp-COSTS["taker_slippage"]
+                                    out["same_sample_fixed_tp2_2_roe"]=float(np.mean(roe(cmp,COSTS["taker_slippage"])))
+                                    out["same_sample_net_roe_delta"]=float(np.mean(roe(x[v]-cmp)))
+                                    out["same_sample_fixed_net_pf"]=float(net[net>0].sum()/-net[net<0].sum()) if np.any(net<0) else None
                                 if matched is not None:
                                     mk=v&np.isfinite(matched)&((a+h*M-1)//BLOCK==a//BLOCK)
                                     diff=x[mk]-matched[mk];blocks,bm,pv=block_test(diff,a[mk],h)
@@ -379,6 +493,7 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                 score.add(out)
                             # Evaluate all fixed targets and stops across same cohort.
                             for tp in TPS:
+                                if tp>20 and h<60:continue
                                 for sl in SLS:
                                     x,state=barrier(p,tp,sl,h);matched=None
                                     # Predeclared representative subset avoids correlated-grid winner selection.
@@ -398,15 +513,41 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                                         eligible=(tp>=2.2)&(sl>0)&(sl<=2.)
                                         x,state=barrier(p,np.where(eligible,tp,np.nan),sl,h)
                                         record(f"BOX_{portion:g}_ATRBUF{buffer:g}_CAP2",x,state)
-                            # Partial variants: conservative next-bar BE/trail and no double count.
-                            for f in (.33,.50,.70):
-                                for tp1,tp2 in ((2.2,3.),(2.2,5.),(2.5,8.),(3.,10.),(3.,15.),(3.,20.)):
-                                    x,state=partial(p,rc,a,tp1,tp2,1.5,h,fraction=f)
-                                    record(f"PART{f:g}_TP{tp1:g}_RUN{tp2:g}_BE0.2_TRAIL1",x,state)
+                                    for buffer in (.5,1.):
+                                        sl=box_sl[keep]+buffer;okbox=(tp>=2.2)&(sl>0)&(sl<=2.)
+                                        x,state=barrier(p,np.where(okbox,tp,np.nan),sl,h)
+                                        record(f"BOX_{portion:g}_FIXBUF{buffer:g}_CAP2",x,state)
+                                stop=box_sl[keep]+.5*risk[keep];target=box_tp[keep]*.85
+                                okbox=(target>=2.2)&(stop>0)&(stop<=2.)
+                                x,state=box_breakout_exit(p,q,rc,a,np.where(okbox,target,np.nan),stop,box_sl[keep],h)
+                                record("BOX_BREAKOUT_VOLUME_EXIT",x,state)
+                            # All full and partial runner variants on identical retained samples.
+                            # 2.2% is a hurdle, not a maximum. INF = uncapped trail.
+                            benchmark,_=barrier(p,2.2,1.5,h)
+                            # Exit timing is independent of position fraction: simulate once,
+                            # then weight TP1 and remaining-leg return, exactly once.
+                            for tp1 in (2.2,2.5,3.):
+                                for tp2 in (3.,5.,8.,10.,15.,20.,25.,30.,np.inf):
+                                    if tp2<=tp1 or (20<tp2<np.inf and h<60):continue
+                                    full,state,act=partial(p,rc,a,tp1,tp2,1.5,h,fraction=0.,details=True)
+                                    for f in (0.,.33,.50,.70):
+                                        x=np.where(act,f*tp1+(1-f)*full,full);name=("FULL_RUNNER" if f==0 else f"PART{f:g}")
+                                        record(f"{name}_TP1_{tp1:g}_RUN{tp2:g}_BE0.2_TRAIL1",x,state,runner=act,comparison=benchmark,fraction=f,hurdle=tp1)
+                                atrtrail=np.maximum(.25,1.5*risk[keep]);full,state,act=partial(p,rc,a,tp1,np.inf,1.5,h,fraction=0.,trail=atrtrail,details=True)
+                                for f in (0.,.33,.50,.70):
+                                    x=np.where(act,f*tp1+(1-f)*full,full);name=("FULL_RUNNER" if f==0 else f"PART{f:g}")
+                                    record(f"{name}_TP1_{tp1:g}_UNCAPPED_ATR_TRAIL1.5",x,state,runner=act,comparison=benchmark,fraction=f,hurdle=tp1)
+                            if rule.startswith("C6_"):
+                                t1=box_tp[keep]*.60;t2=box_tp[keep];sl=box_sl[keep]+.5*risk[keep]
+                                valid_box=(t1>=2.2)&(sl>0)&(sl<=2.)
+                                full,state,act=partial(p,rc,a,np.where(valid_box,t1,np.nan),t2,sl,h,fraction=0.,details=True)
+                                for f in (0.,.33,.50,.70):
+                                    x=np.where(act,f*t1+(1-f)*full,full)
+                                    record(f"BOX_RUNNER_PART{f:g}_HURDLE60PCT",x,state,runner=act,comparison=benchmark,fraction=f,hurdle=t1)
                             x,state=structure_exit(p,q,rc,a,3.,1.5,h,side);record("EARLY_STRUCTURE_PROXY_TP3_SL1.5",x,state,3.,1.5)
                             # Diagnostic matrix only at representative delay; separate fold and orientation.
                             if delay==0:
-                                for row in continuation_rows(p,q,rc,a,h):cont.add(dict(**context,**row))
+                                for row in continuation_rows(p,q,rc,a,h,panel,[rows[k] for k in keep],box_tp[keep]):cont.add(dict(**context,**row))
     score.close();cont.close()
     # Family and global BY across the fixed representative universe; unobserved
     # configurations are counted as p=1 in denominators, not silently dropped.
@@ -420,12 +561,13 @@ def evaluate(source,outdir,lower=-1,delays=(0,1,3)):
                     passes=max(fq[key],global_q[key])<=.05) for key,f,p,ctx in ptest]
     write_rows(outdir/(stem+"-home-matched-by.csv"),corrected)
     write_rows(outdir/(stem+"-home-premove.csv"),premove(panel,asof,lower))
+    write_rows(outdir/(stem+"-home-c7-incremental.csv"),incremental_recall(panel,baseline,c7by,lower,asof))
     report=dict(profile="HOME",snapshotMs=asof,splitMs=split,lowerExclusiveMs=lower,archive=Path(source).name,
                 sha256=hashlib.sha256(Path(source).read_bytes()).hexdigest(),elapsedSec=round(time.monotonic()-start,2),
                 status="RESEARCH_ONLY",results=score.n,eligible=score.eligible,continuation_rows=cont.n,
                 holdout_matched_reps=len(ptest),planned_matched_reps=sum(planned.values()),BY_pass=sum(r["passes"] for r in corrected),
                 cost_assumptions_pct=COSTS,return_basis=["GROSS_NO_FEE","NET_EST_10X"],regime_coverage=dict(coverage),
-                cohorts=dict(cohorts),rejected=dict(rejected),feature_present_mask={"native_ohlcv":True,"perp_candle_flow":True,"spot":False,"oi":False,"funding":False,"book":False},
+                cohorts=dict(cohorts),rejected=dict(rejected),market_context={"discovery":market_context(data,first_ms,split),"holdout":market_context(data,split,asof)},c7_events=sum(lower<e["decision"]<asof for e in c7events),feature_present_mask={"native_ohlcv":True,"perp_candle_flow":True,"spot":False,"oi":False,"funding":False,"book":False},
                 caveats=["Home database independent. Chronological split is not independent forward validation.",
                          "Range edges use prior-only boxes; narrow/low-liquidity/chaotic bars do not trigger C6. WAIT/AVOID coverage is descriptive.",
                          "Fee scenarios only, no funding/MMR or realized liquidation model. Full path MAE risk proxy.",
