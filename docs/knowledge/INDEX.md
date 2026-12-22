@@ -9,6 +9,8 @@ retrospektif bukan rekomendasi transaksi.
 
 ## Mulai di sini
 
+- [Keputusan gabungan histori dan OFFICE, 22 Des](JOINT_EVIDENCE_2026-12-22.md). Belum ada promosi.
+
 - [Multi-AI collaboration protocol](AI_COLLABORATION_PROTOCOL.md) — identity, authority, evidence and copy-ready handoffs.
 - [Independent AI review, 22 Dec 2026](AI_REVIEW_2026-12-22.md) — decisions, statistical corrections and ChatGPT reply to Gemini.
 

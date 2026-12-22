@@ -1,3 +1,11 @@
+## Keputusan 22 Desember 2026 — histori dan OFFICE
+
+[Baca hasil dan cara menjalankan satu pengujian gabungan](JOINT_EVIDENCE_2026-12-22.md).
+Tidak ada sinyal terverifikasi untuk entry. C5 INVERSE SHORT hanya untuk
+observasi terpisah pada data baru. R08 tetap pembanding. Jangan menjumlahkan
+sampel rolling atau mengubah main, database, channel live maupun R8 Frozen.
+Gunakan `RUN-JOINT-OFFICE.cmd` dari salinan riset terisolasi.
+
 ## HOME research collaboration update (22 Dec 2026)
 
 - Read [Multi-AI collaboration protocol](AI_COLLABORATION_PROTOCOL.md)
