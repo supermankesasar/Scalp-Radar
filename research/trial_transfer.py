@@ -1,6 +1,6 @@
 """Read-only scanner export and public USD-M cache. Python 3.10+, stdlib."""
 import argparse, csv, hashlib, io, json, math, os, re, sqlite3, time, zipfile, zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, timedelta, datetime, timezone
@@ -157,7 +157,7 @@ def check(data,kind,sym,day):
         return 1440-len(stamps)
 def daily(job):
     folder,sym,day,kind=job
-    key=sym+('-1m-' if kind=='klines' else '-')+day.isoformat()+'.zip'
+    key=sym+('-1m-' if kind=='klines' else '-metrics-')+day.isoformat()+'.zip'
     target=folder/kind/sym/key
     try:
         target.parent.mkdir(exist_ok=True,parents=True)
@@ -187,11 +187,14 @@ def backfill(root,days):
     pairs=json.loads(manifest.read_text(encoding='utf8'))['symbols']
     print('ACTIVE ONLY / survivorship bias',len(pairs),start,end,flush=True)
     funding=folder/'funding';funding.mkdir(exist_ok=True)
-    counts=Counter()
+    counts=Counter(); by_kind=defaultdict(Counter)
     with (folder/'progress.jsonl').open('a',encoding='utf8') as log:
         def note(name,status,missing=None):
-            counts[status.split()[0]]+=1
-            if missing:counts['incomplete_days']+=1
+            label=status.split()[0]
+            kind='funding' if name.endswith('.json') else ('klines' if '-1m-' in name else 'metrics')
+            counts[label]+=1; by_kind[kind][label]+=1
+            if missing:
+                counts['incomplete_days']+=1; by_kind[kind]['incomplete_days']+=1
             log.write(js([name,status,missing])+'\n');log.flush()
         def jobs():
             for i in range(days):
@@ -228,7 +231,7 @@ def backfill(root,days):
                 print(dict(counts),flush=True)
             thread.join()
             while not q.empty():note(*q.get())
-    save(folder/f'status-{days}.json',dict(start=str(start),end=str(end),symbols=len(pairs),counts=counts,expectedJobs=len(pairs)*(2*days+1),recordedJobs=counts['ok']+counts['cached']+counts['ERROR']+counts['PARTIAL'],warning='Check coverage and missing days before replay. No live receipt timestamps.'))
+    save(folder/f'status-{days}.json',dict(start=str(start),end=str(end),symbols=len(pairs),counts=counts,byKind=by_kind,expectedJobs=len(pairs)*(2*days+1),recordedJobs=counts['ok']+counts['cached']+counts['ERROR']+counts['PARTIAL'],warning='Check coverage and missing days before replay. No live receipt timestamps.'))
     print(folder,dict(counts))
 def decision(c):
     if c['blocks']>=180 and c['n']<100:return 'PARKIR_RARE'

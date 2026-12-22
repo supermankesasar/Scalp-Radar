@@ -33,6 +33,30 @@ class Transfer(unittest.TestCase):
             with patch.object(t,'get',side_effect=[hashlib.sha256(raw).hexdigest().encode(),raw]):
                 self.assertEqual(daily(job)[1:],('ok',1439))
                 self.assertEqual(daily(job)[1],'cached')
+    def test_metrics_archive_url(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=io.BytesIO()
+            with zipfile.ZipFile(b,'w') as z:z.writestr('x.csv','create_time,symbol,sum_open_interest\n2026-12-20 00:00:00,BTCUSDT,123\n')
+            raw=b.getvalue()
+            job=Path(d),'BTCUSDT',date(2026,12,20),'metrics'
+            url='https://data.binance.vision/data/futures/um/daily/metrics/BTCUSDT/BTCUSDT-metrics-2026-12-20.zip'
+            with patch.object(t,'get',side_effect=[hashlib.sha256(raw).hexdigest().encode(),raw]) as get:
+                self.assertEqual(daily(job)[1:],('ok',None))
+                self.assertEqual([c.args[0] for c in get.call_args_list],[url+'.CHECKSUM',url])
+                self.assertEqual(daily(job)[1],'cached')
+    def test_backfill_by_kind(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);p=root/'trial'/'backfill';(p/'funding').mkdir(parents=True)
+            save(p/'active-usdt.json',{'symbols':['BTCUSDT']})
+            save(p/'funding'/'BTCUSDT-1.json',[{'fundingRate':'0.001'}])
+            def mock_daily(job):
+                f,sym,day,kind=job
+                return sym+('-1m-' if kind=='klines' else '-metrics-')+str(day)+'.zip','cached' if kind=='klines' else 'ERROR HTTP Error 404',0 if kind=='klines' else None
+            with patch.object(t,'daily',side_effect=mock_daily),patch('builtins.print'):
+                backfill(root,1)
+            status=json.loads((p/'status-1.json').read_text())
+            self.assertEqual(status['byKind'],{'klines':{'cached':1},'metrics':{'ERROR':1},'funding':{'cached':1}})
+            self.assertEqual(status['recordedJobs'],3)
     def test_policy(self):
         c=dict(n=100,blocks=180,represented=24,pf20=1.1,net20=.1,ci_low=.01,q=.05)
         self.assertEqual(decision(dict(c,n=99)),'PARKIR_RARE')
