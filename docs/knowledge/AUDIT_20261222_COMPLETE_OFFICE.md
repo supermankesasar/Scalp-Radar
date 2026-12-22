@@ -1,0 +1,34 @@
+# OFFICE overnight evidence audit — 2026-12-22
+
+Status: exploratory, NO production promotion. Source: complete-evidence-v1 INDEX and 23 uploaded ZIPs, requested 2026-12-21 15:45 to 2026-12-22 08:03:49.891 WIB. Capture was written later; this is stored-observation bounded replay, not a historical SQLite snapshot. Exporter release d37a4195f767c94407ca26fb12efad28f93bfa13. No raw market data committed. HOME is replay-only; OFFICE is continuous collector.
+
+## Integrity and data availability
+- All 23 archives, 2,152 manifest members and their byte sizes/SHA-256 validated; 14,214,505 table rows, 1,493.746 MB compressed in total. INDEX complete, no missing/errors. 823,447 1m candles (zero duplicate keys), taker quote volume complete; warmup included. 776 symbols including 515 known crypto perpetuals, 24 unclassified.
+- Technical 145,362 rows, turnover and EMA complete; 43,428 non-null OI change. Lag median 21.163s, P95 56.582s, P99 99.314s. Micro 619,331 rows, zero duplicate keys; median lag 5.403s, P95 5.95s, P99 5.997s. Spread/depth observed 451,429 (72.89%); crypto 322,312/411,352 (78.35%).
+- R12 features 756,600 total; 561,910 OK; 182,284 NO_TIMELY_WS_CLOSE, 12,213 SEED_OR_GAP, 181 invalid, 12 processing deadline. In known crypto, NO_TIMELY_WS_CLOSE 129,488/502,125 (25.79%). Of total NO_TIMELY_WS_CLOSE, 92,034 archive receipts <=15s, 90,053 >15s, 197 missing. Archived receipt is not necessarily live WS acceptance; investigate clocks/origin/scheduling rather than assume defect. Among OK payloads, quoteUp/quoteDown/spreadPct 385,904 (68.68%), oiDelta15 241,437 (42.97%), fundingPct 561,548 (99.94%), weightedObiQuote 395,445 (70.38%). Raw OI 162,261 rows and mark/funding 25,608, all 776 symbols; distinct raw sources do not guarantee timely causal features.
+- Spot non-null only 26/756,600 (0.00344%), all at 2026-12-21 19:59:59.999 WIB, and 16/370,096 R12 event payloads. A worker registration is not ongoing heartbeat. Spot-led experiment PARKIR; adaptiveDepth100ms absent in active feature payloads. Do not impute spot or book.
+- 81 distinct >5% 1m candles (warmup-inclusive): 56 up, 27 down, 2 both, 30 >5% bodies; burst cohort grid has 111 events (different definition).
+
+## Broad replay
+Existing office_batch, no new formulas: 127 groups, 627,547 distinct entry paths, 1,704,675 group memberships, 220,980 planned configs, 219,988 observed, 187,579 >=30 same-symbol nonoverlap samples after top-three contributor trim. 67,026 positive gross (35.73%); 7,695 positive after hypothetical 0.10 percentage point round trip (4.10%); 953 after 0.20pp (0.51%). These are correlated configurations, not independent successes. Scope includes noncrypto, 5/15/30/60/120m, fixed TP 3/5/8/10/15/20%, SL .5/1/1.5/3%, delays 0/1/3, two trailing and two ATR policies, HOLD. Grid raw return basis GROSS_NO_FEE; fee sensitivity postprocessing. No multiplicity validation. Raw OHLCV C1-C4 are proxies; C5 recorded subset gate; R10 ledger entry and legacy R112 version provenance not fully verified. C6/C7 HOME-only and partial/full runner comparison not included in this office grid.
+Assembled complete replay sha256 79129438159440cfd82cbb539b3d6effc6cad8f8916c96c750d3fd0996390170. Canonical full market/technical/micro and R10/R12 ledger; normal same-cutoff DETAIL supplies event/versioned R11 family exports.
+
+## Focused crypto-only replay (illustrative, not validation)
+Fixed TP3%, SL1.5%, conservative same-bar SL first, next whole minute entry, complete received path, same-symbol horizon nonoverlap; exact timestamp same-policy three crypto peers matched on prior causal ATR/volume, not necessarily NO_TRIGGER. Separate decision/outcome windows at 05:37; holdout is later within same session, not independent multi-day. All returns below in price percentage points per trade; subtract 0.20pp, multiply by 10 only for hypothetical net 10x ROE before funding/execution effects.
+
+| Family, direction, 60m | Before n | Before gross / net .20 / excess | Later n | Later gross / net .20 / excess |
+|---|---:|---|---:|---|
+| C5 R08 fresh/liquid/EMA gate INVERSE SHORT |279| +.3478 / +.1478 / +.2990 |65|+.4532 / +.2532 / +.0626|
+| R08 baseline INVERSE SHORT |1321|+.1048 / -.0952 / +.0079|225|+.4216 / +.2216 / +.0728|
+| R08 rejected by C5 INVERSE SHORT |1063|+.0428 / -.1572 / -.0631|167|+.3867 / +.1867 / +.0471|
+| C2+Flow ORIGINAL LONG |235|+.2634 / +.0634 / +.0276|18|-.41095 / -.61095 / -.1490|
+| C3 perp flow proxy INVERSE SHORT |1346|+.0998 / -.1002 / +.0265|242| later net +.1184 / excess -.0477|
+| C4 exhaustion ORIGINAL LONG |185|+.7161 / +.5161 / +.0245|8| later net -.5641 / excess -.006|
+
+C5 filter kept 1,285/6,131 known crypto recorded signals (79.04% removed). Before/after matched N=241/55; net PF 1.368/2.414; top-three trim net +.0817/+.1300. Prior occupied 4h purged blocks 4, all positive excess; holdout 2 partial blocks, equal-block mean excess -.0955 (min -.3593), despite positive pooled mean. Hence candidate for locked shadow follow-up only, not evidence of robust edge or live promotion. R08 baseline stays comparator. C2/C3/C4 park. OI DOWN original time-exit 60m ledger n=113, net +.2815, after excluding top-three contributors n=109 net +.0116, latest n=2 and no adequate matched control. Park for independent data. All other sufficiently sampled archived 60m R12/R7 families after trim negative. Shock cohort 186 configurations n>=30, zero positive after .10pp.
+
+## R8
+Exact R8 capture 51,404,800 bytes, SHA-256 6b1a4ed5fd4426aba81b7a62be30b9424b2531aa31b1d5574a4051501dbcff3f, quick_check OK. Derived copy cut at export timestamp: 976 coverage minutes, 13,639 triggers (9,098 PATH, 4,541 BOOK), 18,163 probes, 165,160 quote samples. Source not changed. Quick PATH-only HOLD diagnostic at next whole minute, complete received candles, same symbol 8h spacing, trim top-three net contributors per family/direction/horizon: 45,700 observed trigger-horizon rows; all sufficiently sampled 60m groups net negative. EARLY_BREAK SHORT 480m trim n=217, gross +.8811, net +.6811, MFE +2.5627, MAE -1.7124; not market-neutral, no verified matched alpha in quick diagnostic. Full frozen matched control/beta/lifecycle/exit replay was still running at report cut; Swing and independent validation unverified. No contract modified.
+
+## Decision
+Keep production unchanged, freeze exploratory C5 60m candidate for future independent OFFICE shadow measurement; no actual orders. Do not declare GO on 16h of pooled observations, repeated grid settings or a pooled positive short-side return. Next audit focus: spot mapping/timely close data quality, OI and matched market controls, additional disjoint OFFICE blocks. No need to re-export this same overnight period. This report documents only verified aggregates and explicit incomplete tests; no formula, database, R8 Frozen or runtime change.
