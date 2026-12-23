@@ -67,3 +67,33 @@
   GitHub's full test and manifest gate must pass before auto-distribution.
 - No deploy confirmation from physical OFFICE. Inspect active.json,
   batch-status.json and *-mtf-status.json in latest complete batch.
+
+## First OFFICE post-release batch: 23 Dec 16:19 WIB
+Verified uploaded RESEARCH-BATCH, commit 9b88459: MTF evaluated 29,880 rows,
+234 cohorts, 513 crypto symbols and 374,736 qualifying micro rows.
+16,077 MTF configurations had >=100 non-overlapping observations after removing
+three highest contributors and >=4 observed 4h blocks before exclusions.
+8,271 gross positive, 3,958 net positive at assumed .10pp round trip before
+exclusions, 2,136 net positive at .20pp both before and after exclusions,
+1,407 at .30pp both before and after exclusions. Correlated grid rows and
+market drift cannot be treated as independent experiments.
+Top exploratory cohorts: 5m weakening-2 counter-RSI 70-80 INVERSE LONG,
+120m TP5/SL1.5, N422 (414 after trimming), +15.48% net modeled 10x
+after trimming; 5m MACD 12/26/9 counter-RSI 82-99 ORIGINAL SHORT,
+120m HOLD N141 (138 trimmed), +14.25% after trimming, +.545pp gross
+excess versus broad HOLD. These are research candidates only; neither has
+an independent confirmation or matched-control CI. Do not promote.
+Only 9/3,323 qualifying configurations at 5m remained positive under .20pp
+before and after trimming. 120m has 953/3,096. R12 spot companion byte-capped
+samples: zero numeric spot values in 28,550 feature and 19,155 event rows.
+Do not interpret capped samples as whole DB coverage.
+
+R8 failed on absent detail/candles_15m.csv (export size cap).
+Wrapper-only fix: read original native 5m/15m rows when missing using the
+existing canonical sibling signals.sqlite3 query_only, actual receipt and
+same cutoff, bounded deadline. If unavailable, empty header plus explicit
+coverage metadata; frozen panel and exits handle missing history without
+fabricated candles. No change to R8 formulas or active databases.
+Regression tests cover missing 15m end-to-end, read-only source hashes,
+receipt cutoff and missing source. Actual 16:19 R8 rerun not possible
+without its paired DETAIL; confirm next OFFICE auto-update batch.
