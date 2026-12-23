@@ -16,6 +16,7 @@ const opened=[];
 const sandbox={document:{getElementById:id=>nodes[id],createElement:tag=>new Node(tag),
  createDocumentFragment:()=>new Node('fragment')},openDetail:symbol=>opened.push(symbol)};
 vm.runInNewContext(js.slice(0,js.indexOf('function err('))+
+ js.slice(js.indexOf('let largeTradeBusy='),js.indexOf('async function pollLargeTrades('))+
  js.slice(js.indexOf('function renderTop('),js.indexOf('async function connectLocalEvents')),sandbox);
 
 const now=Date.now();
@@ -56,4 +57,12 @@ assert.equal(nodes.topLiveCards.children.length,1);
 assert.match(nodes.topLiveCards.children[0].textContent,/Tidak ada sinyal aktif segar/);
 assert.match(html,/\.live-cards\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
 assert.match(html,/@media\(max-width:860px\)\{\.live-cards,[^}]+grid-template-columns:1fr/);
+// Isolated fixtures only; exercise the actual production badge formatter.
+vm.runInContext("largeTradeEvents.set('AAAUSDT',{tier:'WHALE',side:'BUY',kind:'AGG_TRADE',quoteUSDT:250000,eventMs:Date.now()-1000}); largeTradeEvents.set('BBBUSDT',{tier:'SHARK',side:'SELL',kind:'CLUSTER',quoteUSDT:10000,eventMs:Date.now()-1000}); largeTradeEvents.set('CCCUSDT',{tier:'WHALE',side:'SELL',kind:'AGG_TRADE',quoteUSDT:250000,eventMs:Date.now()-61000})",sandbox);
+sandbox.renderTop(rows,'HTTP snapshot',now);
+const badges=nodes.topLiveCards.children.map(c=>c.children[0].children[0].children[1].children);
+assert.match(badges[0][1].textContent,/WHALE BUY/);assert.match(badges[0][1].className,/up/);
+assert.match(badges[1][1].textContent,/SHARK SELL/);assert.match(badges[1][1].className,/down/);
+assert.equal(badges[2].length,1);
+assert.match(js,/setInterval\(pollLargeTrades,2000\)/);
 console.log('OK: Top 3 source order, freshness, direction, prices, card action, desktop and mobile grid');

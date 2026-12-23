@@ -1,6 +1,6 @@
 """Single-root DB discovery/restore. Never overwrites or removes source history."""
 from __future__ import annotations
-import hashlib, json, os, shutil, sqlite3, tempfile, zipfile
+import hashlib, json, os, shutil, sqlite3, tempfile, zipfile, time
 from contextlib import closing
 from pathlib import Path
 
@@ -8,21 +8,52 @@ DB_NAMES = ("signals.sqlite3", "research_r8.sqlite", "swing_history.sqlite")
 LOG_NAMES = ("r10-heartbeat.json", "r10-runtime.jsonl")
 ZIP_NAME = "ScalpRadar-Backup.zip"
 
-def check(path, full=False):
+def check(path, full=False, *, quick=False):
+    """Bounded routine startup preflight; exhaustive checks for restores.
+    SCANNER_STARTUP_FULL_CHECK=1 retains the former exhaustive startup check.
+    A successful preflight is NOT a full integrity certificate.
+    """
+    started=time.monotonic()
+    path=Path(path)
     if not path.is_file() or path.stat().st_size < 100:
         raise RuntimeError(f"Not a complete SQLite file: {path}")
-    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)) as db:
-        rows=db.execute("PRAGMA integrity_check" if full else "PRAGMA quick_check").fetchall()
-        if rows != [("ok",)]: raise RuntimeError(f"SQLite integrity failed: {path}: {rows[:3]}")
-        if path.name=="signals.sqlite3":
-            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not {"events","market_observations"} <= tables:
-                raise RuntimeError(f"Not an initialized Scalp Radar history: {path}")
+    size=path.stat().st_size
+    with path.open("rb") as f:header=f.read(100)
+    page=int.from_bytes(header[16:18],"big")
+    if page==1:page=65536
+    if header[:16]!=b"SQLite format 3\0" or page<512 or page>65536 or page&(page-1) or size%page:
+        raise RuntimeError(f"Invalid or truncated SQLite header/page size: {path}")
+    # Header page count is authoritative only when its change counter matches
+    # version-valid-for. In WAL mode a valid committed size may live in WAL.
+    if (not Path(str(path)+"-wal").exists() and header[24:28]==header[92:96]
+            and int.from_bytes(header[28:32],"big")*page>size):
+        raise RuntimeError(f"Truncated SQLite database: {path}")
+    thorough=full or quick or os.getenv("SCANNER_STARTUP_FULL_CHECK")=="1"
+    mode="integrity_check" if full else "quick_check" if thorough else "startup preflight"
+    print(f"Database {mode}: {path.name} ({size/1024**3:.2f} GiB)",flush=True)
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)) as db:
+            db.execute("PRAGMA query_only=ON")
+            if thorough:
+                rows=db.execute("PRAGMA integrity_check" if full else "PRAGMA quick_check").fetchall()
+                if rows != [("ok",)]: raise RuntimeError(f"SQLite integrity failed: {path}: {rows[:3]}")
+            if path.name=="signals.sqlite3":
+                tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"events","market_observations"} <= tables:
+                    raise RuntimeError(f"Not an initialized Scalp Radar history: {path}")
+                # Exercise each root btree without walking the historical archive.
+                db.execute("SELECT * FROM events LIMIT 1").fetchone()
+                db.execute("SELECT * FROM market_observations LIMIT 1").fetchone()
+            else:db.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError(f"SQLite {mode} failed: {path}: {exc}") from exc
+    print(f"Database {mode} OK in {time.monotonic()-started:.2f}s" +
+          (" (not a full integrity check)" if not thorough else ""),flush=True)
 
 def backup(source, dest):
     with closing(sqlite3.connect(source.resolve().as_uri()+"?mode=ro", uri=True, timeout=10)) as a, closing(sqlite3.connect(dest)) as b:
         a.backup(b,pages=1000,sleep=.05)
-    check(dest)
+    check(dest,quick=True)
 
 def publish(src, dest):
     if dest.exists(): raise RuntimeError(f"Restore destination exists: {dest}")
@@ -64,7 +95,7 @@ def migrate(source_dir, data, archive=None):
         for src in ready.iterdir():
             if (data/src.name).exists():raise RuntimeError(f"Restore collision: {src.name}")
         for src in sorted(ready.iterdir(),key=lambda x:x.name==DB_NAMES[0]):publish(src,data/src.name)
-    check(data/DB_NAMES[0])
+    check(data/DB_NAMES[0],quick=True)
     return data/DB_NAMES[0]
 
 def discovered(drive):
@@ -122,3 +153,4 @@ def _digest(p):
     with p.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
     return h.hexdigest()
+

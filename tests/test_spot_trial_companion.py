@@ -1,3 +1,4 @@
+from contextlib import closing
 import json,sqlite3,tempfile,unittest,zlib,hashlib
 from pathlib import Path
 from research.office_batch import decode_r12_payload,spot_projection,spot_numeric,export_spot_companion,local_spot_db
@@ -18,7 +19,7 @@ class SpotTrialCompanion(unittest.TestCase):
             root=Path(d)/"ScalpRadar";dest=root/"trial/results/batch";dest.mkdir(parents=True)
             (root/"main").mkdir();(root/"main/app.py").touch();(root/"database").mkdir()
             dbpath=root/"database/signals.sqlite3"
-            with sqlite3.connect(dbpath) as db:
+            with closing(sqlite3.connect(dbpath)) as db, db:
                 db.execute("CREATE TABLE r12_feature_samples(exchange,symbol,cutoff,version,decision,reason,payload)")
                 rows=[("BINANCE","X",100,"r12",110,"OK",zlib.compress(b'{"features":{"spotCvdZ":1.2,"spotMoneyFlow":{"1":{"buyQuote":12}}}}')),
                       ("BINANCE","Y",120,"r12",125,"OK",zlib.compress(b'{"features":{"spotCvdZ":null}}')),

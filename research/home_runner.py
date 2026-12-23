@@ -176,6 +176,9 @@ def main():
         u.log(f"HOME profile only; canonical data {db}; office auto-updater disabled.")
         stop=threading.Event();t=threading.Thread(target=worker,args=(db,time.time(),stop),name="home-research");t.start()
         history=threading.Thread(target=historical_worker,args=(stop,),name="home-history");history.start()
+        from research import home_update
+        os.environ["SCANNER_HOME_UPDATER_STATUS"]=str(u.TRIAL/"home-updater-status.json")
+        updater=threading.Thread(target=home_update.worker,args=(u.ROOT,stop),name="home-update-check",daemon=True);updater.start()
         try:
             import local_runner
             return local_runner.main()

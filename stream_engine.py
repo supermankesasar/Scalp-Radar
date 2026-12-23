@@ -9,6 +9,7 @@ import time
 from collections import Counter, defaultdict, deque
 from statistics import median
 from filters import r12_micro
+from large_trade_alert import LargeTradeTape
 from candle_recovery import GRACE_MS, valid_kline
 
 BASE='wss://fstream.binance.com'
@@ -70,6 +71,7 @@ class StreamEngine:
         self.last_message_at=None
         self.gaps=0
         self.ticker_samples={}
+        self.large_trade_tape=LargeTradeTape()
         self.shard_health={}
         self.shard_reconnect_at={}
         self.recovery_needed=set()
@@ -86,6 +88,10 @@ class StreamEngine:
             for mapping in (self.quotes,self.best_book,self.last_trade,self.last_depth,self.last_liq,self.r12_book,self.r12_hawkes,self.r12_vpin,self.r12_vpin_attempt):
                 for k in list(mapping):
                     if k not in self.symbols: del mapping[k]
+    def set_alert_market(self,metadata):
+        with self.lock:self.large_trade_tape.set_market(metadata)
+    def large_trade_status(self,now=None):
+        with self.lock:return self.large_trade_tape.snapshot(ms() if now is None else now)
     def set_listing_times(self,times):
         with self.lock:
             self.listing_times={s:t for s,t in times.items() if s in self.symbols and isinstance(t,int) and t>0}
@@ -279,6 +285,7 @@ class StreamEngine:
             return
         if kind=='24hrTicker':
             p=float(e['c']); t=int(e['E'])
+            self.large_trade_tape.ticker(s,e.get('q'),t,received)
             if p>0 and finite(p) and 0<=received-t<=10000 and t>=self.quotes.get(s,(0,0))[1]:
                 self.quotes[s]=(p,t)
             if p>0 and finite(p) and 0<=received-t<=10000:
@@ -303,6 +310,7 @@ class StreamEngine:
             self.last_trade[s]=aid
             side='sell' if e['m'] else 'buy';big='maxSell' if e['m'] else 'maxBuy'
             b[side]+=q;b['count']+=1;b[big]=max(b[big],q)
+            self.large_trade_tape.trade(s,aid,t,received,float(e['p']),q,side.upper())
             # Freeze bucket size using only candles already closed at event time.
             epoch=t//86400000
             state=self.r12_vpin.get(s)
@@ -607,3 +615,4 @@ class StreamEngine:
         try:asyncio.run(self.run(lane))
         except Exception as exc:
             with self.lock:self.errors=(self.errors+[str(exc)[:200]])[-20:]
+

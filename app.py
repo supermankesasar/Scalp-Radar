@@ -361,6 +361,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     available=set(metadata)
     if STREAM is not None:
         STREAM.set_symbols(available)
+        STREAM.set_alert_market(metadata)
         MOVE_WATCH.set_market(metadata)
         if R12 is not None:R12.set_market(metadata)
         listings={}
@@ -997,6 +998,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             result=MOVE_WATCH.snapshot(STREAM,int(values[0]))
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/home-updater':
+            status={'enabled':False}
+            status_path=os.environ.get('SCANNER_HOME_UPDATER_STATUS')
+            if status_path:
+                try:
+                    with open(status_path,encoding='utf8') as handle:status=json.load(handle)
+                except (OSError,ValueError):status={'enabled':True,'status':'checking'}
+            self._reply(200,json.dumps(status,allow_nan=False).encode(),'application/json')
+        elif route.path == '/api/large-trades':
+            result=STREAM.large_trade_status() if STREAM is not None else {'enabled':False,'events':[]}
+            self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/movement':
             result=STREAM.movement_status() if STREAM is not None else {'enabled':False}
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
@@ -1449,3 +1461,4 @@ def serve():
 
 if __name__ == '__main__':
     serve()
+

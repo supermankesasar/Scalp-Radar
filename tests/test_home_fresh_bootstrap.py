@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ class TestHomeFreshBootstrap(unittest.TestCase):
             self.assertEqual(h.initialize_database(db),db)
             unified_db.check(db,full=True)
             self.assertEqual(h.choose_database(data),db)
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn, conn:
                 tables={row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({'events','market_observations','research_candidates'} <= tables)
             before=db.read_bytes()

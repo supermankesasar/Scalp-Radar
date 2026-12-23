@@ -1,10 +1,11 @@
+from contextlib import closing
 import sqlite3,tempfile,unittest,zipfile
 from pathlib import Path
 from research import unified_db as db
 
 def fixture(p, rows=3):
     p.parent.mkdir(parents=True,exist_ok=True)
-    with sqlite3.connect(p) as c:
+    with closing(sqlite3.connect(p)) as c, c:
         c.execute("create table events(id)")
         c.execute("create table market_observations(id)")
         c.executemany("insert into events values (?)",[(i,) for i in range(rows)])
@@ -19,7 +20,7 @@ class UnifiedDB(unittest.TestCase):
         target=db.resolve(self.root,self.legacy)
         self.assertEqual(target,self.root/"database/signals.sqlite3")
         self.assertTrue(self.legacy.is_file())
-        with sqlite3.connect(target) as c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],3)
+        with closing(sqlite3.connect(target)) as c, c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],3)
         self.assertEqual(db.resolve(self.root,self.legacy),target)
     def test_restore_zip(self):
         fixture(self.legacy);arc=self.base/"ScalpRadar-Backup.zip"
@@ -36,7 +37,7 @@ class UnifiedDB(unittest.TestCase):
         fixture(self.legacy,2)
         prior=fixture(self.root/"data/signals.sqlite3",7)
         target=db.resolve(self.root,self.legacy)
-        with sqlite3.connect(target) as c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],7)
+        with closing(sqlite3.connect(target)) as c, c:self.assertEqual(c.execute("select count(*) from events").fetchone()[0],7)
         self.assertTrue(prior.exists())
         self.assertTrue(self.legacy.exists())
     def test_no_db_no_automatic_empty(self):
@@ -45,15 +46,15 @@ class UnifiedDB(unittest.TestCase):
     def test_research_sidecar(self):
         fixture(self.legacy)
         side=self.legacy.parent/"research_r8.sqlite"
-        with sqlite3.connect(side) as c:c.execute("create table test(id)");c.execute("insert into test values (42)")
+        with closing(sqlite3.connect(side)) as c, c:c.execute("create table test(id)");c.execute("insert into test values (42)")
         db.resolve(self.root,self.legacy)
-        with sqlite3.connect(self.root/"database/research_r8.sqlite") as c:self.assertEqual(c.execute("select * from test").fetchone(),(42,))
+        with closing(sqlite3.connect(self.root/"database/research_r8.sqlite")) as c, c:self.assertEqual(c.execute("select * from test").fetchone(),(42,))
     def test_wal_snapshot(self):
         fixture(self.legacy)
         c=sqlite3.connect(self.legacy)
         try:
             c.execute("pragma journal_mode=wal");c.execute("insert into events values (99)");c.commit()
             dest=db.resolve(self.root,self.legacy)
-            with sqlite3.connect(dest) as d:self.assertEqual(d.execute("select count(*) from events").fetchone()[0],4)
+            with closing(sqlite3.connect(dest)) as d, d:self.assertEqual(d.execute("select count(*) from events").fetchone()[0],4)
         finally:c.close()
 if __name__=="__main__":unittest.main()

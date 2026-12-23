@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -38,11 +39,11 @@ class OfficeDBTests(unittest.TestCase):
         self.assertEqual(select(None,[],self.default,self.on_d),('new',self.default))
     def test_sidecar_backup_preserves_source(self):
         a=self.c/'research_r8.sqlite';b=self.d/'research_r8.sqlite'
-        with sqlite3.connect(a) as db:
+        with closing(sqlite3.connect(a)) as db, db:
             db.execute('create table events(id)');db.execute('insert into events values (123)')
         backup_sidecar(a,b)
         for path in (a,b):
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 self.assertEqual(db.execute('select id from events').fetchone(),(123,))
         with self.assertRaises(RuntimeError):backup_sidecar(a,b)
 

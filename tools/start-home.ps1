@@ -58,6 +58,14 @@ if (!$ok) {
     Write-Host 'Installing dependencies into D: local runtime...' -ForegroundColor Cyan
     Invoke-Checked $python @('-m','pip','install','--no-cache-dir','-r',(Join-Path $code 'requirements-unified.txt'))
 }
+# Approved candidate installation is deferred to normal launcher startup.
+$deploy=Join-Path $trial 'tools\home_deploy.py'
+if (!$Export -and (Test-Path -LiteralPath $deploy)) {
+    $ErrorActionPreference='Continue'
+    & $python $deploy --root $root
+    if ($LASTEXITCODE -ne 0) {Write-Host 'Approved HOME update deferred or failed; previous files retained.' -ForegroundColor Yellow}
+    $ErrorActionPreference='Stop'
+}
 $argsList=@('-u','-m','research.home_runner')
 if ($Export) {$argsList+='--export'} elseif (!(Test-Path -LiteralPath (Join-Path $root 'database\signals.sqlite3'))) {$argsList+='--new'}
 Invoke-Checked $python $argsList
