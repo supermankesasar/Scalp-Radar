@@ -338,13 +338,27 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  .signal-workspace:not(.wide-table) .tools #mode{width:98px}
  .signal-workspace:not(.wide-table) .tools #minDisplay{width:121px}
 }
-.large-trade-panel{border:1px solid var(--stroke);background:var(--surface);border-radius:12px;padding:10px 12px;margin:8px 0;display:grid;gap:6px}
+.large-trade-panel{border:1px solid var(--stroke);background:var(--surface);border-radius:12px;padding:14px;margin:12px 0;display:grid;gap:10px;min-width:0}
 .large-trade-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between}
-.large-trade-list{display:flex;gap:6px;overflow-x:auto;padding:2px;scrollbar-width:thin}
-.large-trade-chip{display:flex;align-items:center;gap:6px;white-space:nowrap;border:1px solid var(--stroke);border-radius:7px;padding:6px 9px;background:var(--surface);color:inherit;cursor:pointer;font:inherit;font-size:12px}
-.large-trade-chip.whale-buy{border-color:var(--green)}.large-trade-chip.whale-sell{border-color:var(--red)}
-.large-trade-badge{display:inline-block;border:1px solid currentColor;border-radius:6px;font-size:11px;padding:2px 4px;margin:2px;white-space:nowrap}
-@media(max-width:767px){.large-trade-list{overscroll-behavior-x:contain}}
+.large-trade-head strong{font-size:15px}
+.large-trade-head select{max-width:100%;font:inherit;font-size:12px;padding:6px;color:var(--text);background:var(--soft);border:1px solid var(--stroke);border-radius:7px}
+.large-trade-tier{display:grid;gap:5px;min-width:0}
+.large-trade-tier + .large-trade-tier{border-top:1px solid var(--stroke);padding-top:10px}
+.large-trade-tier h3{font-size:14px;margin:0}
+.large-trade-row{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.8fr) minmax(0,1fr) minmax(0,.7fr);gap:8px;align-items:center;width:100%;min-height:38px;text-align:left;border:1px solid var(--stroke);border-radius:7px;padding:7px 10px;background:var(--soft);color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.large-trade-row>span,.large-trade-row>strong{min-width:0;overflow-wrap:anywhere}
+.large-trade-row>span:nth-child(3),.large-trade-row>span:nth-child(4){text-align:right;font-variant-numeric:tabular-nums}
+.large-trade-row:disabled{cursor:default;opacity:.78}
+.large-trade-row:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.large-trade-summary{display:grid;gap:3px;text-align:left;margin-top:6px;min-width:0;color:var(--text);font-size:11px;line-height:1.4}
+.large-trade-summary .tape-summary-title{color:var(--dim);font-size:10px;font-weight:600;overflow-wrap:anywhere}
+.tape-summary-row{display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.tape-summary-row>span{white-space:nowrap}
+.tape-summary-row .tape-tier{font-weight:750}
+.tape-summary-row .tape-net{font-weight:700}
+.live-card .large-trade-summary,#largeTradeInspector .large-trade-summary{border-top:1px solid var(--stroke);padding-top:7px;margin-top:0}
+#largeTradeInspector{padding:0 0 8px}
+@media(max-width:767px){.large-trade-panel{padding:10px}.large-trade-row{font-size:12px;gap:5px;padding:7px}.large-trade-summary{font-size:11px}}
 </style>
 </head>
 <body>
@@ -372,15 +386,18 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  <button class="tab done" data-category="SUDAH_TURUN" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↓ Sudah Turun</span><span class="tiny">REACHED</span></div><div class="number" id="countST">0</div><div class="bottom" id="topST">Dari potensi turun</div></button>
 </div>
 <div class="workspace-nav" role="group" aria-label="Tampilan utama"><button id="showSignals" type="button" aria-pressed="true" aria-controls="signalResults">Scanner</button><button id="showMoves" type="button" aria-pressed="false" aria-controls="move5Panel">Gerak 5% · Kripto &amp; emas</button><button id="fullTable" type="button" aria-pressed="false">Tabel lengkap</button></div>
-<div id="signalWorkspace" class="signal-workspace"><div class="workspace-list"><section class="large-trade-panel" aria-label="Transaksi besar Futures">
-<div class="large-trade-head"><strong>🐋 Whale & Shark · FUTURES</strong><span id="largeTradeStatus" class="tiny">Menunggu data transaksi…</span></div>
-<div id="largeTradeList" class="large-trade-list"><span class="tiny">Belum ada transaksi besar teramati</span></div>
-</section>
-<section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
+<div id="signalWorkspace" class="signal-workspace"><div class="workspace-list"><section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
  <div class="headline results-heading"><h2 id="signalResultsTitle" class="section-title">Semua sinyal</h2><span id="countNote" class="tiny">Menunggu hasil scanner.</span></div>
  <div class="freshness-line"><span id="freshnessSummary" class="tiny">Menunggu status sinyal</span><span class="tiny" title="Fresh berarti data memenuhi batas usia/quote/gerak, bukan sinyal pasti profit">Skor bukan probabilitas</span></div><div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><select id="freshFilter" aria-label="Status freshness"><option value="ALL">Semua status</option><option value="FRESH">Fresh</option><option value="LATE">Tertinggal</option><option value="STALE">Data usang</option><option value="HISTORICAL">Historis</option><option value="NO_EVENT">Tanpa event</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
  <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
 
+<section id="largeTradePanel" class="large-trade-panel" aria-label="Transaksi besar Futures">
+ <div class="large-trade-head"><strong>Whale &amp; Shark · Futures</strong><label class="tiny" for="largeTradeWindow">Ringkasan koin <select id="largeTradeWindow"><option value="5">5m</option><option value="15">15m</option><option value="30">30m</option><option value="60" selected>1 jam</option></select></label></div>
+ <span id="largeTradeStatus" class="tiny">Menunggu data transaksi…</span>
+ <div class="large-trade-tier"><h3>🐋 Whale · 3 terbaru</h3><div id="whaleTradeList" class="large-trade-tier"></div></div>
+ <div class="large-trade-tier"><h3>🦈 Shark · 3 terbaru</h3><div id="sharkTradeList" class="large-trade-tier"></div></div>
+ <span class="tiny">Live: 2 menit terakhir. Ringkasan: transaksi agresor/cluster teramati, bukan jumlah wallet. Ambang berdasarkan turnover Futures per pair; bukan skor sinyal.</span>
+</section>
 </section>
 <section class="move5" id="move5Panel" hidden aria-labelledby="move5Title">
   <div class="move5-head">
@@ -395,7 +412,7 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
   <div class="move5-columns" aria-hidden="true"><span>Pair</span><span>Status</span><span>Puncak / dasar</span><span>Tutup</span><span>Close ≥5%</span><span>Retensi</span></div><div class="move5-list" id="move5List"></div>
   <p class="move5-note" id="move5Note">Diukur dari harga buka awal rentang. Bertahan jika dua candle 1 menit terakhir ditutup minimal 5% searah. Hanya observasi harga.</p>
 </section>
-</div><section id="detail" class="detail" aria-labelledby="detailSymbol"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Live Signal Inspector</div><div class="inspector-identity"><h2 id="detailSymbol">—</h2><span id="inspectorScore" hidden></span></div><p class="tiny" id="detailTime">—</p></div><div class="inspector-actions"><button class="pill-btn" id="refreshDetail" type="button" hidden>Refresh chart</button><button class="pill-btn" id="closeDetail" type="button" hidden>Tutup ×</button></div></div><div id="detailPlaceholder" class="inspector-placeholder"><strong>Pilih sinyal atau pair</strong><p class="tiny">Lihat harga acuan, chart, target, invalidasi dan faktor teknikal.</p></div><div id="eventSummary" hidden></div><div id="detailError" class="error" role="alert"></div>
+</div><section id="detail" class="detail" aria-labelledby="detailSymbol"><div class="detail-head"><div><div class="section-title" style="margin-bottom:3px">Live Signal Inspector</div><div class="inspector-identity"><h2 id="detailSymbol">—</h2><span id="inspectorScore" hidden></span></div><p class="tiny" id="detailTime">—</p></div><div class="inspector-actions"><button class="pill-btn" id="refreshDetail" type="button" hidden>Refresh chart</button><button class="pill-btn" id="closeDetail" type="button" hidden>Tutup ×</button></div></div><div id="detailPlaceholder" class="inspector-placeholder"><strong>Pilih sinyal atau pair</strong><p class="tiny">Lihat harga acuan, chart, target, invalidasi dan faktor teknikal.</p></div><div id="eventSummary" hidden></div><div id="largeTradeInspector" hidden></div><div id="detailError" class="error" role="alert"></div>
 <div id="detailGrid" class="detail-grid" hidden>
  <div class="panel">
   <div class="chart-title"><div><span class="tiny" id="priceDetailLabel">Harga snapshot</span><strong id="priceDetail">—</strong></div><span id="chartWindow" class="tiny"></span></div>

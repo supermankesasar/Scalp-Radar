@@ -90,8 +90,8 @@ class StreamEngine:
                     if k not in self.symbols: del mapping[k]
     def set_alert_market(self,metadata):
         with self.lock:self.large_trade_tape.set_market(metadata)
-    def large_trade_status(self,now=None):
-        with self.lock:return self.large_trade_tape.snapshot(ms() if now is None else now)
+    def large_trade_status(self,now=None,minutes=60):
+        with self.lock:return self.large_trade_tape.snapshot(ms() if now is None else now,minutes)
     def set_listing_times(self,times):
         with self.lock:
             self.listing_times={s:t for s,t in times.items() if s in self.symbols and isinstance(t,int) and t>0}
@@ -385,6 +385,7 @@ class StreamEngine:
                 if online:self.connected[(s,kind)]=now
                 else:self.connected.pop((s,kind),None)
                 if kind=='trades':
+                    self.large_trade_tape.interrupt(s)
                     self.last_trade.pop(s,None);self.r12_hawkes.pop(s,None);self.r12_vpin.pop(s,None);self.r12_vpin_attempt.pop(s,None)
                 if kind=='depth':
                     self.last_depth.pop(s,None)

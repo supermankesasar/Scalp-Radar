@@ -999,7 +999,11 @@ class Handler(BaseHTTPRequestHandler):
             result=MOVE_WATCH.snapshot(STREAM,int(values[0]))
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/large-trades':
-            result=STREAM.large_trade_status() if STREAM is not None else {'enabled':False,'events':[]}
+            values=parse_qs(route.query,keep_blank_values=True).get('minutes',['60'])
+            if len(values)!=1 or values[0] not in ('5','15','30','60'):
+                self._reply(400,b'{"error":"minutes must be 5, 15, 30 or 60"}','application/json')
+                return
+            result=STREAM.large_trade_status(minutes=int(values[0])) if STREAM is not None else {'enabled':False,'events':[]}
             self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/movement':
             result=STREAM.movement_status() if STREAM is not None else {'enabled':False}
