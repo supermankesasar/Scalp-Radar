@@ -338,6 +338,13 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  .signal-workspace:not(.wide-table) .tools #mode{width:98px}
  .signal-workspace:not(.wide-table) .tools #minDisplay{width:121px}
 }
+.large-trade-panel{border:1px solid var(--stroke);background:var(--surface);border-radius:12px;padding:10px 12px;margin:8px 0;display:grid;gap:6px}
+.large-trade-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;justify-content:space-between}
+.large-trade-list{display:flex;gap:6px;overflow-x:auto;padding:2px;scrollbar-width:thin}
+.large-trade-chip{display:flex;align-items:center;gap:6px;white-space:nowrap;border:1px solid var(--stroke);border-radius:7px;padding:6px 9px;background:var(--surface);color:inherit;cursor:pointer;font:inherit;font-size:12px}
+.large-trade-chip.whale-buy{border-color:var(--green)}.large-trade-chip.whale-sell{border-color:var(--red)}
+.large-trade-badge{display:inline-block;border:1px solid currentColor;border-radius:6px;font-size:11px;padding:2px 4px;margin:2px;white-space:nowrap}
+@media(max-width:767px){.large-trade-list{overscroll-behavior-x:contain}}
 </style>
 </head>
 <body>
@@ -365,7 +372,11 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  <button class="tab done" data-category="SUDAH_TURUN" aria-pressed="false" aria-controls="signalResults"><div class="top"><span class="name">↓ Sudah Turun</span><span class="tiny">REACHED</span></div><div class="number" id="countST">0</div><div class="bottom" id="topST">Dari potensi turun</div></button>
 </div>
 <div class="workspace-nav" role="group" aria-label="Tampilan utama"><button id="showSignals" type="button" aria-pressed="true" aria-controls="signalResults">Scanner</button><button id="showMoves" type="button" aria-pressed="false" aria-controls="move5Panel">Gerak 5% · Kripto &amp; emas</button><button id="fullTable" type="button" aria-pressed="false">Tabel lengkap</button></div>
-<div id="signalWorkspace" class="signal-workspace"><div class="workspace-list"><section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
+<div id="signalWorkspace" class="signal-workspace"><div class="workspace-list"><section class="large-trade-panel" aria-label="Transaksi besar Futures">
+<div class="large-trade-head"><strong>🐋 Whale & Shark · FUTURES</strong><span id="largeTradeStatus" class="tiny">Menunggu data transaksi…</span></div>
+<div id="largeTradeList" class="large-trade-list"><span class="tiny">Belum ada transaksi besar teramati</span></div>
+</section>
+<section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
  <div class="headline results-heading"><h2 id="signalResultsTitle" class="section-title">Semua sinyal</h2><span id="countNote" class="tiny">Menunggu hasil scanner.</span></div>
  <div class="freshness-line"><span id="freshnessSummary" class="tiny">Menunggu status sinyal</span><span class="tiny" title="Fresh berarti data memenuhi batas usia/quote/gerak, bukan sinyal pasti profit">Skor bukan probabilitas</span></div><div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><select id="freshFilter" aria-label="Status freshness"><option value="ALL">Semua status</option><option value="FRESH">Fresh</option><option value="LATE">Tertinggal</option><option value="STALE">Data usang</option><option value="HISTORICAL">Historis</option><option value="NO_EVENT">Tanpa event</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
  <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
@@ -411,6 +422,7 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  <div class="market-grid">
 
  <div class="market-secondary">
+
 <div class="movers"><strong>LIVE MOVE · 1M/5M</strong><div class="mover-items" id="liveMovers"><span class="tiny">Menunggu ticker live…</span></div></div>
 <div class="movers"><strong>⚡ HIGH MOVE · 1H</strong><div class="mover-items" id="movers"><span class="tiny">Memantau pergerakan…</span></div></div>
  </div>
@@ -423,3 +435,4 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 <script src="/ui.js" defer></script>
 </body>
 </html>
+
