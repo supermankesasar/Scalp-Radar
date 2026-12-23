@@ -1,9 +1,9 @@
 {
   "schema": "scalpradar-trial-v1",
-  "sourceCommit": "4f9c7e541f714577de2fada647f8794eb6968439",
+  "sourceCommit": "9b88459c936c7fa28e9bcd8f534e3f0b83154c21",
   "files": {
-    "research/office_batch.py": "b426e146cd5726b367032dea518172b06e9ebc110dd8a7e45d5fb186b263e890",
-    "research/lab_grid.py": "09d322102d32c54a605bd6a5b9e61790e130d018da54ddb58340dffcf671fd9b",
+    "research/office_batch.py": "1d9505d220c0a522617f0540d2a64c72eca8d7bf2840401e59fd41f747384d22",
+    "research/lab_grid.py": "6bee9b17e1c8791ab6f23695799f582fa2526d6bcc57e93a2b1cffe0d7838a53",
     "research/office_r8.py": "acb53faeb2af7f5bfc576cdff6cc67e0ba4fa69719b1155eef8fe75cb475ff4e",
     "research/r8_panel.py": "56727191ead723043eaf1389265d474cd941ac20eced4e6e29e8e79a89c8f460",
     "research/r8_lifecycle.py": "fd8a68be0a7ab02d3d0bf319341060f3f5270507f52f7db6fb68a6518fdc754a",
