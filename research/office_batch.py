@@ -441,7 +441,7 @@ def summarize(gross, mfe, mae, syms, anchors, control, nsyms, h, ix=None,states=
 
 # R12 companion: no change to the immutable DETAIL or main exporter.
 SPOT_KEYS=("spotMoneyFlow","spotCvdZ","spotPerpCvdZ")
-SPOT_CONTEXT=("tfi","ret5","ret1","ret15","cvdZ","moneyFlow","candleMoneyFlow","spreadPct","atr5m","receiptAt","decisionAt","cutoff","price")
+SPOT_CONTEXT=("tfi","ret5","ret1","ret15","cvdZ","moneyFlow","candleMoneyFlow","spreadPct","atr5m","receiptAt","decisionAt","cutoff","price","spotDataStatus")
 def decode_r12_payload(payload):
     """Known feature BLOB is zlib; events are JSON. Bound decompressed size."""
     import zlib
@@ -514,7 +514,7 @@ def export_spot_companion(dbpath,outdir,stem,manifest,detail_hash,*,scan_limit=1
             "spotFields":list(SPOT_KEYS),"contextFields":list(SPOT_CONTEXT),"tables":{}}
     low=report["lowerExclusiveMs"];low=int(low) if low is not None else -1;high=report["snapshotMs"]
     for table in ("r12_feature_samples","r12_events"):
-        counts=Counter();versions=defaultdict(Counter);reasons=Counter();recent=Counter();status="complete";size=0;last=None;seen=0
+        counts=Counter();versions=defaultdict(Counter);by_symbol=defaultdict(Counter);reasons=Counter();recent=Counter();status="complete";size=0;last=None;seen=0
         path=outdir/(stem+"-"+table+"-spot.jsonl")
         deadline=time.monotonic()+seconds
         try:
@@ -547,7 +547,7 @@ def export_spot_companion(dbpath,outdir,stem,manifest,detail_hash,*,scan_limit=1
                                 f.write(encoded);size+=len(encoded)
                                 counts["exported"]+=1;counts[codec]+=1
                                 category="nonnull_numeric" if numeric else "present_no_numeric" if values else "missing_keys"
-                                counts[category]+=1;versions[str(item.get("version"))][category]+=1
+                                counts[category]+=1;versions[str(item.get("version"))][category]+=1;by_symbol[str(item.get("symbol"))][category]+=1
                                 if any(nonnull for _,nonnull in paths):counts["any_nested_numeric"]+=1
                                 for k in SPOT_KEYS:
                                     if k in values:counts[k+"_present"]+=1
@@ -558,9 +558,62 @@ def export_spot_companion(dbpath,outdir,stem,manifest,detail_hash,*,scan_limit=1
                         else:status="scan_cap" if seen>=scan_limit else "time_cap"
         except (sqlite3.Error,OSError,ValueError,TypeError,RecursionError) as exc:
             status="partial_error";counts["error"]=str(exc)[:240]
-        report["tables"][table]=dict(status=status,scanned_rows=seen,bytes=size,counts=dict(counts),recent_exported_1000=dict(recent),by_version={k:dict(v) for k,v in versions.items()},by_reason=dict(reasons))
+        report["tables"][table]=dict(status=status,scanned_rows=seen,bytes=size,counts=dict(counts),recent_exported_1000=dict(recent),by_version={k:dict(v) for k,v in versions.items()},by_reason=dict(reasons),by_symbol={k:dict(v) for k,v in by_symbol.items()})
     (outdir/(stem+"-r12-spot-summary.json")).write_text(json.dumps(report,indent=2),encoding="utf8")
     return report
+
+
+def capture_market_health(dbpath,outdir,stem,cut):
+    """Only existing loopback API; no Binance connection or collector.
+    Runtime time differs from immutable replay cutoff. Fail open for research.
+    """
+    import urllib.request
+    import sqlite3
+    from contextlib import closing
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    client=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
+    result={"schema":"market-data-health-v1","snapshotMs":cut,"runtimeReadMs":int(time.time()*1000),
+            "source":"existing collector loopback only","endpoints":{},"storage":{}}
+    for path in ("radar/r12","websocket","rest-budget","runtime"):
+        try:
+            with client.open("http://127.0.0.1:8765/api/"+path,timeout=2) as response:
+                raw=response.read(2*1024**2+1)
+                if len(raw)>2*1024**2:raise ValueError("response cap")
+                o=json.loads(raw)
+                result["endpoints"][path]=o.get("spot",{"status":"not available"}) if path=="radar/r12" else o
+        except (OSError,ValueError) as exc:
+            result["endpoints"][path]={"status":"unavailable","error":str(exc)[:160]}
+    try:
+        with closing(sqlite3.connect(Path(dbpath).resolve().as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            end=time.monotonic()+8
+            db.set_progress_handler(lambda:int(time.monotonic()>end),5000)
+            for kind in ("kline_1m","spot_kline_1m","oi","mark_funding"):
+                rows={}
+                for s,n,lo,hi,rc,lag,late in db.execute("""SELECT symbol,count(*),min(source_ts),max(source_ts),max(received_at),
+                       avg(received_at-source_ts),sum(received_at-source_ts>15000) FROM market_observations
+                       WHERE kind=? AND source_ts>? AND source_ts<? AND received_at<=? GROUP BY symbol""",(kind,cut-24*60*M,cut,cut)):
+                    rows[s]={"n":n,"firstClose":lo,"lastClose":hi,"lastReceipt":rc,"ageMs":cut-hi,
+                             "meanStoredReceiptLagMs":lag,"after15s":late,"internalMissingMinutes":max(0,(hi-lo)//M+1-n) if kind.endswith("kline_1m") else None}
+                result["storage"][kind]=rows
+            # A flat JSONL member of the existing compressed batch, not a second
+            # persistent database. Cap and disclose; original DB stays intact.
+            if result["storage"].get("spot_kline_1m"):
+                limit=20*1024**2;size=0;n=0;state="complete"
+                with (Path(outdir)/(stem+"-spot-kline-1m.jsonl")).open("x",encoding="utf8") as f:
+                    for symbol,t,receipt,payload in db.execute("""SELECT symbol,source_ts,received_at,payload FROM market_observations
+                              WHERE kind='spot_kline_1m' AND source_ts>? AND source_ts<? AND received_at<=?
+                              ORDER BY source_ts DESC""",(cut-24*60*M,cut,cut)):
+                        line=json.dumps(dict(symbol=symbol,closeMs=t,receivedMs=receipt,payload=lg.mtf_decode(payload)),separators=(",",":"))+"\n"
+                        b=len(line.encode("utf8"))
+                        if size+b>limit:state="byte_cap";break
+                        f.write(line);size+=b;n+=1
+                result["spotArchive"]={"status":state,"rows":n,"bytes":size,"note":"Existing RESEARCH-BATCH ZIP compression only; not a complete DB backup."}
+    except sqlite3.Error as exc:result["storageError"]=str(exc)[:160]
+    result["note"]="Stored receipt lag includes recovery/bootstrap; not exchange latency. Missing rows are not zero volume."
+    (Path(outdir)/(stem+"-market-data-health.json")).write_text(json.dumps(result,indent=2),encoding="utf8")
+    return result
 
 
 def mtf_metrics(gross,syms,anchors,h,ctrl,ix=None):
@@ -654,6 +707,9 @@ def run(source, outdir, lower, regimes=False):
             export_spot_companion(spot_db,outdir,source.stem,manifest,hashlib.sha256(source.read_bytes()).hexdigest())
         except (OSError,ValueError,RuntimeError) as exc:
             print("R12 spot companion unavailable:",str(exc)[:240],flush=True)
+        try:capture_market_health(spot_db,outdir,source.stem,asof)
+        except (OSError,ValueError,RuntimeError) as exc:
+            print("Market health unavailable:",str(exc)[:240],flush=True)
     volatility=extreme_signals(data,groups,rejected,asof)
     challenger_counts=challenger_signals(data,groups,rejected,asof)
     vol_path=outdir/(source.stem+"-volatility.csv")

@@ -1,3 +1,5 @@
+- [Latest Spot/Futures data quality and RVOL audit (23 Dec 2026)](MARKET_DATA_2026-12-23.md)
+
 - [Latest audit cd1aab4 — orientation, ambiguity, matched control, spot, P2](AUDIT_CD1AAB4_2026-12-21.md)
 
 - [Live trial GitHub update channel](TRIAL_LIVE_UPDATE_2026-12-21.md)

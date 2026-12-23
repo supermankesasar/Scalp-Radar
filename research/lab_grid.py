@@ -357,13 +357,13 @@ def mtf_number(value):
     except (ValueError,TypeError,OverflowError):return float("nan")
 
 
-def mtf_native(db,symbol,minutes,start,cut):
+def mtf_native(db,symbol,minutes,start,cut,*,kind=None):
     from research.shadow_replay import Series, Bar
     step=minutes*M
     rows=[]
     for t,receipt,p in db.execute("""SELECT source_ts,received_at,payload FROM market_observations
         WHERE kind=? AND symbol=? AND source_ts>=? AND source_ts<? AND received_at<=?
-        ORDER BY source_ts""",(f"kline_{'1h' if minutes==60 else str(minutes)+'m'}",symbol,start,cut,cut)):
+        ORDER BY source_ts""",(kind or f"kline_{'1h' if minutes==60 else str(minutes)+'m'}",symbol,start,cut,cut)):
         x=mtf_decode(p)
         if not isinstance(x,list) or len(x)<11:continue
         try:
@@ -479,6 +479,112 @@ def mtf_micro(db,symbol,start,cut,one):
     return result,counts
 
 
+def rvol_pulse(rows):
+    from statistics import median
+    for i,threshold in ((20,2.4),(21,1.8),(22,1.8)):
+        baseline=median(b.q for b in rows[i-20:i])
+        if baseline<=0 or rows[i].q/baseline<threshold:return 0
+    move=rows[-1].c-rows[-3].o
+    return 1 if move>0 else -1 if move<0 else 0
+
+
+def futures_rvol(one,begin,cut):
+    """Universe baseline, NOT the availability-matched baseline."""
+    out=[];eligible=0
+    for i in range(22,len(one.b)):
+        t=one.t[i]
+        if not begin<t<cut or one.run[i-22]<23:continue
+        rows=one.b[i-22:i+1]
+        if any(not 0<b.receipt-b.close<=15000 for b in rows):continue
+        decision=max(b.receipt for b in rows)
+        if not begin<decision<cut:continue
+        eligible+=1
+        direction=rvol_pulse(rows)
+        if direction:out.append((decision,direction))
+    return out,eligible
+
+
+def rvol_matched_report(data,groups,crypto,cut):
+    """Exact 1m entry-time peer, before-outcome match on past liquidity,
+    volatility and trend. Only universe baseline; paired comparison requires
+    common Spot availability. Reused controls and time clustering are descriptive.
+    """
+    from statistics import median,mean
+    from math import log
+    from functools import lru_cache
+    @lru_cache(maxsize=8)
+    def minute_features(t):
+        features={}
+        for s in crypto & data.keys():
+            one=data[s];i=one.idx.get(t)
+            if i is None or i<22 or one.run[i-22]<23:continue
+            rows=one.b[i-22:i+1]
+            if any(not 0<b.receipt-b.close<=15000 for b in rows):continue
+            hist=rows[:20];q=median(b.q for b in hist)
+            vol=mean((b.h-b.l)/b.c for b in hist)
+            if q<=0 or vol<=0:continue
+            features[s]=(max(b.receipt for b in rows),log(q),log(vol),hist[-1].c>=hist[0].o,rvol_pulse(rows))
+        return features
+    all_rows=[]; counts=Counter()
+    for (_,_,name),items in groups.items():
+        if name!="RVOL_FUTURES_UNIVERSE_BASE":continue
+        for s,decision,d,_ in sorted(items,key=lambda x:(x[1],x[0])):
+            t=decision//M*M-1
+            feats=minute_features(t);x=feats.get(s);counts["signals"]+=1
+            if not x:continue
+            options=[(abs(v[1]-x[1])+abs(v[2]-x[2]),peer)
+                     for peer,v in feats.items() if peer!=s and v[0]<=decision and v[4]==0 and v[3]==x[3]
+                     and abs(v[1]-x[1])<=log(2) and abs(v[2]-x[2])<=log(2)]
+            if not options:continue
+            c=min(options)[1];counts["matched"]+=1
+            anchor=(decision//M+1)*M
+            all_rows.append((s,c,anchor,1 if d=="LONG" else -1))
+    stats=[]
+    for h in (5,15,30,60,120):
+        for side in (1,-1):
+            vals=[];last={};blocks=set();peers=set()
+            for s,c,a,d in all_rows:
+                if d!=side or a<last.get(s,0):continue
+                p=data[s].path(a,h);q=data[c].path(a,h)
+                if not p or not q or max(b.receipt for b in p+q)>cut:continue
+                a_ret=100*d*(p[-1].c/p[0].o-1);c_ret=100*d*(q[-1].c/q[0].o-1)
+                vals.append((a_ret,c_ret));last[s]=a+h*M;blocks.add(a//(240*M));peers.add(c)
+            if vals:
+                n=len(vals);g=mean(a for a,b in vals);control=mean(b for a,b in vals)
+                stats.append(dict(horizon=h,direction="LONG" if side==1 else "SHORT",n=n,blocks4h=len(blocks),peerSymbols=len(peers),
+                                  gross=g,controlGross=control,excess=g-control,net010=g-.10,net020=g-.20,
+                                  winGross=sum(a>0 for a,b in vals)/n,falsePositiveNet020=sum(a<=.20 for a,b in vals)/n))
+    return {"method":"same entry timestamp, non-trigger peer; prior 20 bars median quote and mean range within factor 2, prior trend sign equal; closest log distance; peer receipts <= signal decision",
+            "counts":dict(counts),"rows":stats,"limitations":"HOLD only; same-period exploratory; controls may be reused; no independent confidence interval, no paired-Spot cohort matched result yet"}
+
+
+def paired_rvol(one,spot,begin,cut):
+    """Same 23 contiguous final bars on each market; entry after both receipts.
+    Previous 20 closed quote-volume median per bar, 2.4x then 2 x 1.8x.
+    Exact common universe; no zero imputation, backfilled receipt or identity claim.
+    """
+    groups=defaultdict(list);eligible=0
+    for t in spot.t:
+        if not begin<t<cut:continue
+        fi=one.idx.get(t);si=spot.idx[t]
+        if fi is None or min(fi,si)<22:continue
+        f=one.b[fi-22:fi+1];s=spot.b[si-22:si+1]
+        if one.run[fi-22]<23 or spot.run[si-22]<23:continue
+        if any(not 0<b.receipt-b.close<=15000 for b in f+s):continue
+        decision=max(b.receipt for b in f+s)
+        if not begin<decision<cut:continue
+        eligible+=1
+        a,b=rvol_pulse(f),rvol_pulse(s)
+        def add(name,d):groups[name].append((decision,d))
+        if a:
+            add("PAIR_RVOL_FUTURES_BASE",a)
+            add("PAIR_RVOL_BOTH_ALIGNED" if b==a else "PAIR_RVOL_BOTH_OPPOSED" if b==-a else "PAIR_RVOL_NO_SPOT_PULSE",a)
+            fd=sum(2*r.buy-r.q for r in f[-3:]);sd=sum(2*r.buy-r.q for r in s[-3:])
+            if fd and sd:add("PAIR_RVOL_FLOW_ALIGNED" if fd*sd>0 else "PAIR_RVOL_FLOW_OPPOSED",a)
+        if b:add("PAIR_RVOL_SPOT_ONLY",b)
+    return groups,eligible
+
+
 def mtf_office(z,data,dbpath,lower,cut,*,read_seconds=120):
     """One pass per symbol. Same archive cutoff, bounded read-only supplement.
     Return cohorts for the existing shared price-path cache, not a second replay.
@@ -487,7 +593,7 @@ def mtf_office(z,data,dbpath,lower,cut,*,read_seconds=120):
     import numpy as np
     from move_path import classify
     groups=defaultdict(list);coverage=Counter();volume=defaultdict(lambda:[0,0.,0,0.,0.])
-    errors=Counter();db=None
+    errors=Counter();db=None;paired_coverage={};paired_counts=Counter()
     # Stable archive instrument classification (not inferred from ticker name).
     crypto=set()
     for r in records(z,"technical") if "detail/technical.csv" in z.namelist() else ():
@@ -512,6 +618,19 @@ def mtf_office(z,data,dbpath,lower,cut,*,read_seconds=120):
             one=data[s]
             if not one.b:continue
             coverage["symbols"]+=1
+            all_futures,n=futures_rvol(one,begin,cut)
+            coverage["futures_rvol_windows"]+=n
+            for t,d in all_futures:add(s,t,d,"RVOL_FUTURES_UNIVERSE_BASE")
+            paired_counts["RVOL_FUTURES_UNIVERSE_BASE"]+=len(all_futures)
+            if db is not None and time.monotonic()<deadline:
+                try:
+                    spot=mtf_native(db,s,1,max(one.t[0],begin-23*M),cut,kind="spot_kline_1m")
+                    cohorts,eligible=paired_rvol(one,spot,begin,cut)
+                    paired_coverage[s]={"spotBars":len(spot.b),"futuresBars":len(one.b),"pairedWindows":eligible}
+                    for name,items in cohorts.items():
+                        for t,d in items:add(s,t,d,name)
+                        paired_counts[name]+=len(items)
+                except sqlite3.Error as exc:errors["paired:"+type(exc).__name__]+=1
             series={1:one};start=max(begin,one.t[0])
             for m in (5,15,60):
                 # Native archive priority; fill absent history by whole 1m
@@ -606,10 +725,15 @@ def mtf_office(z,data,dbpath,lower,cut,*,read_seconds=120):
         if db is not None:db.close()
     # A single budget can expire; mark incomplete coverage, never report zero
     # as complete absence. No main writes, no external feeds.
+    rvol_control=rvol_matched_report(data,groups,crypto,cut)
     report=dict(schema=MTF_VERSION,snapshotMs=cut,lowerExclusiveMs=begin,
                 status="evaluated" if groups else "no_observed",
                 dataSource="DETAIL+bounded_live_readonly" if dbpath else "DETAIL_ONLY",
                 supplementStatus=("partial" if errors or time.monotonic()>=deadline else "read_attempted") if dbpath else "unavailable",
+                pairedRvol={"status":"exploratory" if any(v["pairedWindows"] for v in paired_coverage.values()) else "DATA_UNAVAILABLE",
+                            "definition":"1m quote volume / median previous 20; 2.4 then 1.8, 1.8; direction from 3 bar price change; exact mapping only",
+                            "bySymbol":paired_coverage,"signals":dict(paired_counts),"futuresUniverseWindows":coverage["futures_rvol_windows"],"futuresMatchedControl":rvol_control,
+                            "limitations":"Common available universe, same futures exit paths, exact-time broad-market HOLD comparator only; no matched regime/independent validation; OI/funding conditional tests not performed."},
                 coverage=dict(coverage),readErrors=dict(errors),cryptoMetadataSymbols=len(crypto),
                 volumeRsi=[dict(tf=m,band=b,phase=p,n=v[0],meanRelativeVolume=v[1]/v[0],highVolumeRate=v[2]/v[0],
                                 meanTakerImbalance=v[3]/v[4] if v[4] else None)

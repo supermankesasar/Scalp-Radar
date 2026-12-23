@@ -1,3 +1,6 @@
+## Latest market data audit (23 Dec 2026)
+[Spot/Futures collector and RVOL audit](MARKET_DATA_2026-12-23.md). Trial-only automatic coverage/replay update; isolated main patch requires separate validation and explicit maintenance. No formula promotion.
+
 ## Latest follow-up audit (21 Dec 2026)
 [Audit cd1aab4](AUDIT_CD1AAB4_2026-12-21.md). Release `4f9c7e5` verified in GitHub-tested live trial channel (57 local tests, CI success). Original/inverse and LONG/SHORT split, raw same-bar audit, strict common denominator, reduced representative BY (0 passes), archive receipt cadence identified. Auto companion adds read-only bounded spot projection to RESEARCH-BATCH.zip, original DETAIL unchanged. Main/database/R8 frozen unaffected. P2 design only. PC must confirm active commit and finished batch; spot data and edge still unverified, no promotion. Research scripts are reproducible offline; only allowlisted office_batch hot-loads.
 
