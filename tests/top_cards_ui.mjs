@@ -5,7 +5,7 @@ import vm from 'node:vm';
 const js=readFileSync(new URL('../ui.js',import.meta.url),'utf8');
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 class Node {
- constructor(tag){Object.assign(this,{tag,children:[],attrs:{},textContent:''})}
+ constructor(tag){Object.assign(this,{tag,children:[],attrs:{},dataset:{},textContent:''})}
  append(...nodes){this.children.push(...nodes)}
  replaceChildren(){this.children=[]}
  setAttribute(k,v){this.attrs[k]=v}
@@ -16,6 +16,7 @@ const opened=[];
 const sandbox={document:{getElementById:id=>nodes[id],createElement:tag=>new Node(tag),
  createDocumentFragment:()=>new Node('fragment')},openDetail:symbol=>opened.push(symbol)};
 vm.runInNewContext(js.slice(0,js.indexOf('function err('))+
+ js.slice(js.indexOf('let largeTradeBusy='),js.indexOf('function hotMovers'))+
  js.slice(js.indexOf('function renderTop('),js.indexOf('async function connectLocalEvents')),sandbox);
 
 const now=Date.now();
@@ -43,6 +44,8 @@ assert.equal(cards[0].type,'button');
 assert.match(cards[0].attrs['aria-label'],/AAAUSDT/);
 assert.match(cards[0].className,/live-card rise status-stale/);
 assert.match(cards[1].className,/live-card fall status-stale/);
+assert.equal(cards[0].children[4].dataset.tapeSymbol,'AAAUSDT');
+assert.match(cards[0].children[4].children[0].textContent,/Menunggu data/);
 assert.equal(cards[0].children[1].children[0].children[1].textContent,'89');
 assert.match(cards[0].children[1].children[1].children[1].className,/down/);
 assert.equal(cards[0].children[1].children[1].children[1].textContent,'-0.23%');
