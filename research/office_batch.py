@@ -563,6 +563,74 @@ def export_spot_companion(dbpath,outdir,stem,manifest,detail_hash,*,scan_limit=1
     return report
 
 
+def mtf_metrics(gross,syms,anchors,h,ctrl,ix=None):
+    """Closed-position equal isolated symbol sleeve stress metrics, not account P&L."""
+    if ix is None:ix=choose_nonoverlap(syms,anchors,np.isfinite(gross),h)
+    result={"signals":len(gross),"eligible":int(np.isfinite(gross).sum()),"n":len(ix)}
+    if not len(ix):return result
+    x=gross[ix].astype(float); ids=syms[ix]; times=anchors[ix]
+    total=np.bincount(ids,weights=x)
+    top=sorted(set(ids),key=lambda i:(-total[i],i))[:3]
+    trim=~np.isin(ids,top)
+    result.update(gross=float(x.mean()),gross_win=float(np.mean(x>0)),n_after3=int(trim.sum()),
+                  symbols=len(set(ids)),blocks4h=len(set(times//(240*M))),
+                  gross_after3=float(x[trim].mean()) if trim.any() else None)
+    ok=np.isfinite(ctrl[ix]);result["market_n"]=int(ok.sum())
+    result["excess_vs_market_hold"]=float(np.mean(x[ok]-ctrl[ix][ok])) if ok.any() else None
+    for cost,tag in ((.10,"010"),(.20,"020"),(.30,"030")):
+        net=x-cost
+        result["net_roe10_"+tag]=float(10*net.mean())
+        result["net_win_"+tag]=float(np.mean(net>0))
+        loss=-net[net<0].sum()
+        result["pf_"+tag]=float(net[net>0].sum()/loss) if loss>0 else None
+        result["net_after3_roe10_"+tag]=float(10*net[trim].mean()) if trim.any() else None
+    # 10% margin in a 10x position = 1x exposure of each independent
+    # sleeve. Full-horizon non-overlap, closed-return drawdown only.
+    dd=0.
+    for sleeve in np.split(x,np.flatnonzero(np.diff(ids))+1):
+        r=(sleeve-.20)/100.
+        equity=np.r_[1.,np.cumprod(np.maximum(0.,1+r))]
+        dd=max(dd,float(100*np.max(1-equity/np.maximum.accumulate(equity))))
+    result["worst_symbol_sleeve_closed_dd020_pct"]=dd
+    return result
+
+
+def write_mtf_scorecard(path,groups,arr,me,ma,state,ordered,offsets,sid,market,start):
+    """Uses exactly the same already computed full exit grid and entry paths.
+    Compact comparison for all horizons; keep the detailed legacy grid intact.
+    """
+    fields=["rule","original","direction","orientation","delay","horizon","exit",
+            "signals","eligible","n","n_after3","symbols","blocks4h","gross","gross_win",
+            "gross_after3","market_n","excess_vs_market_hold","mfe","mae","ambiguous",
+            "worst_symbol_sleeve_closed_dd020_pct"]+[prefix+tag for tag in ("010","020","030") for prefix in ("net_roe10_","net_win_","pf_","net_after3_roe10_")]
+    count=0
+    # Compare hold, existing TP ladder at 1.5% stop plus trails, without
+    # inflating the legacy multi-delay/parameter/regime grid.
+    policies=[(i,n) for i,n in enumerate(NAMES[:BASE]) if n=="HOLD" or n.endswith("_SL1.5") or n.startswith("TRAIL")]
+    with path.open("x",newline="",encoding="utf8") as f:
+        w=csv.DictWriter(f,fields);w.writeheader()
+        for (_,_,rule),items in sorted(groups.items()):
+            for original,oi in (("LONG",0),("SHORT",1)):
+                rows=[r for r in items if r[2]==original]
+                if not rows:continue
+                syms=np.asarray([sid[r[0]] for r in rows]);a=np.asarray([(r[1]//M+1)*M for r in rows],dtype=np.int64)
+                loc=np.asarray([offsets[r[0]]+np.searchsorted(ordered[r[0]],t) for r,t in zip(rows,a)])
+                for orientation,si in (("ORIGINAL",oi),("INVERSE",1-oi)):
+                    for hi,h in enumerate(H):
+                        ctrl=(1 if si==0 else -1)*market[(a-start)//M,hi]
+                        valid=np.isfinite(arr[loc,si,hi,0])
+                        keep=choose_nonoverlap(syms,a,valid,int(h))
+                        for pi,policy in policies:
+                            # Market HOLD benchmark is only like-for-like for HOLD.
+                            stats=mtf_metrics(arr[loc,si,hi,pi],syms,a,int(h),ctrl if policy=="HOLD" else np.full(len(a),np.nan),ix=keep)
+                            if len(keep):
+                                stats.update(mfe=float(me[loc[keep],si,hi].mean()),mae=float(ma[loc[keep],si,hi].mean()),
+                                             ambiguous=float(np.mean(state[loc[keep],si,hi,pi]==4)))
+                            w.writerow(dict(rule=rule,original=original,direction=("LONG","SHORT")[si],
+                                            orientation=orientation,delay=0,horizon=int(h),exit=policy,**stats));count+=1
+    return count
+
+
 def run(source, outdir, lower, regimes=False):
     t0=time.monotonic(); source=Path(source)
     with zipfile.ZipFile(source) as z:
@@ -570,6 +638,15 @@ def run(source, outdir, lower, regimes=False):
         data=load_series(z,"1m",M); groups,rejected=lg.signals(z);extra_signals(z,groups,rejected)
         sections=list(manifest["sections"]);meta_counts=r08_meta_gate(z,groups,rejected)
         pipeline=pipeline_audit(z,outdir,source.stem)
+        # Existing live trial owns this one batch; no other worker/collector.
+        try:
+            mtf,mtf_report=lg.mtf_office(z,data,local_spot_db(outdir),lower,asof)
+        except (OSError,ValueError,RuntimeError,KeyError) as exc:
+            mtf={};mtf_report={"schema":lg.MTF_VERSION,"status":"failed","error":str(exc)[:240],"snapshotMs":asof}
+        mtf_path=outdir/(source.stem+"-mtf-status.json")
+        mtf_report["scorecardStatus"]="pending" if mtf else "unavailable"
+        mtf_path.write_text(json.dumps(mtf_report,indent=2),encoding="utf8")
+        print("MTF",mtf_report["status"],"groups",len(mtf),flush=True)
     # Only an installed trial sees the live DB; cloud replays remain archive-only.
     spot_db=local_spot_db(outdir)
     if spot_db is not None:
@@ -595,12 +672,14 @@ def run(source, outdir, lower, regimes=False):
             for item in items:by[regime(item[1])].append(item)
             for r,v in by.items():groups[(k[0],k[1],k[2]+"|REGIME="+r)]=v
     print(source.name, "loaded",len(data), "symbols",sum(len(v) for v in groups.values()), "signals",len(groups),"groups",flush=True)
-    if not groups:return
+    if not groups and not mtf:return
     symbols=sorted(data); sid={s:i for i,s in enumerate(symbols)}
     requested=defaultdict(set)
     for v in groups.values():
         for s,t,*_ in v:
             for d in DELAYS:requested[s].add((t//M+1+d)*M)
+    for v in mtf.values():
+        for s,t,*_ in v:requested[s].add((t//M+1)*M)
     start=min(min(a) for a in requested.values()); stop=max(max(a) for a in requested.values())
     market,market_n=broad_market(data,start,stop,asof)
     # One price-path cache per period, not one replay per rule.
@@ -653,8 +732,15 @@ def run(source, outdir, lower, regimes=False):
                                         if s["gross"]>0:counts["positive_gross"]+=1
                                     writer.writerow(dict(experiment_track=("challenger_raw_ohlcv" if origin=="challenger_ohlcv" else "challenger_recorded_subset" if origin=="challenger_recorded_gate" else "raw_volatility" if origin=="volatility_1m" else "recorded_replay"),return_basis=RETURN_BASIS,source=origin,version=version,rule=rule,original=original,direction=("LONG","SHORT")[side],orientation=orient,delay=delay,horizon=h,exit=name,**s))
             f.flush()
+        if mtf:
+            try:
+                mtf_report["scorecardRows"]=write_mtf_scorecard(outdir/(source.stem+"-mtf-scorecard.csv"),mtf,arr,me,ma,state,ordered,offsets,sid,market,start)
+                mtf_report["scorecardStatus"]="evaluated"
+            except (OSError,ValueError,RuntimeError,KeyError) as exc:
+                mtf_report["scorecardStatus"]="failed";mtf_report["error"]=str(exc)[:240]
+            mtf_path.write_text(json.dumps(mtf_report,indent=2),encoding="utf8")
         del arr,me,ma,state
-    report=dict(schema=GRID_VERSION,pipelineAudit=pipeline["status"],costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
+    report=dict(schema=GRID_VERSION,mtf=mtf_report,pipelineAudit=pipeline["status"],costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
                 seconds=round(time.monotonic()-t0,2),pathCacheBytes=cache_bytes,uniqueEntryPaths=total,symbols=len(data),signals=sum(len(v) for v in groups.values()),formulaGroups=len(groups),grid=dict(counts),rejected=dict(rejected),sections=sections,
                 policyNames=NAMES,horizons=H.tolist(),delays=DELAYS,targetsPct=TPS,stopsPct=SLS,regimeStrata=regimes,notes=["All results discovery; no calibrated win probability. Challenger raw OHLCV proxies are not exact Gemini formulas or live-forward evidence. Spot/OI/book/funding not imputed. C5 is recorded-subset meta gate.",
                 "Gross returns only, no simulated cost. Same-symbol horizon non-overlap; exclude top 3 contributing symbols by gross contribution.",

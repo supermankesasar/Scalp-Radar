@@ -317,4 +317,311 @@ def main():
         time.sleep(a.poll_seconds)
 
 
+# Integrated OFFICE multi-timeframe shadow study. This is an allowlisted
+# trial module; never used by the collector or the production signal engine.
+MTF_VERSION = "office-mtf-v1"
+MTF_ORIGIN = "mtf_shadow"
+
+
+def mtf_aggregate(series, minutes):
+    """Only complete UTC buckets; preserve latest actual input receipt."""
+    from research.shadow_replay import Series, Bar
+    step=minutes*M
+    buckets=defaultdict(list)
+    for b in series.b:
+        buckets[(b.close//step+1)*step-1].append(b)
+    return Series([Bar(t,max(x.receipt for x in v),v[0].o,max(x.h for x in v),
+                       min(x.l for x in v),v[-1].c,sum(x.q for x in v),sum(x.buy for x in v))
+                   for t,v in buckets.items()
+                   if len(v)==minutes and v[0].close==t-(minutes-1)*M and v[-1].close==t],
+                  step)
+
+
+def mtf_decode(payload):
+    import zlib
+    try:
+        if isinstance(payload,(bytes,bytearray)):
+            if not payload.lstrip().startswith((b"{",b"[")):
+                d=zlib.decompressobj()
+                payload=d.decompress(payload,1_048_577)
+                if not d.eof or len(payload)>1_048_576:return None
+        x=json.loads(payload)
+        return json.loads(x) if isinstance(x,str) else x
+    except (ValueError,TypeError,UnicodeError,zlib.error,RecursionError):return None
+
+
+def mtf_number(value):
+    try:
+        x=float(value)
+        return x if math.isfinite(x) else float("nan")
+    except (ValueError,TypeError,OverflowError):return float("nan")
+
+
+def mtf_native(db,symbol,minutes,start,cut):
+    from research.shadow_replay import Series, Bar
+    step=minutes*M
+    rows=[]
+    for t,receipt,p in db.execute("""SELECT source_ts,received_at,payload FROM market_observations
+        WHERE kind=? AND symbol=? AND source_ts>=? AND source_ts<? AND received_at<=?
+        ORDER BY source_ts""",(f"kline_{'1h' if minutes==60 else str(minutes)+'m'}",symbol,start,cut,cut)):
+        x=mtf_decode(p)
+        if not isinstance(x,list) or len(x)<11:continue
+        try:
+            o,h,l,c,q,buy=(float(x[i]) for i in (1,2,3,4,7,10))
+            if int(x[6])!=t or int(x[0])!=t-step+1 or (t+1)%step or receipt<=t:continue
+            if all(map(math.isfinite,(o,h,l,c,q,buy))) and 0<l<=min(o,c)<=max(o,c)<=h and 0<=buy<=q:
+                rows.append(Bar(t,receipt,o,h,l,c,q,buy))
+        except (ValueError,TypeError,OverflowError):continue
+    return Series(rows,step)
+
+
+def mtf_indicators(series):
+    """SMA-seeded EMA, Wilder RSI14; reset at gaps; receipt-gated warmup."""
+    import numpy as np
+    from types import SimpleNamespace
+    b=series.b; n=len(b)
+    t=np.asarray(series.t,dtype=np.int64)
+    r=np.asarray([x.receipt for x in b],dtype=np.int64)
+    v=np.asarray([(x.o,x.h,x.l,x.c,x.q,x.buy) for x in b],dtype=float).reshape(-1,6)
+    o,h,l,c,q,buy=v.T
+    keys=("rsi","rv","atr","line","hist","slope","hd","alt_hist")
+    a={k:np.full(n,np.nan) for k in keys}
+    ready=np.zeros(n,dtype=np.int64)
+    warm=np.zeros(n,dtype=bool)
+    boundaries=np.r_[0,np.flatnonzero(np.diff(t)!=series.step)+1,n]
+    def ema(x,k,wilder=False):
+        y=np.full(len(x),np.nan);acc=0.;count=0;state=0.;w=1/k if wilder else 2/(k+1)
+        for i,value in enumerate(x):
+            if not math.isfinite(value):count=0;acc=0.;continue
+            count+=1
+            if count<=k:
+                acc+=value
+                if count==k:state=acc/k;y[i]=state
+            else:
+                state+=(value-state)*w;y[i]=state
+        return y
+    for lo,hi in zip(boundaries[:-1],boundaries[1:]):
+        if hi<=lo:continue
+        p=c[lo:hi]; qv=q[lo:hi]; d=np.r_[np.nan,np.diff(p)]
+        gain=ema(np.maximum(d,0),14,True);loss=ema(np.maximum(-d,0),14,True)
+        a["rsi"][lo:hi]=np.divide(100*gain,gain+loss,out=np.full(len(p),np.nan),where=gain+loss>0)
+        line=ema(p,5)-ema(p,13);hist=line-ema(line,4)
+        alt=ema(p,12)-ema(p,26);alt=alt-ema(alt,9)
+        for k,y in (("line",line),("hist",hist),("slope",np.r_[np.nan,np.diff(line)]),
+                    ("hd",np.r_[np.nan,np.diff(hist)]),("alt_hist",alt)):a[k][lo:hi]=y
+        tr=np.maximum(h[lo:hi]-l[lo:hi],np.maximum(abs(h[lo:hi]-np.r_[p[0],p[:-1]]),abs(l[lo:hi]-np.r_[p[0],p[:-1]])))
+        a["atr"][lo+1:hi]=ema(tr,14,True)[:-1]
+        if hi-lo>20:
+            med=np.median(np.lib.stride_tricks.sliding_window_view(qv,20),axis=1)[:-1]
+            a["rv"][lo+20:hi]=np.divide(qv[20:],med,out=np.full(len(med),np.nan),where=med>0)
+        ready[lo:hi]=np.maximum.accumulate(r[lo:hi])
+        if hi-lo>=35:warm[lo+34:hi]=True
+    live=warm&(ready==r)&(r>t)&(r-t<=M)
+    flow=np.divide(2*buy-q,q,out=np.full(n,np.nan),where=q>0)
+    return SimpleNamespace(t=t,r=r,ready=ready,warm=warm,live=live,o=o,h=h,l=l,c=c,q=q,flow=flow,
+                           ret=100*(c/o-1),**a)
+
+
+def mtf_context(x,decision,minutes):
+    """Latest completed, actually received context. Never use stale/future HTF."""
+    import numpy as np
+    # ready is monotonic within segments, not necessarily across a gap. Search
+    # by close time, then check every required receipt through the warmup.
+    j=int(np.searchsorted(x.t,decision,side="left"))-1
+    while j>=0 and x.ready[j]>decision:j-=1
+    if j<0 or not x.warm[j] or decision-x.t[j]>(minutes+2)*M:return None
+    if not np.isfinite([x.slope[j],x.rsi[j]]).all():return None
+    return j
+
+
+def mtf_zone(rsi,direction):
+    if direction==1:
+        return "5_20" if 5<=rsi<=20 else "20_30" if 20<rsi<=30 else None
+    return "82_99" if 82<=rsi<=99 else "70_80" if 70<=rsi<=80 else None
+
+
+def mtf_thresholds(turn,major):
+    fixed=100000. if major else 10000.
+    raw=(.0005*turn,.002*turn)
+    return {"RAW_DYNAMIC":raw,"FIXED_USD":(fixed,5*fixed),
+            "BOUNDED":(min(fixed,max(fixed/10,raw[0])),min(5*fixed,max(fixed/2,raw[1])))}
+
+
+def mtf_micro(db,symbol,start,cut,one):
+    """Use original stored maxima, not total candle volume as a whale trade."""
+    import bisect
+    tech=[]
+    for t,r,p in db.execute("""SELECT candle_time,recorded_at,payload FROM research_snapshots
+        WHERE symbol=? AND candle_time>=? AND candle_time<? AND recorded_at<=?""",
+                             (symbol,start-15*M,cut,cut)):
+        x=mtf_decode(p)
+        if isinstance(x,dict):
+            turn=mtf_number(x.get("turnover24h"))
+            if t<r and turn>0:tech.append((r,turn))
+    tech.sort(); times=[x[0] for x in tech]
+    result={}
+    counts=Counter()
+    for t,r,p in db.execute("""SELECT candle_time,observed_at,payload FROM ws_minute_snapshots
+        WHERE symbol=? AND candle_time>=? AND candle_time<? AND observed_at<=?""",(symbol,start,cut,cut)):
+        counts["micro_rows"]+=1
+        i=one.idx.get(t);x=mtf_decode(p)
+        if i is None or not isinstance(x,dict) or not isinstance(x.get("micro"),dict):continue
+        x=x["micro"];b=one.b[i]
+        buy,sell,quote,cvd=(mtf_number(x.get(k)) for k in ("bigBuy","bigSell","tradeQuote","cvdQuote"))
+        if not (0<r-t<=M and 0<b.receipt-t<=M and max(r,b.receipt)<=cut and b.q>0):continue
+        if not (all(map(math.isfinite,(buy,sell,quote,cvd))) and min(buy,sell)>=0 and quote>0 and
+                max(buy,sell)<=quote*1.02 and abs(cvd)<=quote*1.02 and abs(b.q-quote)<=.02*b.q):continue
+        counts["micro_quote_time_valid"]+=1
+        j=bisect.bisect_left(times,t-M+1)-1
+        if j<0 or t-M+1-times[j]>10*M:continue
+        result[t]=(max(r,b.receipt),buy,sell,cvd,tech[j][1])
+        counts["micro_with_prior_turnover"]+=1
+    return result,counts
+
+
+def mtf_office(z,data,dbpath,lower,cut,*,read_seconds=120):
+    """One pass per symbol. Same archive cutoff, bounded read-only supplement.
+    Return cohorts for the existing shared price-path cache, not a second replay.
+    """
+    import sqlite3
+    import numpy as np
+    from move_path import classify
+    groups=defaultdict(list);coverage=Counter();volume=defaultdict(lambda:[0,0.,0,0.,0.])
+    errors=Counter();db=None
+    # Stable archive instrument classification (not inferred from ticker name).
+    crypto=set()
+    for r in records(z,"technical") if "detail/technical.csv" in z.namelist() else ():
+        if classify(r.get("symbol"),r.get("contractType"),r.get("underlyingType"))=="CRYPTO":crypto.add(r["symbol"])
+    frames={m:load_series(z,tag,m*M) if "detail/candles_"+tag+".csv" in z.namelist() else {}
+            for m,tag in ((5,"5m"),(15,"15m"),(60,"1h"))}
+    deadline=time.monotonic()+read_seconds
+    if dbpath:
+        try:
+            db=sqlite3.connect(Path(dbpath).resolve().as_uri()+"?mode=ro",uri=True,timeout=1.)
+            db.execute("PRAGMA query_only=ON")
+            db.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
+        except sqlite3.Error as exc:
+            errors["db_open:"+type(exc).__name__]+=1
+            if db:db.close()
+            db=None
+    begin=max(lower,cut-24*60*M)
+    def add(s,t,side,name):
+        if begin<t<cut:groups[(MTF_ORIGIN,MTF_VERSION,name)].append((s,int(t),"LONG" if side==1 else "SHORT",None))
+    try:
+        for s in sorted(crypto & data.keys()):
+            one=data[s]
+            if not one.b:continue
+            coverage["symbols"]+=1
+            series={1:one};start=max(begin,one.t[0])
+            for m in (5,15,60):
+                # Native archive priority; fill absent history by whole 1m
+                # buckets. Never overwrite observed native receipt with backfill.
+                combined={b.close:b for b in mtf_aggregate(one,m).b}
+                native=frames[m].get(s)
+                if native is not None:combined.update((b.close,b) for b in native.b if b.receipt<=cut)
+                if db is not None and time.monotonic()<deadline:
+                    try:
+                        native=mtf_native(db,s,m,start-96*60*M if m==60 else start-24*60*M,cut)
+                        coverage[f"native_db_{m}m"]+=len(native.b)
+                        for b in native.b:combined[b.close]=b
+                    except sqlite3.Error as exc:errors[f"native_{m}m:"+type(exc).__name__]+=1
+                from research.shadow_replay import Series
+                series[m]=Series([b for b in combined.values() if b.receipt<=cut and b.close<cut],m*M)
+                coverage[f"bars_{m}m"]+=len(series[m].b)
+            x={m:mtf_indicators(a) for m,a in series.items()}
+            for m,a in x.items():
+                eligible=a.live&(a.r>begin)&(a.r<cut)
+                coverage[f"fresh_warm_{m}m"]+=int(eligible.sum())
+                for j in np.flatnonzero(eligible & np.isfinite(a.rv) & np.isfinite(a.rsi)):
+                    for side in (1,-1):
+                        band=mtf_zone(a.rsi[j],side)
+                        if band:
+                            phase="TURN_BACK" if (a.rsi[j]-a.rsi[j-1])*side>0 else "DEEPER_OR_FLAT"
+                            row=volume[(m,band,phase)]
+                            row[0]+=1;row[1]+=float(a.rv[j]);row[2]+=int(a.rv[j]>=2);row[3]+=float(a.flow[j]) if np.isfinite(a.flow[j]) else 0.;row[4]+=int(np.isfinite(a.flow[j]))
+                        if a.rv[j]>=2 and a.atr[j]>0 and side*a.flow[j]>=.2:
+                            if abs(a.c[j]-a.o[j])<=.2*a.atr[j] and m in (15,60):
+                                add(s,a.r[j],side,f"VOLUME_ABSORPTION_PROXY_{m}M")
+                            if side*(a.c[j]-a.o[j])>=.5*a.atr[j]:
+                                add(s,a.r[j],side,f"PRICE_WITH_VOLUME_{m}M")
+                if m not in (1,5) or len(a.t)<35:continue
+                for side in (1,-1):
+                    h=a.hist;hd=a.hd
+                    cross=(side*h>0)&(side*np.r_[np.nan,h[:-1]]<=0)
+                    turn=(side*h<0)&(side*hd>0)&(side*np.r_[np.nan,hd[:-1]]<=0)
+                    weak=(side*h<0)&(side*hd>0)&(side*np.r_[np.nan,hd[:-1]]>0)&(side*np.r_[np.nan,np.nan,hd[:-2]][:len(h)]<=0)
+                    alt=(side*a.alt_hist>0)&(side*np.r_[np.nan,a.alt_hist[:-1]]<=0)
+                    for mode,mask in (("CROSS_5_13_4",cross),("HIST_TURN",turn),("WEAKEN_2",weak),("CROSS_12_26_9",alt)):
+                        for j in np.flatnonzero(eligible&mask):
+                            t=int(a.r[j]);base=f"MACD_{m}M_{mode}"
+                            # 5m triggers are evaluated at next 1m executable open too.
+                            add(s,t,side,base+"_UNGATED")
+                            ctx={k:mtf_context(x[k],t,k) for k in (5,15,60)}
+                            for k in (15,60):
+                                i=ctx[k]
+                                if i is not None and side*x[k].slope[i]>0:add(s,t,side,base+f"_ALIGN_{k}M")
+                            i15,i60=ctx[15],ctx[60]
+                            if i15 is None or i60 is None:continue
+                            aligned=side*x[15].slope[i15]>0 and side*x[60].slope[i60]>0
+                            against=side*x[15].slope[i15]<0 and side*x[60].slope[i60]<0
+                            if aligned:
+                                add(s,t,side,base+"_ALIGN_BOTH")
+                                if ctx[5] is not None and side*x[5].slope[ctx[5]]>0:add(s,t,side,base+"_ALIGN_BOTH_5M")
+                            for band in ("5_20","20_30","70_80","82_99"):
+                                # RSI sources remain distinct; the local extreme
+                                # within last five bars is known at trigger time.
+                                local=any(mtf_zone(v,side)==band for v in a.rsi[max(0,j-4):j+1])
+                                high=any(mtf_zone(x[k].rsi[ctx[k]],side)==band for k in (15,60))
+                                if aligned and local:add(s,t,side,base+"_ALIGN_RSI_ENTRY_"+band)
+                                if against and high:add(s,t,side,base+"_COUNTER_RSI_HTF_"+band)
+            if db is None or time.monotonic()>=deadline:continue
+            try:micro,c=mtf_micro(db,s,start,cut,one);coverage.update(c);coverage["micro_symbols_read"]+=1
+            except sqlite3.Error as exc:errors["micro:"+type(exc).__name__]+=1;continue
+            for m in (1,5,15,60):
+                a=x[m]
+                for j in np.flatnonzero(a.live & (a.r>begin) & (a.r<cut)):
+                    t=a.t[j];slots=[micro.get(int(t)-k*M) for k in range(m)]
+                    if any(v is None for v in slots):continue
+                    received=max(int(a.r[j]),*(v[0] for v in slots))
+                    if received>=cut or received-t>M:continue
+                    coverage[f"micro_complete_{m}m"]+=1
+                    side=1 if max(v[1] for v in slots)>max(v[2] for v in slots) else -1
+                    if max(v[1] for v in slots)==max(v[2] for v in slots):continue
+                    net=sum(v[3] for v in slots)
+                    if side*net<=0:continue
+                    amount=max(v[1] if side==1 else v[2] for v in slots)
+                    for schema,(sh,wh) in mtf_thresholds(slots[-1][4],s in {"BTCUSDT","ETHUSDT","SOLUSDT"}).items():
+                        if amount<sh:continue
+                        tier="WHALE" if amount>=wh else "SHARK"
+                        coverage[f"{m}m_{schema}_{tier}"]+=1
+                        response="WITH" if side*a.ret[j]>=.05 else "AGAINST" if side*a.ret[j]<=-.05 else "FLAT"
+                        add(s,received,side,f"BIG_{m}M_{schema}_{tier}_{response}")
+                        if m not in (1,5) or schema!="BOUNDED":continue
+                        for k in (15,60):
+                            i=mtf_context(x[k],received,k)
+                            if i is None:continue
+                            band=mtf_zone(x[k].rsi[i],-side)
+                            if band:add(s,received,side,f"BIG_{m}M_{tier}_{response}_RSI_{k}M_{band}")
+    finally:
+        if db is not None:db.close()
+    # A single budget can expire; mark incomplete coverage, never report zero
+    # as complete absence. No main writes, no external feeds.
+    report=dict(schema=MTF_VERSION,snapshotMs=cut,lowerExclusiveMs=begin,
+                status="evaluated" if groups else "no_observed",
+                dataSource="DETAIL+bounded_live_readonly" if dbpath else "DETAIL_ONLY",
+                supplementStatus=("partial" if errors or time.monotonic()>=deadline else "read_attempted") if dbpath else "unavailable",
+                coverage=dict(coverage),readErrors=dict(errors),cryptoMetadataSymbols=len(crypto),
+                volumeRsi=[dict(tf=m,band=b,phase=p,n=v[0],meanRelativeVolume=v[1]/v[0],highVolumeRate=v[2]/v[0],
+                                meanTakerImbalance=v[3]/v[4] if v[4] else None)
+                           for (m,b,p),v in sorted(volume.items())],
+                groups={k[2]:len(v) for k,v in groups.items()},
+                unavailable=["iceberg/spoof/TWAP verified identity: tick/depth sequence absent",
+                             "holder share: supply/address ownership absent","independent confirmation; rolling replay overlaps"],
+                notes=["Candle and stored aggressive trade maxima proxies, not trader identity or true capital inflow.",
+                       "MACD direction = line slope. No probability claim. 35 contiguous bars; prior receipts required.",
+                       "Volume = quote turnover relative to prior 20 completed bars; thresholds fixed for this version.",
+                       "Native and reconstructed whole buckets may coexist; DB reads bounded by DETAIL cutoff and receipt; not an atomic historical DB copy."])
+    return groups,report
+
+
 if __name__=="__main__":main()
