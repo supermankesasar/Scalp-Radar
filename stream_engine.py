@@ -4,6 +4,7 @@ Bounded candle cache and minute microstructure aggregates; no SQLite in receive 
 import asyncio
 import json
 import math
+import random
 import threading
 import time
 from collections import Counter, defaultdict, deque
@@ -559,7 +560,8 @@ class StreamEngine:
                     self.connection(connection_kind,group,True,connected_at)
                     with self.lock:self.conn[label]='connected'
                     started=time.monotonic();last_message=started;frames=0
-                    while not self.stop.is_set() and time.monotonic()-started<23*3600:
+                    rotate_after=23*3600-random.uniform(0,300)
+                    while not self.stop.is_set() and time.monotonic()-started<rotate_after:
                         if is_minute:
                             now=ms();cut=close_at(now-14999,60000)
                             if connected_at<=cut-59999 and self.minute_shard_check(label,group,cut,now):
@@ -580,29 +582,32 @@ class StreamEngine:
                 with self.lock:
                     self.conn[label]='disconnected'
                     if kind=='candles' and not self.stop.is_set():self.recovery_needed.update(s.upper() for s in group if s.upper() in self.symbols)
-            await asyncio.sleep(backoff);backoff=min(120,backoff*2)
+            await asyncio.sleep(backoff+random.uniform(0,backoff*.25));backoff=min(120,backoff*2)
     async def run(self,lane=None):
-        tasks=[];current=set();labels=set()
+        tasks={};current=None
         try:
             while not self.stop.is_set():
                 if lane in (None,'minute','five','higher'):self.release_finals()
                 with self.lock:desired=set(self.symbols)
-                if desired!=current:
-                    for t in tasks:t.cancel()
-                    await asyncio.gather(*tasks,return_exceptions=True)
-                    with self.lock:
-                        for label in labels:
-                            self.conn.pop(label,None)
-                            self.shard_health.pop(label,None)
-                            self.shard_reconnect_at.pop(label,None)
+                if desired!=current or any(task.done() for task in tasks.values()):
                     current=desired
-                    groups=[g for g in stream_groups(current) if lane is None or stream_lane(g)==lane] if current else []
-                    labels={g[1]+':'+g[2][0]+(':'+g[3][0].split('@')[-1] if g[1]=='candles' else '') for g in groups}
-                    tasks=[asyncio.create_task(self.session(*g,i*.4)) for i,g in enumerate(groups)]
+                    groups=[(r,k,tuple(g),tuple(st)) for r,k,g,st in stream_groups(current)
+                            if lane is None or stream_lane((r,k,g,st))==lane] if current else []
+                    wanted=set(groups)
+                    removed=[g for g,t in tasks.items() if g not in wanted or t.done()]
+                    old=[tasks.pop(g) for g in removed]
+                    for t in old:t.cancel()
+                    if old:await asyncio.gather(*old,return_exceptions=True)
+                    with self.lock:
+                        for _,kind,g,streams in removed:
+                            label=kind+':'+g[0]+(':'+streams[0].split('@')[-1] if kind=='candles' else '')
+                            self.conn.pop(label,None);self.shard_health.pop(label,None);self.shard_reconnect_at.pop(label,None)
+                    for i,g in enumerate(groups):
+                        if g not in tasks:tasks[g]=asyncio.create_task(self.session(*g,i*.4))
                 await asyncio.sleep(3)
         finally:
-            for t in tasks:t.cancel()
-            await asyncio.gather(*tasks,return_exceptions=True)
+            for t in tasks.values():t.cancel()
+            await asyncio.gather(*tasks.values(),return_exceptions=True)
     def run_forever(self,lane=None):
         try:asyncio.run(self.run(lane))
         except Exception as exc:

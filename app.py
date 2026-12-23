@@ -33,7 +33,7 @@ from spot_flow import SpotFlow
 from live_publish import Publisher
 from adaptive_depth import AdaptiveDepth
 from runtime_r10 import Runtime
-from rest_guard import REST_GUARD
+from rest_guard import REST_GUARD,public_get,shared_rest_status
 from hybrid_trial_status import trial_status
 from candle_recovery import (GRACE_MS, WINDOW as RECOVERY_WINDOW, RecoveryAudit,
                              RecoveryPacer, RepairQueue, repair_window, source_identity, valid_kline)
@@ -56,7 +56,7 @@ if __name__!='__mp_main__':
     R10 = ResearchR10(STORE.path, STORE.lock) if os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
     R11 = RadarR11(STORE.path, STORE.lock, STREAM) if STREAM is not None and os.getenv('SCANNER_R11','0')=='1' else None
     R111 = RadarR111(STORE.path, STORE.lock, STREAM) if R11 is not None and os.getenv('SCANNER_R111','0')=='1' else None
-    SPOT_FLOW=SpotFlow(STREAM) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
+    SPOT_FLOW=SpotFlow(STREAM,ARCHIVE) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
     R12=RadarR12(STORE.path,STORE.lock,STREAM,SPOT_FLOW) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' else None
 else:
     STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=None
@@ -114,19 +114,15 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         if rows is not None:
             with STREAM.lock:STREAM.cache_hits+=1
             return rows
-    key = endpoint + "?" + urlencode(params)
+    key = endpoint + "?" + urlencode(sorted(params.items()))
     with CACHE_LOCK:
         hit = CACHE.get(key)
         if ttl>0 and hit and hit[0] > time.monotonic() and not ws_kline:
             return hit[1]
-    REST_GUARD.check()
-    if REST_GUARD.history_delay(endpoint)>0:raise RuntimeError('Binance history request budget active')
     url = BASE + endpoint + "?" + urlencode(params)
     req = Request(url, headers={"User-Agent": "ScalpMonitor/1.0 (market-data-only)", "Accept": "application/json"})
     try:
-        with urlopen(req, timeout=13) as response:
-            data = json.loads(response.read().decode("utf-8"))
-            REST_GUARD.observe(getattr(response, "headers", None), data if endpoint=="/fapi/v1/exchangeInfo" else None)
+        data,_=public_get(BASE,endpoint,params,ttl=0 if ws_kline else min(ttl,10),timeout=13,opener=urlopen)
     except HTTPError as e:
         detail = e.read(600).decode("utf-8", "replace")
         if e.code in (403, 451):
@@ -358,6 +354,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     validate_scan_options(mode, min_turnover)
     exchange=request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
     metadata=usdt_perpetual_metadata(exchange)
+    if SPOT_FLOW is not None:SPOT_FLOW.set_futures_metadata(exchange)
     available=set(metadata)
     if STREAM is not None:
         STREAM.set_symbols(available)
@@ -984,7 +981,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path == '/api/research/r12':
             self._reply(200,json.dumps(R12.report() if R12 else {'enabled':False},allow_nan=False).encode(),'application/json')
         elif route.path == '/api/rest-budget':
-            self._reply(200,json.dumps(REST_GUARD.status()).encode(),'application/json')
+            self._reply(200,json.dumps(shared_rest_status()).encode(),'application/json')
         elif route.path == '/api/research/r10':
             self._reply(200,json.dumps(R10.status() if R10 else {'enabled':False}).encode(),'application/json')
         elif route.path == '/api/majors':
@@ -1371,7 +1368,9 @@ def serve():
             worker('r111-radar',lambda:R111.run(lambda:RUNTIME.beat('r111-radar') if RUNTIME else None))
         if R12 is not None:
             worker('r12-radar',lambda:R12.run(lambda:RUNTIME.beat('r12-radar') if RUNTIME else None))
-        if SPOT_FLOW is not None:worker('r12-spot-flow',SPOT_FLOW.run)
+        if SPOT_FLOW is not None:
+            SPOT_FLOW.heartbeat=lambda **kw:RUNTIME.beat('r12-spot-flow',**kw) if RUNTIME else None
+            worker('r12-spot-flow',SPOT_FLOW.run)
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
         worker('five-minute-recovery',five_minute_recovery_loop)
         worker('r10-minute-seed',minute_seed_loop)

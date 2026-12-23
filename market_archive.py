@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from urllib.error import HTTPError
 from contextlib import contextmanager
 from pathlib import Path
-from rest_guard import REST_GUARD
+from rest_guard import REST_GUARD,public_get
 
 BASE = 'https://fapi.binance.com'
 KINDS = {
@@ -189,20 +189,15 @@ class MarketArchive(MarketContextReader):
             with self.pace:
                 delay=max(self.next_request-time.monotonic(),self.pause_until-time.monotonic(),REST_GUARD.remaining())
                 if delay<=0:
-                    delay=REST_GUARD.history_delay(endpoint)
-                    if delay<=0:
-                        self.next_request=time.monotonic()+.40
-                        break
+                    self.next_request=time.monotonic()+.40
+                    break
             if self.stop.wait(max(.01,delay)):raise RuntimeError('Stopping')
         if self.stop.is_set():raise RuntimeError('Stopping')
         REST_GUARD.check()
         with self.metrics_lock:self.metrics['restRequests']+=1
         url=BASE+endpoint+('?' + urlencode(params) if params else '')
         try:
-            with urlopen(Request(url,headers={'Accept':'application/json','User-Agent':'ScalpRadar-market-archive/1.0'}),timeout=18) as r:
-                data=json.loads(r.read())
-                REST_GUARD.observe(getattr(r,'headers',None),data if endpoint=='/fapi/v1/exchangeInfo' else None)
-                return data,now_ms()
+            return public_get(BASE,endpoint,params,ttl=10 if endpoint in ('/fapi/v1/exchangeInfo','/fapi/v1/ticker/24hr','/fapi/v1/premiumIndex') else 0,timeout=18,opener=urlopen,stop=self.stop)
         except HTTPError as e:
             if e.code in (429,418,403,451):
                 if e.code in (429,418):REST_GUARD.pause(e.headers)
