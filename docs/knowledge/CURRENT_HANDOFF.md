@@ -1,3 +1,12 @@
+## Keputusan 23 Desember 2026 — arah dan arus agresif
+
+[Baca studi 1h, 15m, 5m dan 1m](MTF_FLOW_2026-12-23.md).
+Dari 216 kombinasi dengan minimal 100 transaksi per periode, nol konsisten
+positif di biaya 0,20%. C5 tetap observasi. Jangan memakai ekstrem RSI,
+ukuran transaksi agregat atau sweep sebagai tombol entry. Periode berikutnya
+hanya dua blok kalender. Belum ada konfirmasi. Pengujian terisolasi tanpa
+perubahan pada kolektor atau channel pembaruan.
+
 ## Keputusan 22 Desember 2026 — histori dan OFFICE
 
 [Baca hasil dan cara menjalankan satu pengujian gabungan](JOINT_EVIDENCE_2026-12-22.md).

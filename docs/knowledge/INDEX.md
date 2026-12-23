@@ -9,6 +9,8 @@ retrospektif bukan rekomendasi transaksi.
 
 ## Mulai di sini
 
+- [Uji MACD, RSI14, volume dan tape 21–22 Des](MTF_FLOW_2026-12-23.md). Keputusan 23 Des, PARKIR.
+
 - [Keputusan gabungan histori dan OFFICE, 22 Des](JOINT_EVIDENCE_2026-12-22.md). Belum ada promosi.
 
 - [Multi-AI collaboration protocol](AI_COLLABORATION_PROTOCOL.md) — identity, authority, evidence and copy-ready handoffs.
