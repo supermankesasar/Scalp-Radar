@@ -52,11 +52,12 @@ if __name__!='__mp_main__':
     HISTORY = ResearchHistory(STORE.path, STORE.lock)
     ARCHIVE = MarketArchive(STORE.path, STORE.lock) if OVERNIGHT else None
     STREAM = StreamEngine() if os.getenv('SCANNER_WEBSOCKET','0')=='1' else None
+    STORE.outcome_stream = STREAM
     WS_HISTORY = StreamResearch(STORE.path, STORE.lock) if STREAM is not None else None
     R10 = ResearchR10(STORE.path, STORE.lock) if os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
     R11 = RadarR11(STORE.path, STORE.lock, STREAM) if STREAM is not None and os.getenv('SCANNER_R11','0')=='1' else None
     R111 = RadarR111(STORE.path, STORE.lock, STREAM) if R11 is not None and os.getenv('SCANNER_R111','0')=='1' else None
-    SPOT_FLOW=SpotFlow(STREAM) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
+    SPOT_FLOW=SpotFlow(STREAM,ARCHIVE) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
     R12=RadarR12(STORE.path,STORE.lock,STREAM,SPOT_FLOW) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' else None
 else:
     STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=None
@@ -361,6 +362,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     available=set(metadata)
     if STREAM is not None:
         STREAM.set_symbols(available)
+        if SPOT_FLOW is not None:SPOT_FLOW.set_futures_metadata(exchange)
         STREAM.set_alert_market(metadata)
         MOVE_WATCH.set_market(metadata)
         if R12 is not None:R12.set_market(metadata)
@@ -831,6 +833,7 @@ def scan_job(generation, mode, min_turnover):
                 audit['cpuElapsedMs']=sum(r.get('cpuElapsedMs',0) for r in SCAN_STATE['rows'] if (r.get('computedAt') or 0)>=(audit['startedAt'] or 0))
                 audit['cpuFallbacks']=sum(bool(r.get('cpuFallback')) for r in SCAN_STATE['rows'])
                 audit['failed']=max(0,audit['processed']-audit['successful']-(audit['cacheSkipped'] or 0))
+                SCAN_STATE['failed']=audit['failed']
         if audit and audit['startedAt']:
             try:HISTORY.record_scan_cycle(audit['startedAt'],audit['completedAt'],audit)
             except Exception as exc:print('Scan cycle audit:',str(exc)[:150],flush=True)
@@ -871,7 +874,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             SCAN_STATE.update({
                 'running': True, 'rows': [], 'processed': 0, 'total': 0, 'eligible': 0,
                 'universe': 0, 'missingTicker': 0, 'trackedExtra': 0,
-                'errors': [], 'cacheSkipped':0,'cacheSkippedSymbols':[], 'computed':0,'reused':0,'phase':'UNIVERSE','phaseMetrics':{},'promotionCoinReasons':{}, 'startedAt': now_ms, 'progressAt':now_ms, 'completedAt': None,
+                'errors': [], 'cacheSkipped':0,'cacheSkippedSymbols':[], 'computed':0,'reused':0,'failed':0,'phase':'UNIVERSE','phaseMetrics':{},'promotionCoinReasons':{}, 'startedAt': now_ms, 'progressAt':now_ms, 'completedAt': None,
                 'mode': mode, 'minTurnover': min_turnover,
                 'generation': SCAN_STATE['generation']+1,
                 'message': 'Mengambil daftar USDT perpetual Binance',
@@ -969,7 +972,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path == '/api/health':
             self._reply(200, json.dumps({'ok':True,'version':'0.5','storage':'SQLite','activeTracked':len(STORE.active_symbols())}).encode(), 'application/json')
         elif route.path == '/api/runtime':
-            self._reply(200,json.dumps(dict(RUNTIME.status(),scan={k:SCAN_STATE.get(k) for k in ('running','progressAt','processed','total','startedAt','cacheSkipped','cacheSkippedSymbols','computed','phase','phaseMetrics')},restCooldownSeconds=REST_GUARD.remaining(),stream=STREAM.status() if STREAM else None) if RUNTIME else {'enabled':False}).encode(),'application/json')
+            self._reply(200,json.dumps(dict(RUNTIME.status(),scan={k:SCAN_STATE.get(k) for k in ('running','progressAt','processed','total','startedAt','cacheSkipped','cacheSkippedSymbols','computed','reused','failed','phase','phaseMetrics')},restCooldownSeconds=REST_GUARD.remaining(),stream=STREAM.status() if STREAM else None) if RUNTIME else {'enabled':False}).encode(),'application/json')
         elif route.path == '/api/radar/r11':
             self._reply(200,json.dumps(R11.status() if R11 else {'enabled':False},allow_nan=False).encode(),'application/json')
         elif route.path == '/api/radar/r111':
@@ -1096,7 +1099,11 @@ def scheduler_loop():
         except Exception as exc:
             print('Background scheduler:',str(exc),flush=True)
         if RUNTIME:RUNTIME.beat('scan-scheduler')
-        APP_STOP.wait(12)
+        # Wake at the next 5m close + grace even when the regular retry tick
+        # falls later. schedule_scan owns deduplication and still enforces grace.
+        now_ms=int(time.time()*1000)
+        remaining=300000-(now_ms-GRACE_MS)%300000
+        APP_STOP.wait(min(12,remaining/1000))
 
 
 def minute_research_loop():
@@ -1356,7 +1363,7 @@ def serve():
         workers.append(t)
     def scan_status():
         # Read only primitive values without acquiring a potentially stalled lock.
-        return {k:SCAN_STATE.get(k) for k in ('running','progressAt','processed','total','startedAt','cacheSkipped','cacheSkippedSymbols','computed','phase','phaseMetrics')}
+        return {k:SCAN_STATE.get(k) for k in ('running','progressAt','processed','total','startedAt','cacheSkipped','cacheSkippedSymbols','computed','reused','failed','phase','phaseMetrics')}
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
     if STREAM is not None:
@@ -1379,7 +1386,12 @@ def serve():
             worker('r111-radar',lambda:R111.run(lambda:RUNTIME.beat('r111-radar') if RUNTIME else None))
         if R12 is not None:
             worker('r12-radar',lambda:R12.run(lambda:RUNTIME.beat('r12-radar') if RUNTIME else None))
-        if SPOT_FLOW is not None:worker('r12-spot-flow',SPOT_FLOW.run)
+        if SPOT_FLOW is not None:
+            SPOT_FLOW.heartbeat=lambda **kw:RUNTIME.beat('r12-spot-flow',**kw) if RUNTIME else None
+            worker('r12-spot-flow',SPOT_FLOW.run)
+        if ROOT.name.lower()=='main' and (ROOT.parent/'trial/office-enabled.json').is_file():
+            import office_watch
+            worker('office-watch',lambda:office_watch.run(ROOT,APP_STOP,STREAM,SPOT_FLOW,R12,scan_status))
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
         worker('five-minute-recovery',five_minute_recovery_loop)
         worker('r10-minute-seed',minute_seed_loop)

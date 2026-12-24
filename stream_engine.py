@@ -2,6 +2,7 @@
 Bounded candle cache and minute microstructure aggregates; no SQLite in receive loop.
 """
 import asyncio
+import random
 import json
 import math
 import threading
@@ -73,6 +74,8 @@ class StreamEngine:
         self.ticker_samples={}
         self.large_trade_tape=LargeTradeTape()
         self.shard_health={}
+        self.disconnect_counts=Counter()
+        self.final_lags=deque(maxlen=1000)
         self.shard_reconnect_at={}
         self.recovery_needed=set()
     def set_symbols(self,symbols):
@@ -281,6 +284,8 @@ class StreamEngine:
                 self._store_final((s,tf),raw,'ws',received,received)
                 receipts=self.candle_received.setdefault((s,tf),{})
                 counts['duplicate' if t in receipts else 'timely' if received-t<=GRACE_MS else 'late']+=1
+                if tf=='1m' and t not in receipts and isinstance(e.get('E'),int):
+                    self.final_lags.append((e['E']-t,received-e['E']))
                 receipts.setdefault(t,received);self.trim(receipts,LIMIT[tf]+5)
             return
         if kind=='24hrTicker':
@@ -351,6 +356,7 @@ class StreamEngine:
             b=self.bucket(s,t);b['depthCount']+=1;b['depthSum']+=total;b['imbSum']+=(bq-aq)/total
             bs=sorted(bids,reverse=True)[:5];az=sorted(asks)[:5]
             if len(bs)==5 and len(az)==5:
+                self.large_trade_tape.depth(s,t,received,bs,az)
                 wb=sum(q/(i+1) for i,(_,q) in enumerate(bs));wa=sum(q/(i+1) for i,(_,q) in enumerate(az))
                 if wb+wa>0:
                     b['weightedObiSum']=b.get('weightedObiSum',0.)+(wb-wa)/(wb+wa);b['weightedObiCount']=b.get('weightedObiCount',0)+1
@@ -388,6 +394,7 @@ class StreamEngine:
                     self.large_trade_tape.interrupt(s)
                     self.last_trade.pop(s,None);self.r12_hawkes.pop(s,None);self.r12_vpin.pop(s,None);self.r12_vpin_attempt.pop(s,None)
                 if kind=='depth':
+                    self.large_trade_tape.depth_interrupt(s)
                     self.last_depth.pop(s,None)
                     self.best_book.pop(s,None);self.r12_book.pop(s,None)
     def minute(self,s,cutoff,now):
@@ -527,30 +534,38 @@ class StreamEngine:
             receipts={s:self.candle_received.get((s,'1m'),{}).get(cut) for s in symbols}
             missing=[s for s,r in receipts.items() if r is None]
             late=[s for s,r in receipts.items() if r is not None and not 0<=r-cut<=15000]
-            self.recovery_needed.update(missing)
-            severe=len(missing)*5>=len(symbols)*4
+            # Held finals cannot enter R12 as timely WS receipts, but they are
+            # evidence of a working connection. Avoid disconnecting a healthy shard.
+            held=sum(self.candle_source(s,'1m',cut)=='websocket_held' for s in missing)
+            self.recovery_needed.update(s for s in missing if cut not in self.bars.get((s,'1m'),{}))
+            severe=(len(missing)-held)*5>=len(symbols)*4
             streak=(old.get('severeStreak',0)+1 if old.get('cutoff')==cut-60000 else 1) if severe else 0
             reconnect=streak>=2 and now-self.shard_reconnect_at.get(label,-300000)>=300000
             self.shard_health[label]={'cutoff':cut,'symbols':len(symbols),'missing':missing,'late':late,
-                'reconnects':old.get('reconnects',0)+int(reconnect),'severeStreak':streak}
+                'held':held,'reconnects':old.get('reconnects',0)+int(reconnect),'severeStreak':streak}
             if reconnect:self.shard_reconnect_at[label]=now
             return reconnect
     def coverage_status(self,now=None):
         now=ms() if now is None else now
         cut=close_at(now-14999,60000)
         with self.lock:
-            missing=[];late=[];fresh=0
+            missing=[];late=[];fresh=0;held=0
             for s in sorted(self.symbols):
                 r=self.candle_received.get((s,'1m'),{}).get(cut)
-                if r is None:missing.append(s)
+                if r is None:
+                    missing.append(s)
+                    held+=self.candle_source(s,'1m',cut)=='websocket_held'
                 elif not 0<=r-cut<=15000:late.append(s)
                 else:fresh+=1
-            return {'cutoff':cut,'universe':len(self.symbols),'fresh':fresh,'missing':missing,'late':late,
+            return {'cutoff':cut,'universe':len(self.symbols),'fresh':fresh,'missing':missing,'late':late,'heldWithinMissing':held,
                     'shards':{k:dict(v) for k,v in self.shard_health.items()}}
     def status(self):
         with self.lock:
             return {'enabled':True,'symbols':len(self.symbols),'cachedSymbols':len({k[0] for k in self.bars}),
               'connections':dict(self.conn),'onlineConnections':sum(v=='connected' for v in self.conn.values()),'messages':self.messages,'lastMessageAt':self.last_message_at,'lateEvents':self.late,'tradeIdGaps':self.gaps,
+              'disconnects':dict(self.disconnect_counts),'finalCounts':{tf:dict(c) for tf,c in self.final_counts.items()},
+              'lag1m':{'n':len(self.final_lags),'eventMinusCloseMedianMs':median(a for a,b in self.final_lags) if self.final_lags else None,
+                       'receiptMinusEventMedianMs':median(b for a,b in self.final_lags) if self.final_lags else None},
               'minuteCloseCoverage':self.coverage_status(),'recoveryQueued':len(self.recovery_needed),'restKlineRequests':self.rest_hits,'wsCacheHits':self.cache_hits,'recentErrors':list(self.errors)}
     async def session(self,route,kind,group,streams,delay):
         from websockets.asyncio.client import connect
@@ -563,16 +578,19 @@ class StreamEngine:
         backoff=2
         while not self.stop.is_set():
             try:
-                async with connect(url,open_timeout=20,ping_interval=30,ping_timeout=20,max_queue=64,max_size=4*1024*1024) as ws:
+                async with connect(url,open_timeout=20,ping_interval=45,ping_timeout=60,max_queue=128,max_size=4*1024*1024) as ws:
                     connected_at=ms()
                     self.connection(connection_kind,group,True,connected_at)
                     with self.lock:self.conn[label]='connected'
-                    started=time.monotonic();last_message=started;frames=0
-                    while not self.stop.is_set() and time.monotonic()-started<23*3600:
+                    started=time.monotonic();last_message=started;frames=0;checked=-1
+                    rotate_after=23*3600-random.uniform(0,300)
+                    while not self.stop.is_set() and time.monotonic()-started<rotate_after:
                         if is_minute:
                             now=ms();cut=close_at(now-14999,60000)
-                            if connected_at<=cut-59999 and self.minute_shard_check(label,group,cut,now):
-                                raise RuntimeError('missing 1m closes; reconnect shard')
+                            if cut>checked and connected_at<=cut-59999:
+                                checked=cut
+                                if self.minute_shard_check(label,group,cut,now):
+                                    raise RuntimeError('missing 1m closes; reconnect shard')
                         try:message=await asyncio.wait_for(ws.recv(),timeout=5 if is_minute else 90)
                         except asyncio.TimeoutError:
                             if time.monotonic()-last_message>=90:raise
@@ -583,37 +601,42 @@ class StreamEngine:
                         if frames%32==0:await asyncio.sleep(0)
             except asyncio.CancelledError:raise
             except Exception as exc:
-                with self.lock:self.errors=(self.errors+[label+': '+str(exc)[:160]])[-20:]
+                with self.lock:
+                    reason='missing_finals' if str(exc).startswith('missing 1m closes') else ('ping_timeout' if 'ping timeout' in str(exc) else type(exc).__name__)
+                    self.disconnect_counts[connection_kind+':'+reason]+=1
+                    self.errors=(self.errors+[label+': '+reason+' '+str(exc)[:120]])[-20:]
             finally:
                 self.connection(connection_kind,group,False,ms())
                 with self.lock:
                     self.conn[label]='disconnected'
                     if kind=='candles' and not self.stop.is_set():self.recovery_needed.update(s.upper() for s in group if s.upper() in self.symbols)
-            await asyncio.sleep(backoff);backoff=min(120,backoff*2)
+            await asyncio.sleep(backoff+random.uniform(0,backoff*.25));backoff=min(120,backoff*2)
     async def run(self,lane=None):
-        tasks=[];current=set();labels=set()
+        tasks={};current=None
         try:
             while not self.stop.is_set():
                 if lane in (None,'minute','five','higher'):self.release_finals()
                 with self.lock:desired=set(self.symbols)
-                if desired!=current:
-                    for t in tasks:t.cancel()
-                    await asyncio.gather(*tasks,return_exceptions=True)
-                    with self.lock:
-                        for label in labels:
-                            self.conn.pop(label,None)
-                            self.shard_health.pop(label,None)
-                            self.shard_reconnect_at.pop(label,None)
+                if desired!=current or any(task.done() for task in tasks.values()):
                     current=desired
-                    groups=[g for g in stream_groups(current) if lane is None or stream_lane(g)==lane] if current else []
-                    labels={g[1]+':'+g[2][0]+(':'+g[3][0].split('@')[-1] if g[1]=='candles' else '') for g in groups}
-                    tasks=[asyncio.create_task(self.session(*g,i*.4)) for i,g in enumerate(groups)]
+                    groups=[(r,k,tuple(g),tuple(st)) for r,k,g,st in stream_groups(current)
+                            if lane is None or stream_lane((r,k,g,st))==lane] if current else []
+                    wanted=set(groups)
+                    removed=[g for g,t in tasks.items() if g not in wanted or t.done()]
+                    old=[tasks.pop(g) for g in removed]
+                    for t in old:t.cancel()
+                    if old:await asyncio.gather(*old,return_exceptions=True)
+                    with self.lock:
+                        for _,kind,g,streams in removed:
+                            label=kind+':'+g[0]+(':'+streams[0].split('@')[-1] if kind=='candles' else '')
+                            self.conn.pop(label,None);self.shard_health.pop(label,None);self.shard_reconnect_at.pop(label,None)
+                    for i,g in enumerate(groups):
+                        if g not in tasks:tasks[g]=asyncio.create_task(self.session(*g,i*.4))
                 await asyncio.sleep(3)
         finally:
-            for t in tasks:t.cancel()
-            await asyncio.gather(*tasks,return_exceptions=True)
+            for t in tasks.values():t.cancel()
+            await asyncio.gather(*tasks.values(),return_exceptions=True)
     def run_forever(self,lane=None):
         try:asyncio.run(self.run(lane))
         except Exception as exc:
             with self.lock:self.errors=(self.errors+[str(exc)[:200]])[-20:]
-

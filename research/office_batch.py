@@ -648,6 +648,28 @@ def mtf_metrics(gross,syms,anchors,h,ctrl,ix=None):
     return result
 
 
+def screen_mtf(path):
+    """Compact evidence, one batch only. No promotion from overlapping windows."""
+    groups=defaultdict(Counter)
+    with path.open(encoding='utf8',newline='') as f:
+        for row in csv.DictReader(f):
+            key=(row['orientation'],row['direction'],int(row['horizon']),row['exit'])
+            g=groups[key];g['tested']+=1
+            if int(row['n'])<100:continue
+            g['n100']+=1
+            if int(row.get('blocks4h') or 0)<4:continue
+            g['fourOccupiedBlocks']+=1
+            for tag in ('010','020','030'):
+                if float(row['net_roe10_'+tag])>0:g['positive'+tag]+=1
+            if float(row['net_roe10_020'])<=0 or float(row.get('pf_020') or 0)<=1:continue
+            g['positiveWithPF']+=1
+            if int(row['n_after3'])<30 or float(row.get('net_after3_roe10_020') or 0)<=0:continue
+            g['surviveTop3']+=1
+            if row['exit']=='HOLD' and int(row['market_n'])==int(row['n']) and float(row.get('excess_vs_market_hold') or 0)>0:
+                g['positiveBroadExcess']+=1
+    return dict(status='NOT_PROMOTED',scope='rolling exploratory; occupied blocks may overlap across batches; broad HOLD only, no calibrated probabilities',
+                groups=[dict(orientation=o,direction=d,horizon=h,exit=e,**g) for (o,d,h,e),g in sorted(groups.items())])
+
 def write_mtf_scorecard(path,groups,arr,me,ma,state,ordered,offsets,sid,market,start):
     """Uses exactly the same already computed full exit grid and entry paths.
     Compact comparison for all horizons; keep the detailed legacy grid intact.
@@ -791,6 +813,8 @@ def run(source, outdir, lower, regimes=False):
         if mtf:
             try:
                 mtf_report["scorecardRows"]=write_mtf_scorecard(outdir/(source.stem+"-mtf-scorecard.csv"),mtf,arr,me,ma,state,ordered,offsets,sid,market,start)
+                summary=screen_mtf(outdir/(source.stem+"-mtf-scorecard.csv"))
+                (outdir/(source.stem+"-mtf-screen.json")).write_text(json.dumps(summary,indent=2),encoding="utf8")
                 mtf_report["scorecardStatus"]="evaluated"
             except (OSError,ValueError,RuntimeError,KeyError) as exc:
                 mtf_report["scorecardStatus"]="failed";mtf_report["error"]=str(exc)[:240]

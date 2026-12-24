@@ -36,6 +36,47 @@ def supplement_candles(dbpath, symbols, minutes, lower, now, *, seconds=45):
         info.update(status="partial_read_error",error=str(exc)[:180])
     return f.getvalue(),info
 
+def evidence(panel,report):
+    from collections import defaultdict
+    from statistics import mean
+    episodes=panel.get('lifecycleReconstruction',[])
+    paired={(x['trigger'],x['horizon']):x for ep in episodes for x in ep['exits']}
+    first={x['trigger'] for ep in episodes for x in ep['links'] if x['first']}
+    groups=defaultdict(list)
+    for r in panel['rows']:
+        if r['status']=='OBSERVED':
+            groups[r['family'],r['direction'],r['lane'],r['horizon']].append(r)
+    out=[]
+    for (family,direction,lane,h),rows in sorted(groups.items()):
+        def avg(seq):return mean(seq) if seq else None
+        matched=[r['grossMatchedExcess'] for r in rows if r.get('grossMatchedExcess') is not None]
+        alpha=[r['grossBetaAlpha'] for r in rows if r.get('grossBetaAlpha') is not None]
+        pairs=[paired[r['trigger'],h] for r in rows if lane=='PATH' and (r['trigger'],h) in paired]
+        out.append(dict(family=family,direction=direction,lane=lane,horizon=h,n=len(rows),
+            benchmark=rows[0]['benchmark'],firstEpisodeN=sum(r['trigger'] in first for r in rows),
+            matchedN=len(matched),alphaN=len(alpha),meanGrossMatched=avg(matched),meanGrossBetaAlpha=avg(alpha),
+            pairedN=len(pairs),pairedGrossE2=avg([r['e2'] for r in pairs]),pairedGrossE3=avg([r['e3'] for r in pairs]),
+            netPath={str(c):mean(r['gross'] for r in rows)-c for c in (.1,.2,.35)}))
+    return dict(status='SAMPLE_ONLY',snapshotMs=panel['snapshotMs'],counts=panel['counts'],observedGroups=out,
+                bookQuoteDiagnostics=[{k:r[k] for k in ('lane','horizon','rule','direction','observed','planned','gross','net')}
+                    for r in report['rows'] if r['cohort']=='NONOVERLAP_8H' and r['lane'].startswith('BOOK_') and not r['lane'].endswith('ALIGNED')],
+                notes=['Observed groups use PATH returns, including BOOK proxy. E2/E3 paired first PATH episodes only. Quote diagnostics separate, no actual fills.'])
+
+def swing_status(path,asof):
+    if not path.is_file():return dict(status='UNVERIFIED',reason='NO_SEPARATE_HISTORY')
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+            db.execute('PRAGMA query_only=ON')
+            db.execute('PRAGMA trusted_schema=OFF')
+            timeout=time.monotonic()+10
+            db.set_progress_handler(lambda:int(time.monotonic()>timeout),10000)
+            db.execute('BEGIN')
+            dq={t:dict(db.execute(f'SELECT dq_status,COUNT(*) FROM {t} WHERE {col}<=? GROUP BY dq_status',(asof,)))
+                 for t,col in [('swing_bars',"open_ts + CASE tf WHEN '4h' THEN 14400000 WHEN '1d' THEN 86400000 END"),('swing_metrics_4h','close_ts'),('swing_funding','funding_time')]}
+            return dict(status='INTEGRITY_ONLY',dq=dq,regular=db.execute("SELECT COUNT(*) FROM swing_funding WHERE funding_time<=? AND rate_type='Regular' AND dq_status='OK'",(asof,)).fetchone()[0],
+                        embargo4h=42,reason='Requires independent cohort, parity, split and embargo')
+    except sqlite3.Error as e:return dict(status='UNVERIFIED',reason=str(e)[:160])
+
 def run(detail, capture, output):
     output.mkdir(parents=True,exist_ok=True)
     if not capture.is_file():
@@ -61,8 +102,7 @@ def run(detail, capture, output):
             b.execute("VACUUM")
             if b.execute("PRAGMA quick_check").fetchone()[0]!="ok":raise ValueError("R8 copy integrity failure")
         root=Path(temp);packet=root/"panel.zip";prod=root/"candles.sqlite"
-        raw=snapshot.read_bytes()
-        manifest["researchR8"]={"status":"partial","sha256":hashlib.sha256(raw).hexdigest(),"boundedSeparateSnapshot":True}
+        manifest["researchR8"]={"status":"partial","sha256":r8_panel.file_hash(snapshot),"boundedSeparateSnapshot":True}
         symbols=set()
         with closing(sqlite3.connect(prod)) as db, z.open("detail/candles_1m.csv") as f:
             db.execute("CREATE TABLE market_observations(kind text,symbol text,source_ts int,payload text)")
@@ -88,13 +128,14 @@ def run(detail, capture, output):
                     p.writestr(member,content)
             manifest["r8TrialSupplement"]=supplemental
             p.writestr("detail/manifest.json",json.dumps(manifest))
-            p.writestr("detail/research_r8.sqlite",raw)
         with zipfile.ZipFile(packet) as p:
-            panel=r8_panel.run(p)
+            panel=r8_panel.run(p,local_snapshot=snapshot)
         panel["trialSupplement"]=supplemental
         (output/"r8-data-coverage.json").write_text(json.dumps(supplemental,indent=2),encoding="utf8")
         with (output/"r8-panel.json").open("x",encoding="utf8") as f:json.dump(panel,f,allow_nan=False)
-        with (output/"r8-exit.json").open("x",encoding="utf8") as f:json.dump(evaluate(prod,snapshot),f,allow_nan=False)
-        (output/"SWING-STATUS.json").write_text(json.dumps({"status":"UNVERIFIED","reason":"Separate 4h/1d/OI/funding DQ archive and embargo required; DETAIL rolling window insufficient."}))
+        exits=evaluate(prod,snapshot)
+        with (output/"r8-exit.json").open("x",encoding="utf8") as f:json.dump(exits,f,allow_nan=False)
+        (output/"r8-evidence.json").write_text(json.dumps(evidence(panel,exits),allow_nan=False),encoding='utf8')
+        (output/"SWING-STATUS.json").write_text(json.dumps(swing_status(capture.parent/"swing_history.sqlite",now)),encoding='utf8')
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("detail",type=Path);p.add_argument("capture",type=Path);p.add_argument("output",type=Path);a=p.parse_args();run(a.detail,a.capture,a.output)

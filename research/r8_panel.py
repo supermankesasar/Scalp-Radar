@@ -146,9 +146,22 @@ def read_capture(z,folder):
     p.write_bytes(raw)
     return p,index["snapshotMs"]
 
-def run(z):
+def file_hash(p):
+    digest=hashlib.sha256()
+    with p.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):digest.update(chunk)
+    return digest.hexdigest()
+
+def run(z,*,local_snapshot=None):
     with tempfile.TemporaryDirectory() as folder:
-        p,now=read_capture(z,folder)
+        if local_snapshot is None:
+            p,now=read_capture(z,folder)
+        else:
+            # Only a caller-supplied local derived file, never a path from ZIP.
+            meta=json.loads(z.read('detail/manifest.json'))
+            p=Path(local_snapshot).resolve()
+            if file_hash(p)!=meta['researchR8']['sha256']:raise ValueError('local snapshot digest mismatch')
+            now=meta['snapshotMs']
         data=[load_series(z,tf,n*M) for tf,n in (("1m",1),("5m",5),("15m",15))]
         with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True)) as db:
             db.row_factory=sqlite3.Row

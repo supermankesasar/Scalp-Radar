@@ -139,7 +139,7 @@ class RadarR12:
             micro=self.engine.minute(s,cut,now)
             d=self.context.get(s,{}) if self.context_at<=cut else {}
             d={k:v for k,v in d.items() if (not k.startswith('oi') or 0<=cut-d.get('oiSourceTs',0)<=20*STEP) and (k not in ('fundingSnapshot','basisPct','fundingSourceTs') or 0<=cut-d.get('fundingSourceTs',0)<=40*STEP)}
-            spot=self.spot.divergence(s,cut,now,bars) if self.spot is not None else None
+            spot_status,spot=self.spot.snapshot(s,cut,now,bars) if self.spot is not None else ({"status":"DISABLED"},None)
             f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread,spot=spot)
             if f is not None:
                 parsed=parse_klines(bars,cut+1);cl=[x['close'] for x in parsed]
@@ -147,6 +147,7 @@ class RadarR12:
                     'rsiDelta5':rsi(cl)-rsi(cl[:-5]),'macdDelta5':macd_hist(cl)-macd_hist(cl[:-5]),
                     **(extra_indicators(parsed) or {})}
                 f['closedBar1m']=bars[-1]
+                f['spotDataStatus']=spot_status
                 f['adaptiveDepth100ms']=self.adaptive_depth.minute(s,cut) if self.adaptive_depth else None
                 f['derivativeSource']={k:d.get(k) for k in ('oiSourceTs','fundingSourceTs')}
                 f['contextAsOf']=self.context_at if d else None
@@ -303,6 +304,7 @@ class RadarR12:
         with self.lock:
             if self.r8:self.latest['r8Capture']={'enabled':True,'error':self.r8.error,'droppedCycles':self.r8.dropped}
             if self.r7:self.latest['r7Forward']={'version':r7_live.VERSION,'counts':dict(self.r7_counts),'lastError':getattr(self,'r7_error',None)}
+            self.latest['spotDecisionStatus']=dict(Counter(f.get('spotDataStatus',{}).get('status','UNKNOWN') for f,_,_ in rows.values()))
             self.latest['chaseDiagnostics']=dict(chase_diagnostics)
             self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
             self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
