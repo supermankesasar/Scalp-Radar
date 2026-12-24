@@ -164,7 +164,33 @@ def wait_for_next(stop,ready,seconds):
         if ready.wait(min(1,max(0,end-time.monotonic()))):
             ready.clear();return
 
+def cache_ready(db, started):
+    try:
+        hb=json.loads((db.parent/"r10-heartbeat.json").read_text(encoding="utf8"))
+        seed=hb["workers"]["local-cache-seed"]
+        return (float(hb["started"])>=started-5 and 0<=time.time()-float(hb["time"])<=180
+                and seed["processed"]>=seed["total"]>0 and not seed.get("error"))
+    except (ValueError,KeyError,TypeError,OSError):
+        return False
+
+def reserve_startup(db,started,stop):
+    # Defer only the first automatic export. Manual export and capture are independent.
+    t=time.monotonic()
+    while not listening():
+        if stop.wait(.5):return
+    log(f"Startup: scanner port ready after {time.monotonic()-t:.1f}s from launcher worker")
+    deadline=time.monotonic()+180
+    while not stop.is_set():
+        if cache_ready(db,started):
+            log(f"Startup: cache pass observed after {time.monotonic()-t:.1f}s")
+            return
+        if time.monotonic()>=deadline:
+            log("Startup: cache wait limit reached; fresh heartbeat still required")
+            return
+        stop.wait(5)
+
 def worker(db,started,stop,ready):
+    reserve_startup(db,started,stop)
     while not stop.is_set():
         try:
             cfg=settings()
@@ -192,7 +218,9 @@ def main():
         return
     with lock():
         if listening():raise RuntimeError("Scanner already listening on 8765; close existing instance normally.")
+        t0=time.monotonic()
         db=select_db(a.new)
+        log(f"Startup: database selection and check {time.monotonic()-t0:.2f}s")
         settings()
         os.environ.update(FLAGS,SCANNER_DB=str(db))
         log(f"Active database: {db}; research output: {RESULTS}")
