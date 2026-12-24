@@ -21,7 +21,9 @@ const code=js.slice(js.indexOf('let largeTradeBusy='),js.indexOf('function hotMo
 vm.runInNewContext(code,ctx);
 (async()=>{
  assert(html.indexOf('id="largeTradePanel"')>html.indexOf('class="tablewrap"'));
- assert(html.indexOf('id="largeTradePanel"')<html.indexOf('id="move5Panel"'));
+ assert(html.indexOf('id="largeTradePanel"')>html.indexOf('id="historyRows"'));
+ assert.equal(html.split('id="largeTradePanel"').length,2);
+ assert(html.includes('id="largeTradeInspector"'));
  assert(js.includes('td.append(badges,largeTradeSummary(r.symbol))'));
  assert(js.includes('card.append(head,body,prices,foot,largeTradeSummary(e.symbol))'));
  const node=ctx.largeTradeSummary(sym);summaryNodes.push(node);

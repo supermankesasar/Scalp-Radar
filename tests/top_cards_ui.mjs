@@ -17,7 +17,7 @@ const sandbox={document:{getElementById:id=>nodes[id],createElement:tag=>new Nod
  createDocumentFragment:()=>new Node('fragment')},openDetail:symbol=>opened.push(symbol)};
 vm.runInNewContext(js.slice(0,js.indexOf('function err('))+
  js.slice(js.indexOf('let largeTradeBusy='),js.indexOf('function hotMovers'))+
- js.slice(js.indexOf('function renderTop('),js.indexOf('async function connectLocalEvents')),sandbox);
+ js.slice(js.indexOf('const radarQuotes='),js.indexOf('async function connectLocalEvents')),sandbox);
 
 const now=Date.now();
 const signal=(symbol,direction,overrides={})=>({
@@ -39,6 +39,7 @@ sandbox.renderTop(rows,'HTTP snapshot',now);
 const cards=nodes.topLiveCards.children;
 assert.equal(cards.length,3); // Existing source order and freshness gating are preserved.
 assert.deepEqual(cards.map(c=>c.children[0].children[0].children[0].textContent),['AAAUSDT','BBBUSDT','CCCUSDT']);
+assert.equal(cards[0].children[1].children[1].children[0].textContent,'Menunggu quote');
 assert.equal(cards[0].tag,'button');
 assert.equal(cards[0].type,'button');
 assert.match(cards[0].attrs['aria-label'],/AAAUSDT/);
@@ -47,8 +48,8 @@ assert.match(cards[1].className,/live-card fall status-stale/);
 assert.equal(cards[0].children[4].dataset.tapeSymbol,'AAAUSDT');
 assert.match(cards[0].children[4].children[0].textContent,/Menunggu data/);
 assert.equal(cards[0].children[1].children[0].children[1].textContent,'89');
-assert.match(cards[0].children[1].children[1].children[1].className,/down/);
-assert.equal(cards[0].children[1].children[1].children[1].textContent,'-0.23%');
+assert.match(cards[0].children[1].children[2].children[1].className,/down/);
+assert.equal(cards[0].children[1].children[2].children[1].textContent,'-0.23%');
 assert.equal(cards[0].children[2].children[0].children[1].textContent,'100.00');
 assert.equal(cards[0].children[2].children[1].children[1].textContent,'99.7700');
 cards[1].click();

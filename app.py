@@ -955,11 +955,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         route = urlparse(self.path)
         if route.path in ('/', '/index.html'):
-            self._reply(200, (ROOT/'index.html').read_bytes(), 'text/html; charset=utf-8')
+            from office_release import web_file
+            self._reply(200, web_file(ROOT,'index.html'), 'text/html; charset=utf-8')
         elif route.path == '/manifest.webmanifest':
             self._reply(200, (ROOT/'manifest.webmanifest').read_bytes(), 'application/manifest+json')
         elif route.path == '/ui.js':
-            self._reply(200, (ROOT/'ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            from office_release import web_file
+            data=web_file(ROOT,'ui.js',parse_qs(route.query).get('v',[None])[0])
+            if data is None:self._reply(409,b'location.reload()', 'text/javascript; charset=utf-8')
+            else:self._reply(200,data, 'text/javascript; charset=utf-8')
+        elif route.path == '/api/office-status':
+            from office_release import dashboard
+            self._reply(200,json.dumps(dashboard(ROOT.parent) if ROOT.name.lower()=='main' else {'enabled':False},allow_nan=False).encode(),'application/json')
         elif route.path == '/sw.js':
             self._reply(200, (ROOT/'sw.js').read_bytes(), 'text/javascript; charset=utf-8')
         elif route.path == '/icon.png':

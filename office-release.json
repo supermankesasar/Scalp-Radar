@@ -1,17 +1,21 @@
 {
-  "build": 2026122401,
+  "build": 2026122501,
   "files": {
-    "app.py": "878b20f89627739a5ed2c98acd12849aece34b95d68ef8028fe6064030df3260",
-    "index.html": "97fe5417c9982c908283bad43fb02eb5afc92ee2ed79a61904362fb90b98f584",
+    "app.py": "b0883050a24b31fc3bf37a31b5a2b73c83101fb8bc2e23933ace0b9ab8d363fc",
+    "index.html": "fe89962720249dafbd4f83bbb89ef17a55b7ea07c62b04b5d2a6a12bf25b6113",
     "large_trade_alert.py": "84c5fcfe11d031b78f29c75ebd932a8a7b5bcd2e24e29b48aa85e4c40df1aca5",
     "local_runner.py": "adafe208adf4f75e7c23f7ffc9c48ab7e869bfa8a60899c2273e70c842fb3428",
-    "office_release.py": "b3d1adbd10d8b78c559e9e9b14c54a9143e7a78641b149273e7be6b18e2bb888",
-    "office_watch.py": "22f3bea1585545e68db10ddc66bbd2b25201bf97c867674fdf9f2f2bd2ad20d7",
+    "office_release.py": "3d8b08b1de039b70ce6183c4c1f1786a2a82e33fc4b308d6afc012b1636e341e",
+    "office_swing.py": "e21cbf38243477855ba88a0680b5bd64c217168b508717dc9b1faf89e31a296a",
+    "office_watch.py": "7395632a19cc51f23ec808b1be8ec416dcee013efb7f46ac41acabbccbe6e66f",
     "radar_r12.py": "49775014a9f8805c2dc6a23fd0804d21c03dfd088919a1256e94b569517408ed",
     "signals.py": "036ccf20ff8467d8c48656d9c810334ed6cc9f83bfaf5a8368e352238b0780b3",
     "spot_flow.py": "a5ef19fd9c4f2a48dc2150b51658af5782543edc90633e5b775c9c1aa7779244",
     "stream_engine.py": "71c249a77d82ff94bfc0b0c628cba2b91777591ba92923f3c49ecfeac0a00714",
-    "ui.js": "7c4a6d3ff14bafeceb1863c7c74aae50196aa11f06a53d89faf4baf175180d6d"
+    "swing_backfill.py": "7d4b3e61dc0fcaed2e98ccad1d33232e920f1ee7e3aad5d9951fb30042354eb1",
+    "swing_backtest.py": "845ca5e0da10771d6a69f83a6dc9154a37123a4f6237b9e45f54a006a485bf69",
+    "swing_rules.py": "06af1d56b1a0dc7d299e7041ed9ad87fbf3ee495d9c12fe0834d9a0816fa7770",
+    "ui.js": "df635d2435c46d311b5e852d8575c574849a8b893d11c805f3e8d01923dd8044"
   },
   "base": {
     "app.py": "7551960e65470450690e23ee1effd537a2fd1d23732b7b3dc9a3ee78084e1d4c",

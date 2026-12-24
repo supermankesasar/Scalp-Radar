@@ -97,4 +97,4 @@ class OfficeChecks(unittest.TestCase):
         meta=json.loads((root/'office-release.json').read_text())
         rel.valid(meta)
         for n,h in meta['files'].items():
-            self.assertEqual(rel.sha((root/n).read_bytes()),h,n)
+            self.assertEqual(rel.sha((root/rel.source_name(n)).read_bytes()),h,n)

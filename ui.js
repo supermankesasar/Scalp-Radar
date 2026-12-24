@@ -922,3 +922,32 @@ async function loadHybridTrialValidation(){
 loadHybridTrialValidation();
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
+
+/* OFFICE health belongs to diagnostics, never to the signal score. */
+;(() => {
+  const box = document.getElementById('officeEvidence');
+  if (!box || !document.currentScript || !document.currentScript.src) return;
+  const rev = new URL(document.currentScript.src).searchParams.get('v');
+  const pct = n => Number.isFinite(n) ? n.toFixed(1) + '%' : '—';
+  const set = (id, msg) => {document.getElementById(id).textContent = msg};
+  async function refreshOffice() {
+    try {
+      const res = await fetch('/api/office-status', {cache:'no-store'});
+      if (!res.ok) throw Error();
+      const d = await res.json();
+      if (!d.enabled) return;
+      box.hidden = false;
+      const w = d.ws || {}, s = d.spot || {};
+      const stale = !d.timeMs || Date.now() - d.timeMs > 150000;
+      set('officeReliability', stale ? 'Belum ada sampel baru dari monitor.' :
+        'WS segar ' + pct(w.freshPct) + ' dalam ' + w.sampledMinutes + ' menit teramati · Spot siap ' + pct(s.decisionReadyPct) + ' · Gap baru ' + (w.tradeGapIncrements ?? '—'));
+      set('officeVersion', 'Main ' + d.revision + ' · Trial ' + (d.trial || '—') + ' · Swing ' + (d.history || '—') +
+        (d.paused ? ' · Update dijeda' : d.pending ? ' · Build ' + d.pending + ' menunggu start aman' : '') +
+        (rev && rev !== d.ui ? ' · Tampilan baru aktif, muat ulang tab' : ''));
+      set('officeReaction', stale ? '' : (d.groups || []).filter(g=>g.horizon===15 && ['SHARK','WHALE'].includes(g.tier))
+        .map(g=>g.tier+' '+g.side+' 15m '+pct(g.sideWinPct)+' ('+g.n+'/'+g.due+')').join(' · ') || 'Menunggu hasil Whale dan Shark 15m');
+    } catch (_) {if (!box.hidden) set('officeReliability','Monitor tidak terhubung.')}
+    setTimeout(refreshOffice, 30000);
+  }
+  refreshOffice();
+})();

@@ -75,5 +75,5 @@ for(const id of ['showSignals','showMoves','fullTable','drawerBackdrop','overlay
 }
 assert.match(html,/min-width:1440px/);
 assert.match(html,/max-width:767px/);
-assert.match(html,/<nav class="bottom-nav"/);
+assert.match(html,/<nav class="primary-market-nav" id="primaryMarketNav"/);
 console.log('OK: selected event identity, recorded levels LONG/SHORT, quote freshness, missing event, R08 factors, once-per-new-close refresh, responsive controls');

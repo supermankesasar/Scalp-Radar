@@ -670,6 +670,232 @@ def screen_mtf(path):
     return dict(status='NOT_PROMOTED',scope='rolling exploratory; occupied blocks may overlap across batches; broad HOLD only, no calibrated probabilities',
                 groups=[dict(orientation=o,direction=d,horizon=h,exit=e,**g) for (o,d,h,e),g in sorted(groups.items())])
 
+def _known_at_split(data,ordered,offsets,total,split):
+    """Count bars received before fitting. No OHLC/return recomputation."""
+    known=np.zeros((total,len(H)),dtype=bool)
+    for s,times in ordered.items():
+        series=data[s]
+        if not series.b:continue
+        late=np.r_[0,np.cumsum([b.receipt>=split for b in series.b])]
+        first=np.searchsorted(series.t,times+M-1)
+        for j,h in enumerate(H):
+            ix=np.flatnonzero((times+h*M<=split)&(first+h<=len(series.b)))
+            # A finite HOLD from precompute additionally requires a contiguous path.
+            known[offsets[s]+ix,j]=late[first[ix]+h]==late[first[ix]]
+    return known
+
+
+def _block_sign(x):
+    """Exact sign test and order-statistic interval for median block excess.
+    Conditional on independent block signs. Ties count against superiority.
+    """
+    from math import comb
+    n=len(x)
+    if not n:return None,None
+    vals=sorted(x)
+    k=sum(v>0 for v in x)
+    p=sum(comb(n,i) for i in range(k,n+1))/2**n
+    tail=0;ci=None
+    for j in range(n//2):
+        tail+=comb(n,j)
+        if 2*tail/2**n>.05:break
+        ci=[vals[j],vals[-1-j]]
+    return p,ci
+
+
+def _validate_hold(x,syms,a,decision,h,ctrl,known,split,asof):
+    """Fixed chronological split. No fit, threshold or rule selection on test labels."""
+    valid=np.isfinite(x)
+    train=choose_nonoverlap(syms,a,valid&known&(a+h*M<=split),h)
+    test=choose_nonoverlap(syms,a,valid&(decision>=split+120*M)&(a+h*M<=asof),h)
+    block=240*M
+    y=x[test].astype(float)
+    n=len(test)
+    good=np.isfinite(ctrl[test])
+    excess=y[good]-ctrl[test][good]
+    b=a[test][good]//block
+    # Exclude paths straddling a UTC block boundary from block inference.
+    within=a[test][good]+h*M<=(b+1)*block
+    means=[float(excess[within&(b==i)].mean()) for i in np.unique(b[within])]
+    p,ci=_block_sign(means)
+    r=dict(train_n=len(train),train_blocks=len(np.unique(a[train]//block)),holdout_n=n,
+           market_n=len(excess),gross_excess_pp=float(excess.mean()) if len(excess) else None,
+           block_n=len(means),block_sample_n=int(within.sum()),block_median_ci95_pp=ci,
+           block_excess_pp=means,p_sign=p,forecast=None,brier=None,calibration_gap=None)
+    if n:
+        r.update(gross_pp=float(y.mean()),gross_win=float(np.mean(y>0)))
+        for cost,tag in ((.10,'010'),(.20,'020'),(.30,'030')):
+            net=y-cost
+            loss=-net[net<0].sum()
+            r['net_roe10_'+tag]=float(net.mean()*10)
+            r['net_win_'+tag]=float(np.mean(net>0))
+            r['pf_'+tag]=float(net[net>0].sum()/loss) if loss>0 else None
+    if len(train)>=100 and r['train_blocks']>=2:
+        f=(int(np.sum(x[train].astype(float)>.20))+1)/(len(train)+2)
+        r['forecast']=f
+        if n:
+            actual=(y>.20).astype(float)
+            r.update(brier=float(np.mean((actual-f)**2)),calibration_gap=float(actual.mean()-f))
+    r['sufficient']=(r['forecast'] is not None and n>=100 and len(excess)==n
+                     and len(means)>=4 and ci is not None)
+    return r
+
+
+def completed_blocks(x,syms,a,ctrl,h,begin,asof):
+    """Only whole UTC windows inside the input. No cross-block trade."""
+    width=240*M
+    block=a//width
+    eligible=(np.isfinite(x)&(block*width>=begin)&((block+1)*width<=asof)
+              &(a+h*M<=(block+1)*width))
+    keep=choose_nonoverlap(syms,a,eligible,h)
+    result=[]
+    for b in np.unique(block[keep]):
+        ix=keep[block[keep]==b]
+        y=x[ix].astype(float)
+        net=y-.20
+        matched=np.isfinite(ctrl[ix])
+        result.append(dict(utc=int(b*width),n=len(ix),wins=int((net>0).sum()),
+            gain=float(net[net>0].sum()),loss=-float(net[net<0].sum()),
+            matched=int(matched.sum()),excess=float((y[matched]-ctrl[ix][matched]).sum())))
+    return result
+
+
+def fixed_review(reports):
+    """Freeze first seen source for each block, including absent rules.
+    One scheduled review after 12 training + 24 held-out populated blocks.
+    """
+    width=240*M
+    blocks={}
+    for doc in sorted(reports,key=lambda d:d['snapshotMs']):
+        buckets=defaultdict(dict)
+        for row in doc['rows']:
+            key=(row['rule'],row['orientation'],row['direction'],row['horizon'])
+            for summary in row.get('completed',[]):
+                b=summary['utc']
+                if b%width or b<doc['beginMs'] or b+width>doc['snapshotMs']:continue
+                buckets[b][key]=summary
+        for b,rows in buckets.items():blocks.setdefault(b,(doc['snapshotMs'],rows))
+    train=sorted(blocks)[:12]
+    # Fit using data available before the latest training export, not backdated.
+    cutoff=max((blocks[b][0] for b in train),default=0)+120*M
+    test=[b for b in sorted(blocks) if b>=cutoff][:24] if len(train)==12 else []
+    out=dict(schema='office-chronological-v1',status='COLLECTING',trainingBlocks=train,
+             testBlocks=test,firstSource={str(b):blocks[b][0] for b in train+test},
+             targetTrain=12,targetTest=24,rows=[],
+             scope='First snapshot per occupied UTC 4h window. No cross-block trades. Windows can be dependent or incomplete. One diagnostic look. No auto-promotion.')
+    if len(test)<24:return out
+    out['status']='REVIEW_ONLY'
+    # Family is frozen on training data. No late additions based on test profit.
+    keys=sorted(set().union(*(blocks[b][1].keys() for b in train)))
+    for key in keys:
+        def samples(seq):return [blocks[b][1][key] for b in seq if key in blocks[b][1]]
+        tr=samples(train);te=samples(test)
+        nt=sum(x['n'] for x in tr);n=sum(x['n'] for x in te)
+        r=dict(zip(('rule','orientation','direction','horizon'),key))
+        r.update(trainN=nt,n=n,testOccupied=len(te),screen='INSUFFICIENT',p=1.,q=None)
+        out['rows'].append(r)
+        if not n or nt<100 or len(tr)<2:continue
+        p=(1+sum(x['wins'] for x in tr))/(nt+2)
+        obs=sum(x['wins'] for x in te)/n
+        matched=sum(x['matched'] for x in te)
+        gain=sum(x['gain'] for x in te);loss=sum(x['loss'] for x in te)
+        r.update(trainFrequency=p,observed=obs,gap=obs-p,brier=obs*(1-p)**2+(1-obs)*p*p,
+                 netROE10_020=10*(gain-loss)/n,pf020=gain/loss if loss else None,matched=matched)
+        if matched!=n or n<100:continue
+        means=[x['excess']/x['n'] for x in te]
+        raw,ci=_block_sign(means)
+        if ci is None:continue
+        r.update(p=raw,medianBlockCI95=ci,screen='FAIL',
+                 grossExcess=sum(x['excess'] for x in te)/matched)
+    m=len(keys);harm=sum(1/i for i in range(1,m+1));q=1.
+    ranked=sorted(out['rows'],key=lambda r:r['p'])
+    for i in range(m,0,-1):
+        r=ranked[i-1]
+        q=min(q,r['p']*m*harm/i)
+        if r['screen']=='INSUFFICIENT':continue
+        r['q']=q
+        if (q<=.05 and r['netROE10_020']>0 and (r['pf020'] or 0)>1 and
+                r['medianBlockCI95'][0]>0 and r['grossExcess']>0):
+            r['screen']='REVIEW_ONLY'
+    out['counts']=dict(Counter(r['screen'] for r in out['rows']))
+    return out
+
+
+def history_review(folder,current):
+    """Only completed OFFICE batches in this installation with same code."""
+    def previous():
+        if folder.parent.name=='results' and folder.parent.parent.name.lower()=='trial':
+            for d in sorted(folder.parent.glob('20*')):
+                if d==folder or not d.is_dir() or d.is_symlink():continue
+                try:
+                    status=json.loads((d/'batch-status.json').read_bytes())
+                    if status['status']!='complete' or status['snapshotMs']>=current['snapshotMs']:continue
+                    path=next(d.glob('*-mtf-validation.json'))
+                    if path.stat().st_size>16_000_000:continue
+                    doc=json.loads(path.read_bytes())
+                    doc['rows']=[{k:r[k] for k in ('rule','orientation','direction','horizon','completed')}
+                                 for r in doc['rows'] if r.get('completed')]
+                    if (doc.get('protocol')==current['protocol'] and doc['snapshotMs']==status['snapshotMs']
+                            and doc.get('site')=='OFFICE'):yield doc
+                except (ValueError,KeyError,OSError,StopIteration,TypeError):continue
+        yield current
+    # Restrict history memory even after months of rolling snapshots.
+    reports=[]
+    for doc in previous():
+        reports.append(doc)
+        if len(reports)>=40 and len(reports)%10==0:
+            review=fixed_review(reports)
+            if review['status']=='REVIEW_ONLY':return review
+    return fixed_review(reports)
+
+def mtf_validation(data,groups,arr,ordered,offsets,sid,market,start,lower,asof):
+    """One diagnostic per existing delay-zero HOLD rule, orientation and horizon."""
+    begin=max(lower,asof-1440*M,min(s.t[0]-M+1 for s in data.values() if s.t))
+    split=(begin+asof)//2
+    known=_known_at_split(data,ordered,offsets,len(arr),split)
+    results=[]
+    for (_,_,rule),items in sorted(groups.items()):
+        for oi,original in enumerate(('LONG','SHORT')):
+            rows=[r for r in items if r[2]==original]
+            if not rows:continue
+            syms=np.array([sid[r[0]] for r in rows])
+            decision=np.array([r[1] for r in rows],np.int64)
+            a=(decision//M+1)*M
+            loc=np.array([offsets[r[0]]+np.searchsorted(ordered[r[0]],t) for r,t in zip(rows,a)])
+            for orientation,si in (('ORIGINAL',oi),('INVERSE',1-oi)):
+                for j,h in enumerate(H):
+                    ctrl=(1 if si==0 else -1)*market[(a-start)//M,j]
+                    r=_validate_hold(arr[loc,si,j,0],syms,a,decision,int(h),ctrl,known[loc,j],split,asof)
+                    r['completed']=completed_blocks(arr[loc,si,j,0],syms,a,ctrl,int(h),begin,asof)
+                    results.append(dict(rule=rule,original=original,direction=('LONG','SHORT')[si],
+                                        orientation=orientation,horizon=int(h),**r))
+    # Single BY family including untestable rows at p=1, no selection by profit.
+    m=len(results)
+    harmonic=sum(1/k for k in range(1,m+1))
+    ranked=sorted(results,key=lambda r:r['p_sign'] if r['sufficient'] else 1.)
+    q=1.
+    for k in range(m,0,-1):
+        row=ranked[k-1]
+        if row['sufficient']:
+            q=min(q,row['p_sign']*m*harmonic/k)
+            row['q_by']=q
+            ok=(q<=.05 and row['block_median_ci95_pp'][0]>0 and row['gross_excess_pp']>0
+                and row['net_roe10_020']>0 and (row['pf_020'] or 0)>1)
+            row['screen']='REVIEW_ONLY' if ok else 'FAIL'
+        else:row.update(q_by=None,screen='INSUFFICIENT')
+    return dict(status='NOT_PROMOTED',schema='mtf-hold-validation-v1',delay=0,exit='HOLD',
+        beginMs=begin,splitMs=split,holdoutDecisionFromMs=split+120*M,snapshotMs=asof,
+        counts=dict(Counter(r['screen'] for r in results)),
+        notes=['Rolling batch only. No independent confirmation across overlapping exports.',
+               '50/50 clock split. Training receipts strictly before split. 120m embargo. Full horizon non-overlap per symbol.',
+               'Forecast is Laplace-smoothed training frequency for net 0.20% win, not a calibrated individual score. Gap = observed minus forecast.',
+               'Net ROE = 10 x (gross pp - round-trip cost pp). PF undefined without losses.',
+               'Same-entry-minute signed broad market median HOLD (>=20 instruments), not R8 matched alpha.',
+               'Sign test on occupied 4h UTC mean excess blocks excluding cross-boundary paths. Independence unverified. Median CI null if too few blocks.',
+               'BY family all observed rule, orientation, side and horizon combinations. Insufficient tests enter at p=1.'],
+        rows=results)
+
+
 def write_mtf_scorecard(path,groups,arr,me,ma,state,ordered,offsets,sid,market,start):
     """Uses exactly the same already computed full exit grid and entry paths.
     Compact comparison for all horizons; keep the detailed legacy grid intact.
@@ -818,6 +1044,20 @@ def run(source, outdir, lower, regimes=False):
                 mtf_report["scorecardStatus"]="evaluated"
             except (OSError,ValueError,RuntimeError,KeyError) as exc:
                 mtf_report["scorecardStatus"]="failed";mtf_report["error"]=str(exc)[:240]
+            try:
+                validation=mtf_validation(data,mtf,arr,ordered,offsets,sid,market,start,lower,asof)
+                protocol=hashlib.sha256()
+                for mod in (__file__,lg.__file__,sys.modules[load_series.__module__].__file__):
+                    protocol.update(Path(mod).read_bytes())
+                protocol.update(repr(list(map(int,H))).encode())
+                validation.update(protocol=protocol.hexdigest(),site="OFFICE" if (outdir.parent.name=="results" and outdir.parent.parent.name.lower()=="trial") else "REPLAY")
+                validation["multiBatch"]=history_review(outdir,validation)
+                (outdir/(source.stem+"-mtf-validation.json")).write_text(
+                    json.dumps(validation,allow_nan=False,separators=(',',':')),encoding='utf8')
+                mtf_report["validationCounts"]=validation["counts"]
+                mtf_report["validationStatus"]=validation["status"]
+            except (OSError,ValueError,TypeError,RuntimeError,KeyError,IndexError) as exc:
+                mtf_report["validationStatus"]="failed";mtf_report["validationError"]=str(exc)[:240]
             mtf_path.write_text(json.dumps(mtf_report,indent=2),encoding="utf8")
         del arr,me,ma,state
     report=dict(schema=GRID_VERSION,mtf=mtf_report,pipelineAudit=pipeline["status"],costSimulation=False,minimumTargetPct=3.,volatilityThresholdPct=VOL_THRESHOLD,volatilityWindowMinutes=VOL_WINDOWS,returnBasis=RETURN_BASIS,challengerCounts=challenger_counts,metaGateCounts=meta_counts,volatilityEvents=sum(lower<e["decision_ms"]<asof for e in volatility),input=source.name,sha256=hashlib.sha256(source.read_bytes()).hexdigest(),lowerExclusiveMs=lower,snapshotMs=asof,
