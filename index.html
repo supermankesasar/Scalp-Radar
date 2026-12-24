@@ -360,13 +360,34 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 #largeTradeInspector{padding:0 0 8px}
 @media(max-width:767px){.large-trade-panel{padding:10px}.large-trade-row{font-size:12px;gap:5px;padding:7px}.large-trade-summary{font-size:11px}}
 </style>
+<style id="marketNavigationStyle">
+.primary-market-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px;padding:5px;background:var(--surface);border:1px solid var(--stroke);border-radius:14px}
+.primary-market-nav button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:11px 7px;border:1px solid transparent;border-radius:10px;color:var(--dim);background:transparent;font:inherit;line-height:1.3;min-width:0}
+.primary-market-nav strong{font-size:16px;color:var(--text)}.primary-market-nav small{font-size:11px;white-space:normal}
+.primary-market-nav button[aria-pressed=true]{border-color:var(--cyan);background:var(--soft);color:var(--cyan)}.primary-market-nav button[aria-pressed=true] strong{color:var(--cyan)}
+.primary-market-nav button:focus-visible,.market-page button:focus-visible,.market-page a:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.market-page{display:grid;gap:16px;min-width:0}.market-page-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}.market-page h2{font-size:26px;letter-spacing:-.03em}.market-page h3{font-size:16px;letter-spacing:-.02em}.market-kicker{font-size:10px;letter-spacing:.12em;font-weight:800;color:var(--cyan)}
+.market-info{border:1px solid var(--stroke);background:var(--soft);border-radius:12px;padding:14px;color:var(--dim);font-size:13px}.market-info b{color:var(--text)}
+.market-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.market-metrics>div,.market-section{background:var(--surface);border:1px solid var(--stroke);border-radius:14px;padding:14px;min-width:0}
+.market-metrics span{font-size:12px;color:var(--dim);display:block}.market-metrics strong{font-size:26px;color:var(--text);display:block;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.spot-controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--dim)}.spot-controls input[type=search]{border:1px solid var(--stroke);background:var(--soft);color:var(--text);border-radius:8px;padding:9px;max-width:100%}
+.spot-feed-head,.spot-feed-row{display:grid;grid-template-columns:1.1fr 1fr 1.6fr 1fr;gap:10px;align-items:center;padding:9px 7px;font-size:12px}
+.spot-feed-head{color:var(--dim);font-size:11px;margin-top:12px;border-bottom:1px solid var(--stroke)}.spot-feed{max-height:520px;overflow:auto}.spot-feed-row{border-bottom:1px solid var(--stroke);font-variant-numeric:tabular-nums}.spot-feed-row span{min-width:0;overflow-wrap:anywhere}.spot-feed-row span:first-child{font-weight:750}
+.course-grid{display:grid;grid-template-columns:1fr 1.45fr;gap:12px}.course-arkham{align-self:start}.course-arkham p{line-height:1.6;margin:12px 0}.market-status{color:var(--yellow);font-size:11px;border:1px solid var(--stroke);border-radius:6px;padding:4px 7px}.market-link{display:inline-block;margin:6px 12px 2px 0;font-size:12px;font-weight:750}.market-page .large-trade-panel{margin:12px 0 0}.market-page .market-watch{margin:0}
+@media(max-width:767px){.primary-market-nav{position:sticky;top:0;z-index:19;gap:4px;margin-bottom:13px}.primary-market-nav strong{font-size:14px}.primary-market-nav small{font-size:10px}.primary-market-nav button{padding:9px 3px}.market-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.course-grid{grid-template-columns:1fr}.market-section{padding:11px}.spot-feed-head,.spot-feed-row{grid-template-columns:1fr 1fr 1.3fr .8fr;gap:5px;font-size:11px;padding:9px 2px}.market-page h2{font-size:22px}.market-metrics strong{font-size:23px}}
+</style>
 </head>
 <body>
 <main>
 <header>
-  <div class="brand"><div class="logo">↗</div><div><h1>Scalp Radar <span style="color:#8498ad;font-size:12px;font-weight:500">v0.5 · Recovery 1</span></h1><p class="tagline">Futures market radar · USDT perpetual</p></div></div>
+  <div class="brand"><div class="logo">↗</div><div><h1>Scalp Radar <span style="color:#8498ad;font-size:12px;font-weight:500">v0.5 · Recovery 1</span></h1><p class="tagline">Crypto market radar · USDT perpetual</p></div></div>
   <div class="live-line"><span class="dot busy" id="dot"></span><span class="tiny" id="live">Menghubungkan…</span><button class="pill-btn" id="refresh">↻ Scan</button></div>
 </header>
+<nav class="primary-market-nav" id="primaryMarketNav" aria-label="Menu utama">
+<button id="navFutures" type="button" data-market-view="futures" aria-pressed="true" aria-controls="scalpingPanel"><strong>Futures</strong><small>Sinyal &amp; chart</small></button>
+<button id="navSpot" type="button" data-market-view="spot" aria-pressed="false" aria-controls="spotPanel"><strong>Spot</strong><small>Data &amp; sinyal Spot</small></button>
+<button id="navCourse" type="button" data-market-view="course" aria-pressed="false" aria-controls="coursePanel"><strong>Course</strong><small>Market intelligence</small></button>
+</nav>
 <div id="scalpingPanel">
 <div class="scanner-status-row"><section class="scanner-strip" aria-label="Status scanner"><b id="scanCompact">Menghubungkan scanner…</b><span id="scanCompactTime" class="tiny"></span></section><details class="diagnostics" id="diagnostics"><summary>Diagnostik scanner</summary><section class="status" id="hybridTrialPanel" hidden style="display:none"><div><strong>Hybrid V3 · validasi terakhir (bukan live)</strong><p class="status-note" id="hybridTrialStatus" role="status"></p></div></section>
 <section class="status"><div><strong id="message">Mengambil daftar market</strong><p class="status-note" id="scanDetails">Sinyal disimpan di server — tab Sudah berasal dari Potensi</p></div><div style="display:flex;align-items:center;gap:10px"><div class="track"><span id="progress"></span></div><span class="tiny" id="time">—</span></div></section>
@@ -391,15 +412,7 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
  <div class="freshness-line"><span id="freshnessSummary" class="tiny">Menunggu status sinyal</span><span class="tiny" title="Fresh berarti data memenuhi batas usia/quote/gerak, bukan sinyal pasti profit">Skor bukan probabilitas</span></div><div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><select id="freshFilter" aria-label="Status freshness"><option value="ALL">Semua status</option><option value="FRESH">Fresh</option><option value="LATE">Tertinggal</option><option value="STALE">Data usang</option><option value="HISTORICAL">Historis</option><option value="NO_EVENT">Tanpa event</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
  <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
 
-<section id="largeTradePanel" class="large-trade-panel" aria-label="Transaksi besar Futures">
- <div class="large-trade-head"><strong>Whale &amp; Shark · Futures</strong><label class="tiny" for="largeTradeWindow">Ringkasan koin <select id="largeTradeWindow"><option value="5">5m</option><option value="15">15m</option><option value="30">30m</option><option value="60" selected>1 jam</option></select></label></div>
- <span id="largeTradeStatus" class="tiny">Menunggu data transaksi…</span>
- <div id="tapeTotals" class="tiny"></div>
- <div id="tapeObservations" class="tiny"></div>
- <div class="large-trade-tier"><h3>🐋 Whale · 3 terbaru</h3><div id="whaleTradeList" class="large-trade-tier"></div></div>
- <div class="large-trade-tier"><h3>🦈 Shark · 3 terbaru</h3><div id="sharkTradeList" class="large-trade-tier"></div></div>
- <span class="tiny">Live: 2 menit terakhir. Ringkasan: transaksi agresor/cluster teramati, bukan jumlah wallet. Ambang berdasarkan turnover Futures per pair; bukan skor sinyal.</span>
-</section>
+
 </section>
 <section class="move5" id="move5Panel" hidden aria-labelledby="move5Title">
   <div class="move5-head">
@@ -436,7 +449,34 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 </section></div>
 <button id="drawerBackdrop" type="button" aria-label="Tutup inspector" hidden></button>
 <div class="history-panel" id="historyPanel"><button class="pill-btn" id="historyToggle">Riwayat sinyal 30 hari ▾</button><label for="historyFilter" class="tiny">Filter hasil</label> <select id="historyFilter" aria-label="Filter riwayat"><option value="ALL">Semua</option><option value="UP">Sudah Naik</option><option value="DOWN">Sudah Turun</option><option value="PENDING">Sedang dipantau</option><option value="OTHER">Selesai lainnya</option></select><div class="history-rows" id="historyRows" hidden></div><p class="tiny">Target/stop hanya berdasar close candle 5m. Riwayat bukan catatan profit atau order yang dieksekusi.</p></div>
-<section id="marketWatch" class="market-watch" aria-labelledby="marketWatchTitle">
+
+<details class="footer"><summary>Read-only · Skor heuristik, bukan probabilitas · Metodologi &amp; batasan</summary><div class="footer-copy"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div></details>
+</div>
+<section id="spotPanel" class="market-page" hidden aria-labelledby="spotTitle">
+<div class="market-page-heading"><div><span class="market-kicker">BINANCE SPOT · READ ONLY</span><h2 id="spotTitle">Spot radar</h2><p class="tiny">Feed Spot yang sudah dikumpulkan R12. Terpisah dari sinyal Futures.</p></div><button class="pill-btn" id="spotRefresh" type="button">Refresh data</button></div>
+<div class="market-info"><b>Mesin sinyal Spot belum aktif.</b> Data di bawah adalah cakupan feed dan candle tertutup, bukan rekomendasi beli/jual atau hasil prediksi.</div>
+<div class="market-metrics" id="spotMetrics">
+<div><span>Pair terpetakan</span><strong id="spotMapped">—</strong></div>
+<div><span>Pair teramati</span><strong id="spotObserved">—</strong></div>
+<div><span>Final diterima ≤90s</span><strong id="spotFresh">—</strong></div>
+<div><span>Koneksi WS</span><strong id="spotOnline">—</strong></div>
+</div>
+<div class="market-section"><div class="market-page-heading"><div><h3>Feed candle Spot 1m</h3><p class="tiny" id="spotStatus" role="status">Menunggu data.</p></div><div class="spot-controls"><input id="spotSearch" type="search" placeholder="Cari pair Spot" aria-label="Cari pair Spot"><label><input id="spotFreshOnly" type="checkbox"> Fresh saja</label></div></div>
+<div class="spot-feed-head"><span>Simbol</span><span>Status</span><span>Close candle (WIB)</span><span>Usia receipt</span></div><div id="spotRows" class="spot-feed" role="list"><p class="tiny">Belum ada data.</p></div><p class="tiny" style="margin-top:9px">Fresh = receipt candle terakhir maksimal 90 detik lalu; bukan bukti kesiapan formula atau histori lengkap.</p></div>
+</section>
+<section id="coursePanel" class="market-page" hidden aria-labelledby="courseTitle">
+<div class="market-page-heading"><div><span class="market-kicker">MARKET INTELLIGENCE · READ ONLY</span><h2 id="courseTitle">Course</h2><p class="tiny">Data pendukung untuk memahami pasar, bukan mesin sinyal entry.</p></div></div>
+<div class="course-grid"><div class="market-section course-arkham"><div class="market-page-heading"><div><span class="market-kicker">ON-CHAIN</span><h3>Arkham Whale Tracker</h3></div><span class="market-status">Belum terhubung</span></div><p class="tiny">Ruang untuk transfer wallet/entity besar, exchange inflow/outflow, aset, nilai USD, jaringan, dan waktu transaksi. Belum ada data Arkham; transfer on-chain bukan bukti BUY/SELL di exchange.</p><a class="market-link" href="https://intel.arkm.com/" target="_blank" rel="noopener noreferrer">Buka Arkham Intel ↗</a><a class="market-link" href="https://arkm.com/api" target="_blank" rel="noopener noreferrer">Dokumentasi integrasi ↗</a></div>
+<div class="market-section"><span class="market-kicker">EXCHANGE TAPE</span><h3>Whale &amp; Shark</h3><p class="tiny">Transaksi agresor besar Binance Futures yang sudah tersedia; tidak sama dengan wallet Arkham.</p><section id="largeTradePanel" class="large-trade-panel" aria-label="Transaksi besar Futures">
+ <div class="large-trade-head"><strong>Whale &amp; Shark · Futures</strong><label class="tiny" for="largeTradeWindow">Ringkasan koin <select id="largeTradeWindow"><option value="5">5m</option><option value="15">15m</option><option value="30">30m</option><option value="60" selected>1 jam</option></select></label></div>
+ <span id="largeTradeStatus" class="tiny">Menunggu data transaksi…</span>
+ <div id="tapeTotals" class="tiny"></div>
+ <div id="tapeObservations" class="tiny"></div>
+ <div class="large-trade-tier"><h3>🐋 Whale · 3 terbaru</h3><div id="whaleTradeList" class="large-trade-tier"></div></div>
+ <div class="large-trade-tier"><h3>🦈 Shark · 3 terbaru</h3><div id="sharkTradeList" class="large-trade-tier"></div></div>
+ <span class="tiny">Live: 2 menit terakhir. Ringkasan: transaksi agresor/cluster teramati, bukan jumlah wallet. Ambang berdasarkan turnover Futures per pair; bukan skor sinyal.</span>
+</section></div></div>
+<div class="market-section"><section id="marketWatch" class="market-watch" aria-labelledby="marketWatchTitle">
  <div class="headline market-watch-head"><h2 id="marketWatchTitle" class="section-title">Pantauan pasar</h2><span class="tiny">Binance USD-M · observasi harga, bukan sinyal entry</span></div>
  <div class="market-grid">
 
@@ -446,12 +486,69 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 <div class="movers"><strong>⚡ HIGH MOVE · 1H</strong><div class="mover-items" id="movers"><span class="tiny">Memantau pergerakan…</span></div></div>
  </div>
  </div>
+</section></div>
 </section>
-<details class="footer"><summary>Read-only · Skor heuristik, bukan probabilitas · Metodologi &amp; batasan</summary><div class="footer-copy"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div></details>
-</div>
 </main>
-<nav class="bottom-nav" aria-label="Navigasi mobile"><button type="button" data-nav="signals">Sinyal</button><button type="button" data-nav="moves">Gerak 5%</button><button type="button" data-nav="market">Pantauan</button><button type="button" data-nav="history">Riwayat</button></nav>
+
 <script src="/ui.js" defer></script>
+<script id="marketNavigationScript">
+(()=>{'use strict';
+ const by=id=>document.getElementById(id), views={futures:'scalpingPanel',spot:'spotPanel',course:'coursePanel'};
+ let view='futures',spot=null,spotBusy=false,receivedAt=0,spotError=false;
+ const num=x=>Number.isFinite(x)?String(x):'—';
+ const time=x=>Number.isFinite(x)&&x>0?new Date(x).toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta',hour12:false}):'—';
+ const age=x=>Number.isFinite(x)&&x>0&&x<=Date.now()?Math.floor((Date.now()-x)/1000):null;
+ function fresh(row){const a=age(row.lastReceipt);return a!==null&&a<=90;}
+ function renderSpot(){
+  const wrap=by('spotRows');wrap.replaceChildren();
+  const enabled=spot&&!spotError&&spot.enabled!==false,rows=enabled?Object.entries(spot.symbols||{}).filter(([,r])=>r.mapped===true):[];
+  const term=by('spotSearch').value.trim().toUpperCase();
+  const selected=rows.filter(([symbol,r])=>symbol.includes(term)&&(!by('spotFreshOnly').checked||fresh(r)));
+  selected.sort((a,b)=>Number(fresh(b[1]))-Number(fresh(a[1]))||a[0].localeCompare(b[0]));
+  for(const [symbol,r] of selected){
+   const row=document.createElement('div');row.className='spot-feed-row';row.setAttribute('role','listitem');
+   const a=age(r.lastReceipt),status=fresh(r)?'Fresh':a===null?'Belum ada':'Tertinggal';
+   for(const [i,v] of [symbol,status,time(r.lastClose),a===null?'—':a+'s'].entries()){
+    const span=document.createElement('span');span.textContent=v;
+    if(i===1)span.className=fresh(r)?'up':a===null?'flat':'down';row.append(span);
+   }
+   wrap.append(row);
+  }
+  if(!selected.length){const p=document.createElement('p');p.className='tiny';p.style.padding='12px';p.textContent=enabled?'Tidak ada pair yang cocok.':spotError?'Feed Spot tidak dapat diakses.':'Feed Spot belum tersedia.';wrap.append(p);}
+  for(const [id,key] of [['spotMapped','mapped'],['spotObserved','observed'],['spotFresh','freshFinals90s'],['spotOnline','online']])by(id).textContent=enabled?num(spot[key]):'—';
+  by('spotStatus').textContent=spotError?'Endpoint R12 tidak dapat diakses. Coba refresh.':!spot?'Menunggu data.':!enabled?'Feed Spot belum aktif.':selected.length+'/'+rows.length+' pair · snapshot '+time(receivedAt)+' WIB'+(spot.online===0?' · WS terputus':'');
+ }
+ async function pollSpot(){
+  if(view!=='spot'||spotBusy)return;
+  spotBusy=true;by('spotRefresh').disabled=true;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),7000);
+  try{const res=await fetch('/api/radar/r12',{cache:'no-store',signal:ctl.signal});if(!res.ok)throw Error('HTTP '+res.status);const data=await res.json();spot=data.enabled===false?{enabled:false}:(data.spot||{enabled:false});receivedAt=Date.now();spotError=false;}
+  catch(e){spot=null;spotError=true;}
+  finally{clearTimeout(timer);spotBusy=false;by('spotRefresh').disabled=false;if(view==='spot')renderSpot();}
+ }
+ function select(next,{scroll=true,hash=true}={}){
+  if(!Object.hasOwn(views,next))next='futures';
+  if(next!==view&&view==='futures'){const close=by('closeDetail');if(close&&!close.hidden)close.click();}
+  view=next;
+  for(const [key,id] of Object.entries(views))by(id).hidden=key!==view;
+  for(const b of document.querySelectorAll('[data-market-view]'))b.setAttribute('aria-pressed',String(b.dataset.marketView===view));
+  by('refresh').hidden=view!=='futures';
+  if(hash)history.replaceState(null,'','#'+view);
+  if(scroll)window.scrollTo({top:0,behavior:'instant'});
+  if(view==='spot'){renderSpot();pollSpot();}
+ }
+ document.querySelectorAll('[data-market-view]').forEach(b=>b.addEventListener('click',()=>select(b.dataset.marketView)));
+ by('spotRefresh').addEventListener('click',pollSpot);
+ by('spotSearch').addEventListener('input',renderSpot);by('spotFreshOnly').addEventListener('change',renderSpot);
+ // The existing market/tape rows open the Futures inspector. Reveal its containing panel first.
+ for(const type of ['click','keydown'])by('coursePanel').addEventListener(type,e=>{
+  if(type==='keydown'&&e.key!=='Enter'&&e.key!==' ')return;
+  if(e.target.closest('.large-trade-row,.mover')&&e.target.closest('#marketWatch,#largeTradePanel'))select('futures',{scroll:false});
+ },true);
+ window.addEventListener('hashchange',()=>select(location.hash.slice(1),{hash:false}));
+ document.addEventListener('DOMContentLoaded',()=>select(location.hash.slice(1),{scroll:false,hash:false}),{once:true});
+ setInterval(()=>{if(view==='spot'&&!document.hidden)pollSpot();},15000);
+})();
+</script>
 </body>
 </html>
 
