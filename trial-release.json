@@ -1,11 +1,11 @@
 {
   "schema": "scalpradar-trial-v1",
-  "sourceCommit": "32c97f42961c3ec38f67e41dbe5e70f8f718366c",
+  "sourceCommit": "d42c0f3b87766d4a980c7663e0f0f3945d2e8a1b",
   "files": {
-    "research/office_batch.py": "f6076f276c9046ee5c4bb21092c39f72751321988579951b54375918c1ebb61b",
+    "research/office_batch.py": "dc6bc16e0f076ca3b01981095306fa75af48680b8dfa7ad2f46b6474dc96a6e6",
     "research/lab_grid.py": "d7a8be42b6a7a3d55ce9c16b926d12b9bcc7cdcc5c1667cdda390887b7fa254b",
-    "research/office_r8.py": "20392e66a20648aeab6a428f92dfa0f80fd85dfd624cf0685528c7ec87d309af",
-    "research/r8_panel.py": "56727191ead723043eaf1389265d474cd941ac20eced4e6e29e8e79a89c8f460",
+    "research/office_r8.py": "b50af5081e3d88db5ba9dbe91666399f0ba718bb142b956beeb58edd2514eef5",
+    "research/r8_panel.py": "f93593c4f60ec66820ad6c77cd46568d2b3b96e167e8b920ec0824178ac7b350",
     "research/r8_lifecycle.py": "fd8a68be0a7ab02d3d0bf319341060f3f5270507f52f7db6fb68a6518fdc754a",
     "research/shadow_replay.py": "6714fa3f2715e33f9eddefcb9610ed98f52a0540c2b31187cf17f5d21cc9f97e",
     "eval_r8.py": "b1cc5031ae8b99b5817dc2673bba384ac8cd1aa975d57a561e5b2dd07b8b05b5"
