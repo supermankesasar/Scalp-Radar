@@ -1,0 +1,24 @@
+{
+  "asOfMs": 1797562157994,
+  "finishedMs": 1797562164132,
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "PAXGUSDT",
+    "SOLUSDT",
+    "XAUTUSDT",
+    "XAUUSDT"
+  ],
+  "rawSha256": "70c1bc46a6b3f377566bd40dad4d15fd9a2c61513ffe0331e2211817767e07b3",
+  "released": {
+    "4h": 18,
+    "15m": 18,
+    "1h": 18,
+    "5m": 18,
+    "1m": 18
+  },
+  "windows": 30,
+  "falseTimelyReceipts": 0,
+  "earlyVisible": 0,
+  "note": "Native Binance USD-M rows, simulated early arrivals and exchange event times. Fault replay only. No live coverage inference."
+}

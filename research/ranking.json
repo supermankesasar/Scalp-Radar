@@ -1,0 +1,7 @@
+{
+  "policy": "TP3_SL1.5",
+  "delay": 0,
+  "min_n": 100,
+  "cost_pct": 0.2,
+  "weights": {"gross": 35, "net": 25, "trim": 25, "control": 15}
+}

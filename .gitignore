@@ -7,3 +7,31 @@ patch_*.py
 .venv-research/
 hybrid-trials/
 python-wasp-preview.json
+
+# Local audit, SQLite database/sidecars, backups and transient output
+exports/
+audit-*.zip
+*.zip
+*.sqlite3*
+*.sqlite*
+*.db
+*.db-*
+database-location.json
+*.tmp
+*.temp
+*.bak
+*.log
+.pytest_cache/
+
+# Single-root local runtime
+results/
+runtime/
+research-settings.json
+
+# Three-folder local state
+database/
+main/runtime/
+trial/results/
+trial/research-settings.json
+
+trial/updates/

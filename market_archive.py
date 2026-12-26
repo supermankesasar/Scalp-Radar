@@ -147,12 +147,42 @@ class MarketArchive(MarketContextReader):
                 raise
             finally: db.close()
     def cached_rows(self,symbol,tf,limit,now,observed_at=None):
+        return self.cached_windows(symbol,{tf:limit},now,observed_at)[tf]
+    def cached_range(self,symbol,tf,first,last,observed_at):
+        """Read only the requested native range with original receipt times."""
         step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[tf]
-        end=now//step*step-1
+        if first>last or (last-first)//step>=1500:raise ValueError('invalid candle range')
         with self.read_db() as db:
-            rows=db.execute("SELECT payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",
-                ('kline_'+tf,symbol,end-(limit-1)*step,end,now if observed_at is None else observed_at)).fetchall()
-        return [json.loads(r[0]) for r in rows]
+            rows=db.execute("SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? ORDER BY source_ts",
+                            ('kline_'+tf,symbol,first,last,observed_at)).fetchall()
+        result=[]
+        for row in rows:
+            try:
+                payload=json.loads(row['payload'])
+                if int(payload[6])==row['source_ts'] and row['source_ts']<=row['received_at']:
+                    result.append((payload,row['received_at']))
+            except (ValueError,TypeError,IndexError,KeyError):continue
+        return result
+    def cached_windows(self,symbol,limits,now,observed_at=None,receipts=None):
+        """One bounded read-only connection per symbol, exact source/receipt limits."""
+        out={}
+        if not limits:return out
+        with self.read_db() as db:
+            for tf,limit in limits.items():
+                step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}[tf]
+                end=now//step*step-1
+                rows=db.execute("SELECT payload,source_ts,received_at FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=? AND source_ts<received_at ORDER BY source_ts",
+                    ('kline_'+tf,symbol,end-(limit-1)*step,end,now if observed_at is None else observed_at)).fetchall()
+                out[tf]=[]
+                if receipts is not None:receipts[tf]={}
+                for payload,stamp,received in rows:
+                    try:
+                        row=json.loads(payload)
+                        if int(row[6])!=stamp or stamp%step!=step-1:continue
+                    except (ValueError,TypeError,IndexError,KeyError,OverflowError):continue
+                    out[tf].append(row)
+                    if receipts is not None:receipts[tf][stamp]=received
+        return out
     def fetch(self,endpoint,params=None):
         # Shared pacing across workers. A restricted endpoint is not bypassed.
         while True:

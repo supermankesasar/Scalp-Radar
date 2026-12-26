@@ -14,10 +14,11 @@ try{
   assert.equal(j.append(c,[row]),true);
   assert.equal(j.append(c,[row]),false);
   assert.deepEqual(j.history(),[c]);
+  assert.equal(j.appendEarly(c,[row]),true);assert.equal(j.appendEarly(c,[row]),false);assert.deepEqual(j.earlyHistory(),[c]);
   assert.throws(()=>j.append({...c,cutoff:200},[row]),/cutoff/);
  }finally{j.close();}
  j=new ShadowJournal(path);
- try{assert.deepEqual(j.history(),[c]);}finally{j.close();}
+ try{assert.deepEqual(j.history(),[c]);assert.deepEqual(j.earlyHistory(),[c]);}finally{j.close();}
  const other=join(root,'legacy');mkdirSync(other);
  const bad=join(other,'node-shadow.sqlite3'),db=new DatabaseSync(bad);
  try{db.exec('CREATE TABLE signals(x INTEGER); INSERT INTO signals VALUES(123)');}finally{db.close();}

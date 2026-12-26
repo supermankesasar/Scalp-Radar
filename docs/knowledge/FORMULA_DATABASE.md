@@ -1,5 +1,9 @@
 # Formula Database — versioned parameters, not interchangeable
 
+## 18 Dec 2026 — observation rule for 5% moves
+
+Directional change = sign × 100 × (price / reference − 1). Use highs for UP touches and lows for DOWN. A maintained move requires both latest 1m closes at or beyond 5%. Confirm at the second consecutive qualifying close. Measure a delayed scenario at the open one full minute later through the horizon close, less 0.20 percentage points. This descriptive rule does not change R08, R12 or alert thresholds. [Gerak 5% dan hasil simulasi](archive/MOVE_WATCH_2026-12-18.md).
+
 All numeric thresholds below are **version-specific research or implementation parameters**, not optimized profitability guarantees. Units: % are percentage points of price/return unless noted; USDT notional is quote currency.
 
 ## v0.5 / historical live signaling

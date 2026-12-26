@@ -1,6 +1,6 @@
 # Python + Wasp research candidate (not production)
 
-Read [Knowledge Base](../../docs/knowledge/PYTHON_WASP_STACK.md). Existing Python and native Node launchers are untouched. Use a separate checkout and venv; do not install into production.
+Read [Knowledge Base](../../docs/knowledge/archive/PYTHON_WASP_STACK.md). Existing Python and native Node launchers are untouched. Use a separate checkout and venv; do not install into production.
 
 ## Offline first (Windows PowerShell, repository root, Python 3.11/3.12)
 

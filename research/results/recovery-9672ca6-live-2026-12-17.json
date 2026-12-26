@@ -1,0 +1,188 @@
+{
+  "all": {
+    "cacheSkipped": 281500,
+    "computed": 110460,
+    "cycles": 530,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 120897,
+      "1h": 627,
+      "4h": 4885,
+      "5m": 155091
+    },
+    "firstMs": 1797501994007,
+    "lastMs": 1797519770731,
+    "reused": 19320,
+    "successful": 129780,
+    "successfulPct": 31.5551,
+    "universe": 411280
+  },
+  "allMissingByTf": {
+    "15m": {
+      "HISTORY_GAP": 156432,
+      "NO_BARS": 848,
+      "TAIL_GAP": 82678
+    },
+    "1h": {
+      "HISTORY_GAP": 17282,
+      "NO_BARS": 1011,
+      "TAIL_GAP": 118951
+    },
+    "4h": {
+      "HISTORY_GAP": 12995,
+      "NO_BARS": 1535,
+      "TAIL_GAP": 19221
+    },
+    "5m": {
+      "HISTORY_GAP": 67071,
+      "LISTING_TOO_YOUNG": 2650,
+      "NO_BARS": 8295,
+      "TAIL_GAP": 77075
+    }
+  },
+  "allReadyByTf": {
+    "15m": 171322,
+    "1h": 274036,
+    "4h": 377529,
+    "5m": 256189
+  },
+  "distinctRetainedCloses": 8,
+  "excludingFirst15Minutes": {
+    "cacheSkipped": 261275,
+    "computed": 109684,
+    "cycles": 502,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 116445,
+      "1h": 608,
+      "4h": 4854,
+      "5m": 139368
+    },
+    "firstMs": 1797502930669,
+    "lastMs": 1797519770731,
+    "reused": 18593,
+    "successful": 128277,
+    "successfulPct": 32.9294,
+    "universe": 389552
+  },
+  "last15Minutes": {
+    "cacheSkipped": 15116,
+    "computed": 5114,
+    "cycles": 27,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 3431,
+      "1h": 2,
+      "4h": 275,
+      "5m": 11408
+    },
+    "firstMs": 1797518904755,
+    "lastMs": 1797519770731,
+    "reused": 722,
+    "successful": 5836,
+    "successfulPct": 27.8541,
+    "universe": 20952
+  },
+  "last288": {
+    "cacheSkipped": 141521,
+    "computed": 70725,
+    "cycles": 288,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 57759,
+      "1h": 310,
+      "4h": 3019,
+      "5m": 80433
+    },
+    "firstMs": 1797510088735,
+    "lastMs": 1797519770731,
+    "reused": 11242,
+    "successful": 81967,
+    "successfulPct": 36.6762,
+    "universe": 223488
+  },
+  "lastScanByTf": {
+    "15m": {
+      "missingNewest": 386,
+      "reasons": {
+        "HISTORY_GAP": 216,
+        "READY": 265,
+        "TAIL_GAP": 295
+      }
+    },
+    "1h": {
+      "missingNewest": 386,
+      "reasons": {
+        "HISTORY_GAP": 18,
+        "READY": 374,
+        "TAIL_GAP": 384
+      }
+    },
+    "4h": {
+      "missingNewest": 0,
+      "reasons": {
+        "HISTORY_GAP": 26,
+        "READY": 750
+      }
+    },
+    "5m": {
+      "missingNewest": 326,
+      "reasons": {
+        "HISTORY_GAP": 248,
+        "LISTING_TOO_YOUNG": 5,
+        "READY": 280,
+        "TAIL_GAP": 243
+      }
+    }
+  },
+  "limits": "Same-process ledger, including reuse. First 15 minutes excluded by convention. The final retained close can still receive late frames. No causal or trading conclusion.",
+  "localAuditSha256": "c223aa2c53711fd13204e64e4ed8735166db90f02ac4ae1235e115b2ba3410ec",
+  "repairTotals": {
+    "archiveLateRows": 145194,
+    "archiveRead": 10821,
+    "archiveRows": 239832,
+    "archiveUsed": 237833,
+    "errors": 2,
+    "restRequested": 9062,
+    "restRows": 13399,
+    "restUsed": 12768
+  },
+  "retained": {
+    "cacheSkipped": 33913,
+    "computed": 13720,
+    "cycles": 64,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 7878,
+      "1h": 7,
+      "4h": 620,
+      "5m": 25408
+    },
+    "firstMs": 1797517667678,
+    "lastMs": 1797519770731,
+    "reused": 2031,
+    "successful": 15751,
+    "successfulPct": 31.7151,
+    "universe": 49664
+  },
+  "sessionStartMs": 1797501993990,
+  "source": {
+    "commit": "9672ca6da3e5a6aa3230216e982558c81268abab",
+    "dirty": false,
+    "preserveHistory": true,
+    "runtimeSha256": "537ed836c2e8e8e2844fde3ae210271844a4a9426b14eaed4fb5a64766984534"
+  },
+  "ws5mLastObservationPerClose": {
+    "LATE": 585,
+    "MISSING": 2848,
+    "TIMELY": 2775
+  },
+  "zip": "scalp-radar-LITE-20261217-170559-599137.zip",
+  "zipAuditLastMs": 1797502222172,
+  "zipAuditOpportunities": 6208,
+  "zipAuditReady": 106,
+  "zipAuditScans": 8,
+  "zipSha256": "a2205cad0175005e5ebaff83f10fe1725d112da5986ba49b508df43c7e1f2151",
+  "zipSnapshotBeforeSession": true,
+  "zipSnapshotMs": 1797501959600
+}

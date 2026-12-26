@@ -5,7 +5,9 @@ import json,time,sqlite3,threading,math,os
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from filters import r12, r12_micro
+from filters import r12, r12_micro, r7_live
+import r8_shadow
+from move_path import classify
 import r12_dataset
 from scan_math import parse_klines, rsi, macd_hist, extra_indicators
 from stream_engine import close_at
@@ -19,18 +21,29 @@ class RadarR12:
         self.spot=spot
         self.adaptive_depth=None
         self.dataset_enabled=os.getenv('SCANNER_R12_DATASET','1')=='1'
+        self.r7=r7_live.Forward() if os.getenv('SCANNER_R7_FORWARD','0')=='1' else None
+        self.r7_meta={};self.r7_rows=[];self.r7_counts=Counter()
+        self.r8=None
         self.lock=threading.RLock();self.latest={};self.last_error=None;self.cut=None
         self.context={};self.context_at=0;self.market24={};self.context_error=None
         self.rows={};self.reasons={};self.symbols=[];self.finished=False
         with self.db() as db:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS r12_cycles(cutoff INTEGER PRIMARY KEY,finished INTEGER,universe INTEGER,eligible INTEGER,coverage TEXT,reasons TEXT);
+            CREATE TABLE IF NOT EXISTS r12_chase_diagnostics(cutoff INTEGER PRIMARY KEY,counts TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS r7_cycles(cutoff INTEGER PRIMARY KEY,counts TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS r12_events(symbol TEXT,cutoff INTEGER,decision INTEGER,rule TEXT,state TEXT,direction TEXT,version TEXT,payload TEXT,PRIMARY KEY(symbol,cutoff,rule,direction));
             CREATE TABLE IF NOT EXISTS r12_entries(id INTEGER PRIMARY KEY,symbol TEXT,cutoff INTEGER,decision INTEGER,rule TEXT,direction TEXT,entry_at INTEGER,quote REAL,atr REAL,complete INTEGER DEFAULT 0,UNIQUE(symbol,cutoff,rule,direction));
             CREATE INDEX IF NOT EXISTS r12_pending ON r12_entries(entry_at) WHERE complete=0;
             CREATE TABLE IF NOT EXISTS r12_outcomes(entry_id INTEGER,horizon INTEGER,state TEXT,gross REAL,mfe REAL,mae REAL,evaluated INTEGER,PRIMARY KEY(entry_id,horizon));
             """)
             if self.dataset_enabled:r12_dataset.schema(db)
+        if self.r7 and os.getenv("SCANNER_R8_CAPTURE","0")=="1":
+            try:self.r8=r8_shadow.Collector(path,engine)
+            except Exception as exc:print("R8 capture disabled:",exc,flush=True)
+        if self.r7:print('R7 FORWARD SHADOW enabled: seven rule families, PRICE_PATH vs BOOK, no live ranking change.',flush=True)
+    def set_market(self,metadata):
+        if self.r7:self.r7_meta={s:classify(s,v.get('contractType'),v.get('underlyingType')) for s,v in metadata.items()}
     @contextmanager
     def db(self,read=False):
         if read:
@@ -94,6 +107,10 @@ class RadarR12:
     def new_cycle(self,cut):
         self.cut=cut;self.rows={};self.reasons={};self.finished=False
         with self.engine.lock:self.symbols=sorted(self.engine.symbols)
+        self.r7_rows=[];self.r7_counts=Counter();self.r7_btc_hourly=None;self.r7_error=None
+        self.r7_inputs={}
+        self.r8_cov={};self.r8_triggers=[]
+        if self.r7:self.r7.prune(cut,set(self.symbols))
         # Rotate first-processed symbols fairly across time; no alphabetical starvation.
         if self.symbols:
             i=(cut//STEP*53)%len(self.symbols);self.symbols=self.symbols[i:]+self.symbols[:i]
@@ -122,7 +139,7 @@ class RadarR12:
             micro=self.engine.minute(s,cut,now)
             d=self.context.get(s,{}) if self.context_at<=cut else {}
             d={k:v for k,v in d.items() if (not k.startswith('oi') or 0<=cut-d.get('oiSourceTs',0)<=20*STEP) and (k not in ('fundingSnapshot','basisPct','fundingSourceTs') or 0<=cut-d.get('fundingSourceTs',0)<=40*STEP)}
-            spot=self.spot.divergence(s,cut,now,bars) if self.spot is not None else None
+            spot_status,spot=self.spot.snapshot(s,cut,now,bars) if self.spot is not None else ({"status":"DISABLED"},None)
             f=r12.features(bars,cut,self.engine.candles(s,'5m',31,cut+1) or [],self.engine.candles(s,'1h',31,cut+1) or [],btc,micro,d,ask,bid,spread,spot=spot)
             if f is not None:
                 parsed=parse_klines(bars,cut+1);cl=[x['close'] for x in parsed]
@@ -130,6 +147,7 @@ class RadarR12:
                     'rsiDelta5':rsi(cl)-rsi(cl[:-5]),'macdDelta5':macd_hist(cl)-macd_hist(cl[:-5]),
                     **(extra_indicators(parsed) or {})}
                 f['closedBar1m']=bars[-1]
+                f['spotDataStatus']=spot_status
                 f['adaptiveDepth100ms']=self.adaptive_depth.minute(s,cut) if self.adaptive_depth else None
                 f['derivativeSource']={k:d.get(k) for k in ('oiSourceTs','fundingSourceTs')}
                 f['contextAsOf']=self.context_at if d else None
@@ -140,9 +158,84 @@ class RadarR12:
             f['decisionAt']=decision;f['receiptAt']=receipt
             self.rows[s]=(f,r12.candidates(f),sum(float(r[7]) for r in bars[-15:]))
             self.reasons[s]='OK'
+            if self.r7:self.r7_inputs[s]=bars
+        # Existing R12 gets the decision budget first. R7 may only use
+        # remaining time; never delay the baseline's per-symbol decisions.
+        if self.r7 and len(self.rows)==len(self.symbols):
+            self.r7_drain(cut)
+        elif self.r7 and ms()-cut<12000:
+            self.r7_drain(cut)
+    def r7_drain(self,cut):
+        for s,bars in list(self.r7_inputs.items()):
+            if ms()-cut>14500:break
+            self.r7_inputs.pop(s,None)
+            try:self.r7_sample(s,cut,bars)
+            except Exception as exc:
+                self.r7_counts['error']+=1;self.r7_error=str(exc)[:160]
+    def r7_sample(self,s,cut,bars):
+        if self.r7_meta.get(s)!='CRYPTO':self.r7_counts['outside_crypto_or_unknown']+=1;return
+        t=ms()
+        if t-cut>15000:self.r7_counts['deadline']+=1;return
+        def native(sym,tf,n,step,prior=False):
+            # At 5m/15m close use preceding native window, aggregate
+            # the newly closed interval from the already visible 1m bars.
+            end=cut if prior and (cut+1)%step==0 else cut+1
+            raw=self.engine.candles(sym,tf,n,end,observed_at=t) or []
+            return r12.parse(raw,cut)
+        is5=(cut+1)%(5*STEP)==0
+        five=native(s,'5m',31 if is5 else 15,5*STEP,True)
+        fifteen=[];hourly=[];btc_hourly=[]
+        if is5:
+            fifteen=native(s,'15m',110,15*STEP,True) or native(s,'15m',15,15*STEP,True)
+            if any((s,side) in self.r7.legs for side in (1,-1)):
+                hourly=native(s,'1h',73,60*STEP)
+                if self.r7_btc_hourly is None:self.r7_btc_hourly=native('BTCUSDT','1h',73,60*STEP)
+                btc_hourly=self.r7_btc_hourly
+        one=r12.parse(bars,cut)
+        signals,cov=self.r7.select(s,cut,one,five,fifteen,hourly,btc_hourly)
+        for (rule,side),state in cov.items():self.r7_counts[rule+':'+side+':'+state]+=1
+        a=r12.atr(five);price=one[-1][4] if one else None
+        d=ms()
+        if self.r8:
+            for rule in r7_live.RULES:
+                for di in ('UP','DOWN'):
+                    key=(s,'LONG' if di=='UP' else 'SHORT',rule)
+                    state=cov.get((rule,di))
+                    # No control from unevaluated or missing inputs.
+                    code=(r8_shadow.NOT_EVALUATED if d-cut>15000 or (not is5 and rule not in ('SWEEP_RECLAIM','EXHAUSTION'))
+                          else r8_shadow.NO_TRIGGER if state=='rejected'
+                          else r8_shadow.NOT_EVALUATED if state=='trigger'
+                          else r8_shadow.DATA_UNAVAILABLE)
+                    self.r8_cov[key]=(code,r8_shadow.NOT_EVALUATED)
+        if d-cut>15000:self.r7_counts['deadline']+=1;return
+        if not a or not price:return
+        ask,bid,spread=self.book(s,d)
+        for rule,side in signals:
+            key=(s,rule,side);cooldown=(60 if rule=='RUNNER_RECLAIM' else 15)*STEP
+            if cut-self.r7.last.get(key,-10**18)<cooldown:
+                self.r7_counts[rule+':cooldown']+=1;continue
+            if len(self.r7_rows)>=40:
+                self.r7_counts[rule+':cycle_cap']+=1;continue
+            self.r7.last[key]=cut
+            quote=ask if side=='UP' else bid
+            chase=((quote-price) if side=='UP' else (price-quote))/a if quote is not None else None
+            gated=(chase is not None and spread is not None and spread<=.08
+                   and -.25<=chase<=.4)
+            self.r7_rows.append((s,rule,side,d,a,price,quote,spread,chase,gated))
+            if self.r8:
+                di='LONG' if side=='UP' else 'SHORT'
+                self.r8_cov[s,di,rule]=(r8_shadow.TRIGGERED,
+                    r8_shadow.TRIGGERED if gated else r8_shadow.DATA_UNAVAILABLE if spread is None or quote is None or chase is None else r8_shadow.NO_TRIGGER)
+                q=self.market24.get(s)
+                qvol=q[1] if q and self.context_at<=cut and 0<=cut-q[0]<=40*STEP else None
+                self.r8_triggers.append((s,rule,di,d,a,price,bid,ask,spread,gated,qvol))
+            self.r7_counts[rule+':PATH_READY']+=1
+            self.r7_counts[rule+(':BOOK_READY' if gated else ':BOOK_WAIT')]+=1
     def finish(self):
         cut=self.cut;coverage=Counter();reasons=Counter(self.reasons.get(s,'PROCESSING_DEADLINE') for s in self.symbols)
         rows=self.rows
+        if self.r7:self.r7_counts['unprocessed_before_deadline']+=len(self.r7_inputs)
+        chase_diagnostics=Counter()
         # Formula 25: same sampled cohort in both denominators; only aggregate after window.
         # Context received prior to cutoff; report as diagnostic, never as a retroactive trigger.
         sample={s:v for s,v in rows.items() if s in self.market24 and self.context_at<=cut and 0<=cut-self.market24[s][0]<=40*STEP}
@@ -153,6 +246,8 @@ class RadarR12:
         with self.db() as db:
             if dataset_rows:db.executemany("INSERT OR IGNORE INTO r12_feature_samples VALUES(?,?,?,?,?,?,?)",dataset_rows)
             for s,(f,tags,_) in rows.items():
+                for direction in ('UP','DOWN'):
+                    chase_diagnostics[direction+':'+r12.chase_gate_reason(f,direction)]+=1
                 for no,key in r12.FORMULAS.items():
                     if f.get(key) is not None:coverage[str(no)]+=1
                 for rule,state,di in tags:
@@ -164,6 +259,34 @@ class RadarR12:
                     entry=(f['decisionAt']//STEP+1)*STEP
                     db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",(s,cut,f['decisionAt'],rule,di,entry,quote,f['atr5m']))
             db.execute("INSERT OR IGNORE INTO r12_cycles VALUES(?,?,?,?,?,?)",(cut,ms(),len(self.symbols),len(rows),pack(dict(coverage)),pack(dict(reasons))))
+            db.execute("INSERT OR IGNORE INTO r12_chase_diagnostics VALUES(?,?)",(cut,pack(dict(chase_diagnostics))))
+            if self.r7:
+                for s,rule,di,d,a,price,quote,spread,chase,gated in self.r7_rows:
+                    for track,state,context in (('PATH','READY',None),('BOOK','READY' if gated else 'WAIT',quote)):
+                        name='R7_'+rule+'_'+track
+                        payload=pack(dict(version=r7_live.VERSION,price=price,atr5m=a,cutoff=cut,decisionAt=d,
+                                          quote=context,spreadPct=spread,chaseATR=chase,track=track,assetGroup='CRYPTO',
+                                          entryModel='NEXT_1M_OPEN',bookGatePassed=gated))
+                        db.execute("INSERT OR IGNORE INTO r12_events VALUES(?,?,?,?,?,?,?,?)",
+                                   (s,cut,d,name,state,di,r7_live.VERSION,payload))
+                        if state=='READY':
+                            db.execute("INSERT OR IGNORE INTO r12_entries(symbol,cutoff,decision,rule,direction,entry_at,quote,atr) VALUES(?,?,?,?,?,?,?,?)",
+                                       (s,cut,d,name,di,(d//STEP+1)*STEP,context,a))
+                db.execute("INSERT OR IGNORE INTO r7_cycles VALUES(?,?)",(cut,pack(dict(self.r7_counts))))
+        if self.r8:
+            try:
+                syms=[s for s in self.symbols if self.r7_meta.get(s)=='CRYPTO']
+                for s in syms:
+                    for direction in r8_shadow.DIRECTIONS:
+                        for family in r7_live.RULES:
+                            if (s,direction,family) not in self.r8_cov:
+                                reason=self.reasons.get(s,'PROCESSING_DEADLINE')
+                                code=(r8_shadow.DATA_UNAVAILABLE if reason in ('NO_TIMELY_WS_CLOSE','SEED_OR_GAP','INVALID_FEATURE')
+                                      else r8_shadow.NOT_EVALUATED)
+                                self.r8_cov[s,direction,family]=(code,r8_shadow.NOT_EVALUATED)
+                self.r8.offer(cut,syms,self.r8_cov,self.r8_triggers)
+            except Exception as exc:
+                print("R8 capture:",str(exc)[:160],flush=True)
         self.settle(cut)
         with self.lock:self.latest={'cutoff':cut,'universe':len(self.symbols),'eligible':len(rows),'formulaCoverage':{str(n):coverage[str(n)] for n in r12.FORMULAS},'reasons':dict(reasons),'rotationSample':len(sample),'contextError':self.context_error,'events':sum(len(v[1]) for v in rows.values()),'datasetEnabled':self.dataset_enabled,'datasetAttempted':len(dataset_rows),'datasetCompressedBytes':sum(len(x[-1] or b'') for x in dataset_rows)}
         # Rank observed aggressive quote flow independently of the production signal ranking.
@@ -179,11 +302,17 @@ class RadarR12:
                 'buyPressure':sorted((x for x in values if x['netAggressiveQuote']>0),key=lambda x:-x['netAggressiveQuote'])[:10],
                 'sellPressure':sorted((x for x in values if x['netAggressiveQuote']<0),key=lambda x:x['netAggressiveQuote'])[:10]}
         with self.lock:
+            if self.r8:self.latest['r8Capture']={'enabled':True,'error':self.r8.error,'droppedCycles':self.r8.dropped}
+            if self.r7:self.latest['r7Forward']={'version':r7_live.VERSION,'counts':dict(self.r7_counts),'lastError':getattr(self,'r7_error',None)}
+            self.latest['spotDecisionStatus']=dict(Counter(f.get('spotDataStatus',{}).get('status','UNKNOWN') for f,_,_ in rows.values()))
+            self.latest['chaseDiagnostics']=dict(chase_diagnostics)
             self.latest['moneyFlow15m']={k:money_rows(k) for k in ('moneyFlow','candleMoneyFlow','spotMoneyFlow')}
             self.latest['microCoverage']={k:sum(v[0].get(k) is not None for v in rows.values()) for k in
                 ('vpin','weightedObiQuote','bidLtrQuote','askLtrQuote','ofiNormalized','hawkesRatioFixed',
                  'liqShortRatio','liqLongRatio','adaptiveChaseUp','adaptiveChaseDown')}
         self.finished=True
+        if self.r7 and (cut+1)%(5*STEP)==0:
+            print('[R7 SHADOW] PATH:',len(self.r7_rows),'BOOK:',sum(x[-1] for x in self.r7_rows),'errors:',self.r7_counts['error'],flush=True)
         if ms()-self.context_at>=5*STEP:self.refresh_context(ms())
     def settle(self,cut):
         # Read pending observations outside writer lock; only bounded short batched writes.
@@ -217,6 +346,7 @@ class RadarR12:
             try:self.tick();self.last_error=None
             except Exception as exc:self.last_error=str(exc)[:200];print('R12:',self.last_error,flush=True)
             heartbeat();self.engine.stop.wait(.5)
+        if self.r8:self.r8.close()
     def status(self):
         with self.lock:latest=dict(self.latest)
         return {'enabled':True,'shadow':True,'version':r12.VERSION,'latestCycle':latest,'lastError':self.last_error,'formulas':r12.FORMULAS,'spot':self.spot.status() if self.spot is not None else {'enabled':False}}

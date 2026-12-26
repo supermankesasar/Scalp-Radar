@@ -1,0 +1,348 @@
+{
+  "startMs": 1797555600000,
+  "endMs": 1797564899999,
+  "postStartMs": 1797563100000,
+  "symbols": {
+    "highAtr": [
+      "BLESSUSDT",
+      "SIRENUSDT",
+      "FRAXUSDT",
+      "NOTUSDT",
+      "OUSDT",
+      "CAPUSDT",
+      "AKEUSDT",
+      "EGLDUSDT",
+      "RIVERUSDT",
+      "POWERUSDT",
+      "CLOUSDT",
+      "BANKUSDT",
+      "AVNTUSDT",
+      "ONEUSDT",
+      "MMTUSDT",
+      "TAKEUSDT",
+      "FIGHTUSDT",
+      "INITUSDT",
+      "ZILUSDT",
+      "ARXUSDT",
+      "MUSDT",
+      "PROMUSDT",
+      "EDENUSDT",
+      "BEATUSDT",
+      "EVAAUSDT",
+      "AIOTUSDT",
+      "ELSAUSDT",
+      "DYMUSDT",
+      "MONUSDT",
+      "MIRAUSDT"
+    ],
+    "comparison": [
+      "POLUSDT",
+      "EULUSDT",
+      "INJUSDT",
+      "SOMIUSDT",
+      "1000FLOKIUSDT",
+      "我踏马来了USDT",
+      "NILUSDT",
+      "KOMAUSDT",
+      "MANTRAUSDT",
+      "ZEREBROUSDT",
+      "COLLECTUSDT",
+      "BROCCOLIF3BUSDT",
+      "APRUSDT",
+      "EIGENUSDT",
+      "JUPUSDT",
+      "REUSDT",
+      "PARTIUSDT",
+      "PIXELUSDT",
+      "BICOUSDT",
+      "BREVUSDT",
+      "PUNDIXUSDT",
+      "SAPIENUSDT",
+      "POWRUSDT",
+      "XNYUSDT",
+      "XRPUSDT",
+      "AGLDUSDT",
+      "FILUSDT",
+      "DRIFTUSDT",
+      "GOATUSDT",
+      "YGGUSDT"
+    ],
+    "gold": [
+      "PAXGUSDT",
+      "XAUTUSDT",
+      "XAUUSDT"
+    ]
+  },
+  "nativeRows": 9765,
+  "reports": 75,
+  "rowsSha256": "8a268c27b67e8eb1cf65da679aee108bb3e24b54c21b18672c830d5e4e8f1152",
+  "cells": [
+    {
+      "minutes": 15,
+      "group": "all",
+      "symbolWindows": 1827,
+      "sideWindows": 3654,
+      "touched": 44,
+      "distinctSymbols": 7,
+      "largestSymbolTouches": 15,
+      "up": 23,
+      "states": {
+        "HELD": 11,
+        "FADED": 11,
+        "BRIEF": 6,
+        "WICK_ONLY": 16
+      },
+      "delayedObserved": 18,
+      "delayedPositive": 4,
+      "delayedNetMeanPct": -0.876956
+    },
+    {
+      "minutes": 15,
+      "group": "comparison",
+      "symbolWindows": 870,
+      "sideWindows": 1740,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 15,
+      "group": "gold",
+      "symbolWindows": 87,
+      "sideWindows": 174,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 15,
+      "group": "highAtr",
+      "symbolWindows": 870,
+      "sideWindows": 1740,
+      "touched": 44,
+      "distinctSymbols": 7,
+      "largestSymbolTouches": 15,
+      "up": 23,
+      "states": {
+        "HELD": 11,
+        "FADED": 11,
+        "BRIEF": 6,
+        "WICK_ONLY": 16
+      },
+      "delayedObserved": 18,
+      "delayedPositive": 4,
+      "delayedNetMeanPct": -0.876956
+    },
+    {
+      "minutes": 15,
+      "group": "post1005",
+      "symbolWindows": 252,
+      "sideWindows": 504,
+      "touched": 4,
+      "distinctSymbols": 4,
+      "largestSymbolTouches": 1,
+      "up": 1,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 1,
+        "WICK_ONLY": 3
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 30,
+      "group": "all",
+      "symbolWindows": 1638,
+      "sideWindows": 3276,
+      "touched": 82,
+      "distinctSymbols": 9,
+      "largestSymbolTouches": 19,
+      "up": 41,
+      "states": {
+        "HELD": 21,
+        "FADED": 25,
+        "BRIEF": 15,
+        "WICK_ONLY": 21
+      },
+      "delayedObserved": 43,
+      "delayedPositive": 14,
+      "delayedNetMeanPct": -1.373957
+    },
+    {
+      "minutes": 30,
+      "group": "comparison",
+      "symbolWindows": 780,
+      "sideWindows": 1560,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 30,
+      "group": "gold",
+      "symbolWindows": 78,
+      "sideWindows": 156,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 30,
+      "group": "highAtr",
+      "symbolWindows": 780,
+      "sideWindows": 1560,
+      "touched": 82,
+      "distinctSymbols": 9,
+      "largestSymbolTouches": 19,
+      "up": 41,
+      "states": {
+        "HELD": 21,
+        "FADED": 25,
+        "BRIEF": 15,
+        "WICK_ONLY": 21
+      },
+      "delayedObserved": 43,
+      "delayedPositive": 14,
+      "delayedNetMeanPct": -1.373957
+    },
+    {
+      "minutes": 30,
+      "group": "post1005",
+      "symbolWindows": 63,
+      "sideWindows": 126,
+      "touched": 3,
+      "distinctSymbols": 3,
+      "largestSymbolTouches": 1,
+      "up": 0,
+      "states": {
+        "HELD": 2,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 1
+      },
+      "delayedObserved": 1,
+      "delayedPositive": 1,
+      "delayedNetMeanPct": 0.487285
+    },
+    {
+      "minutes": 60,
+      "group": "all",
+      "symbolWindows": 1260,
+      "sideWindows": 2520,
+      "touched": 133,
+      "distinctSymbols": 9,
+      "largestSymbolTouches": 24,
+      "up": 74,
+      "states": {
+        "HELD": 39,
+        "FADED": 40,
+        "BRIEF": 18,
+        "WICK_ONLY": 36
+      },
+      "delayedObserved": 77,
+      "delayedPositive": 27,
+      "delayedNetMeanPct": -1.215111
+    },
+    {
+      "minutes": 60,
+      "group": "comparison",
+      "symbolWindows": 600,
+      "sideWindows": 1200,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 60,
+      "group": "gold",
+      "symbolWindows": 60,
+      "sideWindows": 120,
+      "touched": 0,
+      "distinctSymbols": 0,
+      "largestSymbolTouches": 0,
+      "up": 0,
+      "states": {
+        "HELD": 0,
+        "FADED": 0,
+        "BRIEF": 0,
+        "WICK_ONLY": 0
+      },
+      "delayedObserved": 0,
+      "delayedPositive": 0,
+      "delayedNetMeanPct": null
+    },
+    {
+      "minutes": 60,
+      "group": "highAtr",
+      "symbolWindows": 600,
+      "sideWindows": 1200,
+      "touched": 133,
+      "distinctSymbols": 9,
+      "largestSymbolTouches": 24,
+      "up": 74,
+      "states": {
+        "HELD": 39,
+        "FADED": 40,
+        "BRIEF": 18,
+        "WICK_ONLY": 36
+      },
+      "delayedObserved": 77,
+      "delayedPositive": 27,
+      "delayedNetMeanPct": -1.215111
+    }
+  ],
+  "note": "Rolling five-minute checkpoints on fixed native 1m data. Simulated arrival. Count up/down separately. Overlapping observations, no R08 alerts or independent trades. After two 5% closes, wait 60s, use next open to horizon close, subtract 0.20 pp. Post1005 is a subset. No complete 60m window after 10:05."
+}

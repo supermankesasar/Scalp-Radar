@@ -109,7 +109,9 @@ class ScannerTests(unittest.TestCase):
         data=app.snapshot('AAAUSDT')
         self.assertEqual(data['symbol'],'AAAUSDT')
         self.assertTrue(data['openInterest']['available'])
-        self.assertEqual(len(data['chart5m']),80)
+        self.assertEqual(len(data['chart5m']),120)
+        self.assertEqual(data['chart5m'][-1]['ema21'], data['indicators']['5m']['ema21'])
+        self.assertEqual(data['charts']['4h'][-1]['closeTime'], data['indicators']['4h']['time'])
         self.assertIn(data['analysis']['status'],('WAIT','WATCH LONG','WATCH SHORT'))
         with self.assertRaises(ValueError):
             app.snapshot('BADUSDT')

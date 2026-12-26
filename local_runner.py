@@ -58,6 +58,9 @@ def monitor(child,request,live):
 
 def main():
     env=dict(os.environ);env['SCANNER_DB']=str(stable_db())
+    if ROOT.name.lower()=='main' and (ROOT.parent/'trial/office-enabled.json').is_file():
+        from office_release import apply_pending
+        apply_pending(ROOT.parent)
     print('Persistent database:',env['SCANNER_DB'],flush=True)
     live=env.get('SCANNER_LIVE_UPDATE')=='1'
     if live:print('Live GitHub update enabled: every 60 minutes; graceful restart only.',flush=True)

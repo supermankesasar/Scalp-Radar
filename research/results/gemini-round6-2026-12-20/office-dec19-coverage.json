@@ -1,0 +1,502 @@
+{
+  "schema": "eval_contract_v1",
+  "cohort": "OFFICE_20261219",
+  "sessionStartAfterWarmup": 1797589506329,
+  "sessionEnd": 1797643219384,
+  "exactCommit": "6df283066771def882c745b2f601a67969a7b054",
+  "r12Ids": 156455,
+  "r12DecisionRange": [
+    1797556921366,
+    1797643213309
+  ],
+  "plannedTrialCountM": 1078,
+  "trialCountM": 672,
+  "costScenarios": [
+    0.1,
+    0.2,
+    0.35
+  ],
+  "coverage": [
+    {
+      "rule": "COILED_TRIGGER",
+      "status": "unknown",
+      "n": 158972
+    },
+    {
+      "rule": "COILED_WATCH",
+      "status": "unknown",
+      "n": 52180
+    },
+    {
+      "rule": "EXH_FLOW",
+      "status": "rejected",
+      "n": 10
+    },
+    {
+      "rule": "EXH_FLOW",
+      "status": "unknown",
+      "n": 4047
+    },
+    {
+      "rule": "EXH_FLOW_15S",
+      "status": "rejected",
+      "n": 3666
+    },
+    {
+      "rule": "EXH_FLOW_15S",
+      "status": "unknown",
+      "n": 391
+    },
+    {
+      "rule": "EXH_PRICE",
+      "status": "rejected",
+      "n": 10
+    },
+    {
+      "rule": "EXH_PRICE",
+      "status": "unknown",
+      "n": 4047
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "status": "nonCryptoOrMissingMetadata",
+      "n": 55
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "status": "rejected",
+      "n": 3387
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "status": "selected",
+      "n": 279
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "status": "unknown",
+      "n": 391
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "status": "rejected",
+      "n": 141521
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "status": "selected",
+      "n": 1063
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "status": "unknown",
+      "n": 16388
+    },
+    {
+      "rule": "ORIG_CONT",
+      "status": "nonCryptoOrMissingMetadata",
+      "n": 1051
+    },
+    {
+      "rule": "ORIG_CONT",
+      "status": "selected",
+      "n": 4057
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "status": "nonCryptoOrMissingMetadata",
+      "n": 514
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "status": "selected",
+      "n": 1820
+    },
+    {
+      "rule": "PURE_INV",
+      "status": "nonCryptoOrMissingMetadata",
+      "n": 1051
+    },
+    {
+      "rule": "PURE_INV",
+      "status": "selected",
+      "n": 4057
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "status": "rejected",
+      "n": 750711
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "status": "selected",
+      "n": 2445
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "status": "unknown",
+      "n": 26636
+    }
+  ],
+  "censored": [
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 2
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 2
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 26
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 49
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 155
+    },
+    {
+      "rule": "EXH_PRICE_15S",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 181
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 5,
+      "reason": "session_tail",
+      "n": 5
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 6
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 10
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 86
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 160
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 314
+    },
+    {
+      "rule": "IGNITION_UNCOILED",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 661
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 5,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 5,
+      "reason": "session_tail",
+      "n": 5
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 17
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 30,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 47
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 60,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 361
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 120,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 603
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 240,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 1920
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 480,
+      "reason": "missing_path",
+      "n": 3
+    },
+    {
+      "rule": "ORIG_CONT",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 2341
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 5,
+      "reason": "session_tail",
+      "n": 6
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 15
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 30,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 39
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 85
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 120,
+      "reason": "missing_path",
+      "n": 2
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 305
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 240,
+      "reason": "missing_path",
+      "n": 2
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 744
+    },
+    {
+      "rule": "ORIG_SWEEP",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 1026
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 5,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 5,
+      "reason": "session_tail",
+      "n": 5
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 17
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 30,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 47
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 60,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 361
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 120,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 603
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 240,
+      "reason": "missing_path",
+      "n": 1
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 1920
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 480,
+      "reason": "missing_path",
+      "n": 3
+    },
+    {
+      "rule": "PURE_INV",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 2341
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 5,
+      "reason": "session_tail",
+      "n": 12
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 15,
+      "reason": "session_tail",
+      "n": 28
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 30,
+      "reason": "session_tail",
+      "n": 45
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 60,
+      "reason": "session_tail",
+      "n": 93
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 120,
+      "reason": "session_tail",
+      "n": 255
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 240,
+      "reason": "missing_path",
+      "n": 2
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 240,
+      "reason": "session_tail",
+      "n": 530
+    },
+    {
+      "rule": "SWEEP_RECLAIM",
+      "horizon": 480,
+      "reason": "session_tail",
+      "n": 1346
+    }
+  ],
+  "blocked": {
+    "RUNNER_A": "72 causal hourly beta-fit bars not supplied by DETAIL rolling 24h",
+    "RUNNER_B": "requires Runner A and aligned OI/funding",
+    "SWING_A_B": "requires 200+ causal 4h bars, daily context, OI and actual funding history",
+    "E7": "WATCH transitions lack event-level timestamps in DETAIL"
+  },
+  "notes": [
+    "Discovery only. Same inputs as existing audits, not independent holdout.",
+    "Price/flow arms without live spread, OI or book enrichment are price-only variants. No claim of executable fills.",
+    "ORIG_CONT/PURE_INV matched to real R12 READY decisions. EXH arms are conditional subsets. Original spread does not establish inverse-side execution.",
+    "EXH_*_15S uses a fixed 15s feature receipt deadline, retaining the original next-minute entry; never treats backfilled features as known at original decision.",
+    "E0-E6 use complete horizons and fixed percentage initial ATR. The partial runner uses 50% at 2ATR; other rule-specific structural exits are not implemented.",
+    "Compare E1-E6 against E0_ATR_MATCHED, which is the identical ATR-available entry cohort. E0 includes entries missing causal ATR.",
+    "Non-overlap locks per symbol/side/rule/horizon for the full horizon. Top coins ranked by cohort net contribution. No statistical significance claimed.",
+    "E0 excess subtracts signed median same-timestamp crypto return, leave-one-out. Matched control requires five non-signal peers in same prior ATR quintile and turnover tertile. Excess is not a hedged trade.",
+    "Directional regime uses prior 60m BTC realized log-return scale and efficiency; 7-day volatility regime, beta fit, bootstrap CI and funding need additional history."
+  ]
+}

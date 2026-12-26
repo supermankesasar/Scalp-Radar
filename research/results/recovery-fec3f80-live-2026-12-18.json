@@ -1,0 +1,343 @@
+{
+  "all": {
+    "cacheSkipped": 21465,
+    "computed": 17888,
+    "cycles": 172,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 9413,
+      "1h": 36,
+      "4h": 3244,
+      "5m": 8772
+    },
+    "firstMs": 1797553920364,
+    "lastMs": 1797559695904,
+    "reused": 94119,
+    "successful": 112007,
+    "successfulPct": 83.918,
+    "universe": 133472
+  },
+  "allMissingByTf": {
+    "15m": {
+      "HISTORY_GAP": 10213,
+      "LISTING_TOO_YOUNG": 860,
+      "NO_BARS": 771,
+      "TAIL_GAP": 4290
+    },
+    "1h": {
+      "HISTORY_GAP": 2022,
+      "LISTING_TOO_YOUNG": 860,
+      "NO_BARS": 771,
+      "TAIL_GAP": 11314
+    },
+    "4h": {
+      "LISTING_TOO_YOUNG": 4472,
+      "NO_BARS": 750,
+      "TAIL_GAP": 11821
+    },
+    "5m": {
+      "HISTORY_GAP": 1634,
+      "LISTING_TOO_YOUNG": 860,
+      "NO_BARS": 771,
+      "TAIL_GAP": 5507
+    }
+  },
+  "allReadyByTf": {
+    "15m": 117338,
+    "1h": 118505,
+    "4h": 116429,
+    "5m": 124700
+  },
+  "distinctRetainedCloses": 8,
+  "excludingFirst15Minutes": {
+    "cacheSkipped": 7810,
+    "computed": 15214,
+    "cycles": 145,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 1615,
+      "1h": 15,
+      "4h": 2966,
+      "5m": 3214
+    },
+    "firstMs": 1797554833135,
+    "lastMs": 1797559695904,
+    "reused": 89496,
+    "successful": 104710,
+    "successfulPct": 93.059,
+    "universe": 112520
+  },
+  "firstPass5m": {
+    "closes": 7,
+    "method": "adjacent transitions only",
+    "opportunities": 5432,
+    "passes": [
+      {
+        "ageMs": 16607,
+        "cutoffMs": 1797557699999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 771,
+          "1h": 771,
+          "4h": 750,
+          "5m": 588
+        },
+        "successful": 571,
+        "wsFinal5m": {
+          "MISSING": 183,
+          "TIMELY": 593
+        }
+      },
+      {
+        "ageMs": 16882,
+        "cutoffMs": 1797557999999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 771,
+          "1h": 771,
+          "4h": 750,
+          "5m": 699
+        },
+        "successful": 679,
+        "wsFinal5m": {
+          "MISSING": 72,
+          "TIMELY": 704
+        }
+      },
+      {
+        "ageMs": 17114,
+        "cutoffMs": 1797558299999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 595,
+          "1h": 771,
+          "4h": 750,
+          "5m": 663
+        },
+        "successful": 571,
+        "wsFinal5m": {
+          "LATE": 120,
+          "MISSING": 108,
+          "TIMELY": 548
+        }
+      },
+      {
+        "ageMs": 17430,
+        "cutoffMs": 1797558599999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 771,
+          "1h": 771,
+          "4h": 750,
+          "5m": 608
+        },
+        "successful": 593,
+        "wsFinal5m": {
+          "MISSING": 167,
+          "TIMELY": 609
+        }
+      },
+      {
+        "ageMs": 17708,
+        "cutoffMs": 1797558899999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 771,
+          "1h": 771,
+          "4h": 750,
+          "5m": 601
+        },
+        "successful": 581,
+        "wsFinal5m": {
+          "MISSING": 178,
+          "TIMELY": 598
+        }
+      },
+      {
+        "ageMs": 18361,
+        "cutoffMs": 1797559199999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 576,
+          "1h": 574,
+          "4h": 750,
+          "5m": 626
+        },
+        "successful": 555,
+        "wsFinal5m": {
+          "MISSING": 148,
+          "TIMELY": 628
+        }
+      },
+      {
+        "ageMs": 18656,
+        "cutoffMs": 1797559499999,
+        "denominator": 776,
+        "readyByTf": {
+          "15m": 771,
+          "1h": 771,
+          "4h": 750,
+          "5m": 591
+        },
+        "successful": 571,
+        "wsFinal5m": {
+          "MISSING": 181,
+          "TIMELY": 595
+        }
+      }
+    ],
+    "successful": 4121,
+    "successfulPct": 75.8652
+  },
+  "frozen": true,
+  "last15Minutes": {
+    "cacheSkipped": 1725,
+    "computed": 2769,
+    "cycles": 27,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 469,
+      "1h": 7,
+      "4h": 543,
+      "5m": 706
+    },
+    "firstMs": 1797558797577,
+    "lastMs": 1797559695904,
+    "reused": 16458,
+    "successful": 19227,
+    "successfulPct": 91.7669,
+    "universe": 20952
+  },
+  "last288": {
+    "cacheSkipped": 21465,
+    "computed": 17888,
+    "cycles": 172,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 9413,
+      "1h": 36,
+      "4h": 3244,
+      "5m": 8772
+    },
+    "firstMs": 1797553920364,
+    "lastMs": 1797559695904,
+    "reused": 94119,
+    "successful": 112007,
+    "successfulPct": 83.918,
+    "universe": 133472
+  },
+  "lastScanByTf": {
+    "15m": {
+      "missingNewest": 0,
+      "reasons": {
+        "LISTING_TOO_YOUNG": 5,
+        "READY": 771
+      }
+    },
+    "1h": {
+      "missingNewest": 0,
+      "reasons": {
+        "LISTING_TOO_YOUNG": 5,
+        "READY": 771
+      }
+    },
+    "4h": {
+      "missingNewest": 26,
+      "reasons": {
+        "LISTING_TOO_YOUNG": 26,
+        "READY": 750
+      }
+    },
+    "5m": {
+      "missingNewest": 0,
+      "reasons": {
+        "LISTING_TOO_YOUNG": 5,
+        "READY": 771
+      }
+    }
+  },
+  "limits": "Same-process ledger, including reuse. First 15 minutes excluded by convention. The final retained close can still receive late frames. No causal or trading conclusion.",
+  "localAuditSha256": "77917aa0a08ac3bb090008c7fb71b8da1bddca0b648b1468f1ae2f56c41a9f24",
+  "recoveryDispatch": {
+    "15m": 1641,
+    "1h": 1151,
+    "1m": 10726,
+    "4h": 750,
+    "5m": 2919,
+    "alreadyFilled": 24,
+    "pacedConservative": 32,
+    "pacedFast": 17155,
+    "weight": 17952
+  },
+  "repairTotals": {
+    "archiveLateRows": 751,
+    "archiveRead": 2970,
+    "archiveRows": 818,
+    "archiveUsed": 722,
+    "errors": 0,
+    "restRequested": 2919,
+    "restRows": 90158,
+    "restUsed": 90061
+  },
+  "retained": {
+    "cacheSkipped": 3417,
+    "computed": 6356,
+    "cycles": 64,
+    "failed": 0,
+    "firstMissing": {
+      "15m": 655,
+      "1h": 7,
+      "4h": 1305,
+      "5m": 1450
+    },
+    "firstMs": 1797557560437,
+    "lastMs": 1797559695904,
+    "reused": 39891,
+    "successful": 46247,
+    "successfulPct": 93.1198,
+    "universe": 49664
+  },
+  "sessionStartMs": 1797553920294,
+  "source": {
+    "commit": "fec3f800e4563f473dfa42d2030c13b1a9c32a87",
+    "dirty": false,
+    "preserveHistory": true,
+    "runtimeSha256": "2765fb2643118dc6f36a87148d9948d5a89b8a594d90d5e514feac3572754d24"
+  },
+  "ws5mLastObservationPerClose": {
+    "LATE": 360,
+    "MISSING": 902,
+    "TIMELY": 4946
+  },
+  "wsFinalCounters": {
+    "15m": {
+      "beforeLocalClose": 669,
+      "late": 268,
+      "timely": 3507
+    },
+    "1h": {
+      "beforeLocalClose": 320,
+      "late": 60,
+      "timely": 1112
+    },
+    "1m": {
+      "beforeLocalClose": 5661,
+      "late": 4756,
+      "timely": 58460
+    },
+    "4h": {},
+    "5m": {
+      "beforeLocalClose": 1456,
+      "late": 840,
+      "timely": 11727
+    }
+  },
+  "zip": "scalp-radar-LITE-20261218-090838-061130.zip",
+  "zipAuditLastMs": 1797559695640,
+  "zipAuditOpportunities": 133472,
+  "zipAuditReady": 112007,
+  "zipAuditScans": 172,
+  "zipSha256": "201b5aafcea2269dce433b309a7c6005a08f14d46fcba9c5fbb91292aa71cd46",
+  "zipSnapshotBeforeSession": false,
+  "zipSnapshotMs": 1797559718062
+}

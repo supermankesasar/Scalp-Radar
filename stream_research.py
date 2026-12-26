@@ -37,8 +37,13 @@ class StreamResearch:
     def process(self,engine,cutoff,now,ema,atr,parse,r10=None):
         with engine.lock:symbols=sorted(engine.symbols)
         records=[]
+        archive_tail=[]
         for s in symbols:
-            rows=engine.candles(s,'1m',100,cutoff+1,require=False)
+            rows=engine.candles(s,'1m',100,cutoff+1,require=False,observed_at=now)
+            # Persist late native rows even if the newest candle is missing.
+            # Only the exact cutoff below can produce a research observation.
+            if rows:
+                archive_tail.extend((s,r) for r in rows[-5:] if int(r[6])>cutoff-5*60000)
             if not rows or int(rows[-1][6])!=cutoff:continue
             # Candles after a gap are not silently stitched for indicators.
             tail=rows[-61:]
@@ -46,7 +51,9 @@ class StreamResearch:
             m=engine.minute(s,cutoff,now)
             a=atr(parse(tail,cutoff+1)) if contiguous else None
             receipt=engine.receipt(s,'1m',cutoff)
-            m['candleSource']='websocket' if receipt is not None else 'rest_recovery'
+            m['candleSource']=('websocket' if receipt is not None else
+                               'websocket_held' if engine.candle_source(s,'1m',cutoff)=='websocket_held'
+                               else 'rest_recovery')
             m['candleReceiptMs']=receipt
             tags=microstructure.evaluate(m,tail,ema) if a and receipt is not None and receipt<=now and 0<=now-cutoff<=15000 else []
             base=float(rows[-1][4]);atrpct=100*a/base if a else None
@@ -56,18 +63,22 @@ class StreamResearch:
                 r10.minute(records,engine,cutoff,now);r10.last_error=None
             except Exception as exc:
                 r10.last_error=str(exc)[:180];print('R10 minute ledger:',r10.last_error,flush=True)
+        # Build immutable payloads outside the shared SQLite writer lock.
+        # Never acquire the engine lock via candles() inside this transaction.
+        archive_rows=[('kline_1m',s,int(r[6]),now,json.dumps(r,separators=(',',':'))) for s,r in archive_tail]
+        prepared=[]
+        for s,rows,m,tags,base,a in records:
+            r5=engine.candles(s,'5m',1,cutoff+1,require=False,observed_at=now)
+            if r5:
+                archive_rows.append(('kline_5m',s,int(r5[-1][6]),now,json.dumps(r5[-1],separators=(',',':'))))
+            frozen={'micro':m,'tags':tags,'close':base,'atr1mPct':a,'lagMs':now-cutoff}
+            prepared.append((s,rows,tags,base,a,json.dumps(frozen,allow_nan=False,separators=(',',':'))))
         with self.db() as db:
-            # Reuse central raw archive when enabled. No fabricated data.
             archive=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_observations'").fetchone()
-            for s,rows,m,tags,base,a in records:
-                if archive:
-                    db.executemany("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",
-                        [('kline_1m',s,int(r[6]),now,json.dumps(r,separators=(',',':'))) for r in rows[-3:]])
-                    # Keep exact synchronized 5m candles available for breadth.
-                    r5=engine.candles(s,'5m',1,cutoff+1,require=False)
-                    if r5:db.execute("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",('kline_5m',s,int(r5[-1][6]),now,json.dumps(r5[-1],separators=(',',':'))))
-                frozen={'micro':m,'tags':tags,'close':base,'atr1mPct':a,'lagMs':now-cutoff}
-                cur=db.execute("INSERT OR IGNORE INTO ws_minute_snapshots VALUES(?,?,?,?)",(s,cutoff,now,json.dumps(frozen,allow_nan=False,separators=(',',':'))))
+            if archive:
+                db.executemany("INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)",archive_rows)
+            for s,rows,tags,base,a,payload in prepared:
+                cur=db.execute("INSERT OR IGNORE INTO ws_minute_snapshots VALUES(?,?,?,?)",(s,cutoff,now,payload))
                 if cur.rowcount and a:
                     db.executemany("INSERT OR IGNORE INTO ws_candidates(symbol,candle_time,observed_at,filter_id,version,direction,baseline,target,stop,score) VALUES(?,?,?,?,?,?,?,?,?,?)",
                       [(s,cutoff,now,t['id'],microstructure.VERSION,t['direction'],base,max(.65,1.5*a),max(.4,a),t.get('score')) for t in tags])

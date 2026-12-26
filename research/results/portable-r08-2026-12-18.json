@@ -1,0 +1,195 @@
+{
+  "schema": "r08-session-reach-v1",
+  "commit": "fec3f800e4563f473dfa42d2030c13b1a9c32a87",
+  "sessionStartMs": 1797553920294,
+  "fromMs": 1797553920294,
+  "throughDecisionMs": 1797559695640,
+  "freezeMs": 1797559718062,
+  "eventLimit": 256,
+  "truncated": false,
+  "targetsPct": [
+    3,
+    5,
+    8,
+    10
+  ],
+  "summary": [
+    {
+      "group": "FOCUS",
+      "horizon": 15,
+      "total": 41,
+      "observed": 25,
+      "gapped": 11,
+      "pending": 5,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    },
+    {
+      "group": "FOCUS",
+      "horizon": 30,
+      "total": 41,
+      "observed": 11,
+      "gapped": 21,
+      "pending": 9,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    },
+    {
+      "group": "FOCUS",
+      "horizon": 60,
+      "total": 41,
+      "observed": 0,
+      "gapped": 16,
+      "pending": 25,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    },
+    {
+      "group": "OTHER",
+      "horizon": 15,
+      "total": 57,
+      "observed": 32,
+      "gapped": 16,
+      "pending": 9,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    },
+    {
+      "group": "OTHER",
+      "horizon": 30,
+      "total": 57,
+      "observed": 19,
+      "gapped": 23,
+      "pending": 15,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    },
+    {
+      "group": "OTHER",
+      "horizon": 60,
+      "total": 57,
+      "observed": 4,
+      "gapped": 23,
+      "pending": 30,
+      "touch": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "first": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "ambiguous": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "endAt5": 0,
+      "touch5ThenNegative": 0
+    }
+  ],
+  "note": "Newest R08 alerts in the session within 24h. FOCUS is crypto and gold. Next whole minute open, full native paths, 1-based minutes. First excludes same-minute ties with adverse 3%. Observations can overlap. No actual fills.",
+  "eventCount": 98,
+  "groupCounts": {
+    "OTHER": 57,
+    "CRYPTO": 39,
+    "GOLD": 2
+  },
+  "uncompressedJsonBytes": 29340,
+  "parity": "All 6 group/horizon cells matched archive-only event counts, maturity, gap, touch, first and ambiguous counts. Details omitted from GitHub."
+}

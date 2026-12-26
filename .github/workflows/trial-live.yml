@@ -1,0 +1,51 @@
+name: Test and publish live trial channel
+on:
+  push:
+    branches: [research/office-unified-20261221]
+    paths:
+      - 'research/**'
+      - 'eval_r8.py'
+      - 'tests/**'
+      - 'live_trial_update.py'
+      - 'tools/publish_trial_channel.py'
+      - 'requirements-unified.txt'
+      - 'r8_shadow.py'
+      - 'filters/**'
+      - 'move_path.py'
+      - 'precursor_study.py'
+      - 'rest_guard.py'
+      - 'candle_recovery.py'
+      - 'export*.py'
+      - '.github/workflows/trial-live.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: scalpradar-live-trial
+  cancel-in-progress: true
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/research/office-unified-20261221'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-unified.txt
+      - run: python -m unittest discover -s tests -p 'test_*.py'
+      - run: python tools/publish_trial_channel.py --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/trial-release.json"
+      - name: Publish tested manifest
+        run: |
+          git fetch origin release/trial-live
+          git worktree add --detach "$RUNNER_TEMP/trial-channel" FETCH_HEAD
+          cd "$RUNNER_TEMP/trial-channel"
+          cp "$RUNNER_TEMP/trial-release.json" trial-release.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add trial-release.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Publish tested trial $GITHUB_SHA"
+          git push origin HEAD:refs/heads/release/trial-live

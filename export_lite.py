@@ -4,6 +4,8 @@ from datetime import datetime
 from contextlib import contextmanager
 from pathlib import Path
 from database_location import existing_database,configured
+from candle_recovery import AUDIT_SCHEMA, AUDIT_LIMIT
+from r08_session import portable_r08
 ROOT=Path(__file__).resolve().parent
 MAX_ZIP=9*1024*1024
 QUERY_SECONDS=8
@@ -126,6 +128,8 @@ def collect(db,now,deadline=None,notify=lambda message:None,daily_only=False):
         q('r112_outcomes_'+label,['r112_entries','r112_outcomes'],"SELECT e.cohort,e.direction,o.horizon,o.policy,COUNT(*) n,COUNT(o.gross_pct) observed,SUM(o.state='UNOBSERVED') unobserved,AVG(o.gross_pct) gross,AVG(o.gross_pct)-.10 net010,AVG(o.gross_pct)-.20 net020,AVG(o.gross_pct)-.35 net035,AVG(o.mfe) mfe,AVG(o.mae) mae FROM r112_entries e JOIN r112_outcomes o USING(symbol,cutoff,cohort)"+where+" GROUP BY 1,2,3,4",args)
     q('daily_r12_coverage',['r12_cycles'],"SELECT COUNT(*) cycles,SUM(universe) universeObservations,SUM(eligible) eligibleObservations,MIN(cutoff) first,MAX(cutoff) latest FROM r12_cycles WHERE cutoff>=? AND cutoff<=?",(day,now))
     q('daily_r12_formula_coverage',['r12_cycles'],"SELECT j.key formula,SUM(j.value) available FROM r12_cycles c,json_each(c.coverage) j WHERE c.cutoff>=? AND c.cutoff<=? GROUP BY 1",(day,now))
+    q('daily_r12_chase_diagnostics',['r12_chase_diagnostics'],"SELECT j.key reason,SUM(j.value) n FROM r12_chase_diagnostics c,json_each(c.counts) j WHERE c.cutoff>=? AND c.cutoff<=? GROUP BY 1",(day,now))
+    q('daily_r7_forward',['r7_cycles'],"SELECT j.key metric,SUM(j.value) n FROM r7_cycles c,json_each(c.counts) j WHERE c.cutoff>=? AND c.cutoff<=? GROUP BY 1",(day,now))
     q('daily_r12_reasons',['r12_cycles'],"SELECT j.key reason,SUM(j.value) n FROM r12_cycles c,json_each(c.reasons) j WHERE c.cutoff>=? AND c.cutoff<=? GROUP BY 1",(day,now))
     q('daily_r12_events',['r12_events'],"SELECT rule,state,direction,COUNT(*) n,AVG(decision-cutoff) lagMs FROM r12_events WHERE cutoff>=? AND cutoff<=? GROUP BY 1,2,3",(day,now))
     q('daily_r12_outcomes',['r12_entries','r12_outcomes'],"SELECT e.rule,e.direction,o.horizon,COUNT(*) n,COUNT(o.gross) observed,AVG(o.gross) gross,AVG(o.gross)-.10 net010,AVG(o.gross)-.20 net020,AVG(o.gross)-.35 net035,AVG(o.mfe) mfe,AVG(o.mae) mae FROM r12_entries e JOIN r12_outcomes o ON e.id=o.entry_id WHERE e.cutoff>=? AND e.cutoff<=? GROUP BY 1,2,3",(day,now))
@@ -167,7 +171,11 @@ def collect(db,now,deadline=None,notify=lambda message:None,daily_only=False):
     ) """
     q('daily_indicator_cohort',['research_snapshots','market_observations'],study+
       "SELECT symbol,label,COUNT(*) n FROM labelled GROUP BY 1,2",(day,now,now,now,now))
-    q('daily_indicator_profile',['research_snapshots','market_observations'],study+
+    # Expand indicators only after the two future-price lookups and label
+    # calculation. Otherwise SQLite can repeat JSON work for every indicator.
+    profile_study = (study.replace('labelled AS (','labelled AS MATERIALIZED (')
+                     if sqlite3.sqlite_version_info >= (3,35,0) else study)
+    q('daily_indicator_profile',['research_snapshots','market_observations'],profile_study+
       """SELECT label,tf.key timeframe,v.key indicator,COUNT(*) n,COUNT(DISTINCT symbol) coins,
       AVG(v.value) mean,AVG(v.value*v.value) meanSquare,MIN(v.value) min,MAX(v.value) max
       FROM labelled,json_each(features) tf,json_each(tf.value) v
@@ -212,7 +220,51 @@ def csv_dict(data):
     buf=io.StringIO(newline='');w=csv.DictWriter(buf,fieldnames=list(data[0]));w.writeheader();w.writerows(data)
     return buf.getvalue().encode('utf-8')
 
-def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False):
+def freeze_runtime(folder, now, errors):
+    """Capture bounded runtime files once before long SQL queries and ZIP retries."""
+    files={}
+    info={}
+    for name in ('candle-recovery-session.json','r10-heartbeat.json','r10-runtime.jsonl'):
+        path=folder/name
+        if not path.is_file():continue
+        try:
+            limit=AUDIT_LIMIT if name=='candle-recovery-session.json' else 128*1024
+            with path.open('rb') as handle:
+                if name.endswith('.jsonl'):
+                    handle.seek(max(0,os.fstat(handle.fileno()).st_size-limit))
+                    if handle.tell():handle.readline(limit)
+                raw=handle.read(limit+1)
+            if len(raw)>limit:raise ValueError('runtime file exceeds limit')
+            if name.endswith('.jsonl'):
+                files[name]=b''.join(line for line in raw.splitlines(keepends=True)
+                                    if line.strip() and float(json.loads(line)['time'])*1000<=now)
+                continue
+            data=json.loads(raw)
+            if name=='candle-recovery-session.json':
+                if data.get('schema')!=AUDIT_SCHEMA:raise ValueError('unknown recovery audit schema')
+                start=int(data['startedMs'])
+                last=(data.get('lastScan') or {}).get('observedMs')
+                if start>now or (last is not None and not start<=int(last)<=now):
+                    raise ValueError('session or scan outside export cutoff')
+                info.update(sessionStartMs=start,sessionId=data['sessionId'],lastScanMs=last,
+                            commit=data['source'].get('commit'))
+            else:
+                if float(data['time'])*1000>now:raise ValueError('heartbeat after export cutoff')
+                info['heartbeatStartMs']=int(data['started']*1000)
+            files[name]=data
+        except (OSError,ValueError,KeyError,OverflowError,TypeError,AttributeError) as exc:
+            errors[name]=str(exc)
+    if 'heartbeatStartMs' in info and 'sessionStartMs' in info:
+        same=info['sessionStartMs']==info['heartbeatStartMs']
+        info['matchingProcessStart']=same
+        if not same:
+            files.pop('r10-heartbeat.json',None)
+            errors['r10-heartbeat.json']='heartbeat belongs to a different process start'
+    return files,info
+
+def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda message:None,daily_only=False,detail=False,expected_session=None):
+    if detail and (coin or not daily_only):
+        raise ValueError('Detail requires a daily report without --coin')
     source=Path(source).resolve();dest=Path(dest).resolve()
     if source==dest or dest.exists():raise RuntimeError('Destination exists or equals database')
     now=int(time.time()*1000) if now is None else now
@@ -224,6 +276,11 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         fd,name=tempfile.mkstemp(prefix='lite-',suffix='.tmp',dir=dest.parent)
         os.close(fd);tmp=Path(name)
         db.execute('PRAGMA query_only=ON');db.execute('BEGIN')
+        optional_errors={}
+        runtime_files,runtime_info=freeze_runtime(source.parent,now,optional_errors)
+        if expected_session is not None and (runtime_info.get('matchingProcessStart') is not True or
+                (runtime_info.get('sessionId'),runtime_info.get('commit'))!=expected_session):
+            raise RuntimeError('Scanner session changed since source selection; run the export again.')
         # Reserve a separate continuity budget so heavy rule history cannot starve it.
         summary,tables=collect(db,now,None if complete else time.monotonic()+SUMMARY_SECONDS,notify,daily_only=daily_only)
         summary['databaseBytes']=source.stat().st_size
@@ -234,7 +291,6 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
         cont=coverage_fn(db,now,None if complete else time.monotonic()+25,summary['unavailable']) if 'market_observations' in tables else []
         if 'market_observations' not in tables:summary['unavailable']['continuity']='missing market_observations'
         detail_deadline=None if complete else time.monotonic()+DETAIL_SECONDS
-        optional_errors={}
         def optional(name,fn):
             try:
                 with query_budget(db,detail_deadline):return fn()
@@ -242,10 +298,17 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                 optional_errors[name]=str(exc);return None
         specs=[('scan_live_cycles',288),('r111_cycles',360),('r11_cycles',360),('r10_cycles',720),('r111_moves',2000),
                ('r111_events',1500),('r11_events',1000),('r111_ready',1500),('r111_outcomes',1500),('r11_ready',1000),('r11_outcomes',1000)]
+        reach=None
+        if (daily_only and not coin and runtime_info.get('matchingProcessStart')
+                and runtime_info.get('lastScanMs') and runtime_info.get('commit')
+                and {'events','research_snapshots','market_observations'}<=tables):
+            # Compute once from the frozen read transaction, even across size retries.
+            reach=optional('r08-session-reach.json',lambda:portable_r08(db,runtime_info,now))
         def write(scale):
             manifest={'schema':summary['schema'],'snapshotMs':now,'detailLimits':{},'coin':coin,'hours':hours if coin else None,
                 'note':'Not a restorable backup. Per-coin continuity is computed from all stored aligned candle timestamps, not the raw sample. Recent window ends at the last expected closed candle. Unknown listing dates/delisting can affect missing counts. Raw optional details are not representative.'}
             manifest['omittedDetails']={}
+            if detail:manifest['detailIndex']='detail/manifest.json'
             if daily_only:manifest['note']='Rolling 24h exact aggregate queries over recorded data, not full raw replay. Candle expectation assumes each coin active throughout; listing changes may alter denominator. Older cumulative queries intentionally omitted. Optional raw samples remain capped.'
             with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
                 json_write(z,'summary.json',summary);z.writestr('coin_continuity.csv',csv_dict(cont))
@@ -304,16 +367,26 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
                         if data is not None:
                             z.writestr('sample_candles.csv',data)
                             manifest['rawSample']={'symbols':symbols,'fromMs':start,'toMs':now}
-                for name in ('r10-heartbeat.json','r10-runtime.jsonl'):
-                    p=source.parent/name;limit=int(128*1024*scale)
-                    if p.is_file() and limit:
-                        try:
-                            with p.open('rb') as f:
-                                f.seek(max(0,p.stat().st_size-limit))
-                                if f.tell():f.readline()
-                                data=f.read(limit)
-                            if data:z.writestr(name,data)
-                        except OSError as exc:optional_errors[name]=str(exc)
+                manifest['runtimeSnapshot']=runtime_info
+                if reach is not None:
+                    block=reach if scale>=.5 else dict(reach,events=[],eventsOmittedForSize=True)
+                    json_write(z,'r08-session-reach.json',block)
+                    manifest['r08SessionReach']={'eventsIncluded':len(block['events']),
+                        'eventsAnalyzed':len(reach['events']),'truncated':reach['truncated']}
+                elif daily_only and not coin:
+                    manifest['r08SessionReach']={'unavailable':optional_errors.get(
+                        'r08-session-reach.json','requires matching runtime, completed scan, commit and R08 archive tables')}
+                for name,data in runtime_files.items():
+                    if name=='candle-recovery-session.json':
+                        if scale<.5 and data.get('lastScan'):
+                            data=dict(data,lastScan=dict(data['lastScan'],symbols={},symbolsTruncated=True))
+                        json_write(z,name,data)
+                    elif name.endswith('.jsonl'):
+                        limit=int(128*1024*scale)
+                        if limit and data:
+                            tail=data if len(data)<=limit else data[-limit:].partition(b'\n')[2]
+                            if tail:z.writestr(name,tail)
+                    elif scale:json_write(z,name,data)
                 manifest['omittedDetails']=dict(optional_errors)
                 manifest['sampleScale']=scale
                 json_write(z,'manifest.json',manifest)
@@ -322,6 +395,12 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
             write(scale)
             if tmp.stat().st_size<=MAX_ZIP:break
         else:raise RuntimeError('Required summary or requested coin data exceeds 9 MiB; reduce --hours for coin export.')
+        if detail:
+            from export_detail import append_detail
+            sections=append_detail(tmp,db,now,tables,notify,production=source)
+            incomplete=[key for key,v in sections.items() if v['status'] not in ('ok','empty') or v['invalid']]
+            if incomplete:notify('Check detail/manifest.json for partial or unavailable sections: '+', '.join(incomplete))
+        db.rollback()  # release the read snapshot before CRC verification
         with zipfile.ZipFile(tmp) as z:
             if z.testzip() is not None:raise RuntimeError('ZIP integrity check failed')
         # No overwrite: a concurrent exporter may have selected the same destination.
@@ -333,23 +412,48 @@ def export(source,dest,coin=None,hours=24,now=None,complete=False,notify=lambda 
     return dest
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--database');p.add_argument('--output');p.add_argument('--coin');p.add_argument('--hours',type=int,default=24);p.add_argument('--complete',action='store_true',help='No SQL time budget; may take longer');p.add_argument('--daily',action='store_true',help='Rolling 24h report; skip cumulative queries');p.add_argument('--open-folder',action='store_true');a=p.parse_args()
-    source=Path(a.database).resolve() if a.database else existing_database(ROOT)
-    out=source.parent.parent/'exports' if a.database or configured() is not None else ROOT/'exports'
+    p=argparse.ArgumentParser();p.add_argument('--database');p.add_argument('--output');p.add_argument('--coin');p.add_argument('--hours',type=int,default=24);p.add_argument('--complete',action='store_true',help='No SQL time budget; may take longer');p.add_argument('--daily',action='store_true',help='Rolling 24h report; skip cumulative queries');p.add_argument('--open-folder',action='store_true')
+    p.add_argument('--detail',action='store_true',help='Include detailed daily CSVs, up to 96 MB in one ZIP')
+    p.add_argument('--latest-session',action='store_true',help='Read the newest verified session among known local project database paths; never changes scanner configuration')
+    a=p.parse_args()
+    detailed=a.detail and not a.coin
+    label='DETAIL' if detailed else 'LITE'
+    expected_session=None
+    if a.latest_session:
+        if a.database or a.coin or not detailed:
+            p.error('--latest-session requires DETAIL without --database or --coin')
+        from export_source import select_latest
+        source,expected_session=select_latest(ROOT,int(time.time()*1000),freeze_runtime,progress)
+    else:
+        source=Path(a.database).resolve() if a.database else existing_database(ROOT)
+    out=source.parent.parent/'exports' if a.latest_session or a.database or configured() is not None else ROOT/'exports'
     out.mkdir(parents=True,exist_ok=True)
-    dest=(Path(a.output) if a.output else out/('scalp-radar-LITE-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')).resolve()
+    dest=(Path(a.output) if a.output else out/('scalp-radar-'+label+'-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.zip')).resolve()
     progress('Database: '+str(source))
     progress('Output: '+str(dest))
-    progress('Creating compact analysis report...')
-    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily)
+    progress('Creating '+label+' analysis report...')
+    export(source,dest,a.coin.upper() if a.coin else None,a.hours,complete=a.complete,notify=progress,daily_only=a.daily or detailed,detail=detailed,expected_session=expected_session)
     with zipfile.ZipFile(dest) as z:
         summary=json.loads(z.read('summary.json'))
         manifest=json.loads(z.read('manifest.json'))
-    progress('LITE EXPORT OK: '+str(dest))
+    progress(label+' EXPORT OK: '+str(dest))
     progress('Size: %.2f MiB'%(dest.stat().st_size/1024/1024))
     if summary['unavailable'] or manifest['omittedDetails']:
         progress('Some sections unavailable or timed out; see summary.json and manifest.json. Use --complete for unbounded SQL queries.')
-    progress('Upload this ZIP; full database stays local.')
+    if detailed:
+        from missed_moves import write_audit_packet
+        packet=dest.with_name(dest.stem+'-AUDIT.json')
+        try:
+            evidence=write_audit_packet(dest,packet)
+            progress('AUDIT JSON: '+str(packet))
+            progress('Audit evidence: '+evidence['status'])
+            if evidence['lastScanAgeMinutes'] is not None:
+                progress('Last recorded scan age at export: %.1f minutes'%evidence['lastScanAgeMinutes'])
+            progress('Upload AUDIT JSON for review; retain the full ZIP locally.')
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile) as exc:
+            progress('ZIP is intact; compact JSON could not be written: '+str(exc))
+            progress('Use missed_moves.py on this ZIP to create the audit packet.')
+    else:progress('Upload this ZIP; full database stays local.')
     if a.open_folder and os.name=='nt':
         try:os.startfile(str(dest.parent))
         except OSError as exc:progress('Cannot open Explorer: '+str(exc))
@@ -357,7 +461,7 @@ if __name__=='__main__':
     try:main()
     except Exception:
         detail=traceback.format_exc()
-        print('LITE EXPORT FAILED:\n'+detail,file=sys.stderr,flush=True)
+        print('EXPORT FAILED:\n'+detail,file=sys.stderr,flush=True)
         try:
             log=Path(tempfile.gettempdir())/'ScalpRadar-lite-error.log'
             log.write_text(detail,encoding='utf-8')

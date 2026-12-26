@@ -1,0 +1,58 @@
+{
+  "source": "Read-only archived native rows available at scan process start. Later session symbols and listing metadata. Fixed replay clock, no WS or REST.",
+  "startMs": 1797501993990,
+  "symbols": 776,
+  "readyWindows": 750,
+  "readErrors": 0,
+  "requests": 0,
+  "5m": {
+    "requiredSlots": 239784,
+    "loaded": 233923,
+    "windows": {
+      "TAIL_GAP": 558,
+      "HISTORY_GAP": 213,
+      "LISTING_TOO_YOUNG": 5
+    },
+    "wsReceipts": 0
+  },
+  "15m": {
+    "requiredSlots": 177704,
+    "loaded": 171531,
+    "windows": {
+      "HISTORY_GAP": 456,
+      "TAIL_GAP": 315,
+      "LISTING_TOO_YOUNG": 5
+    },
+    "wsReceipts": 0
+  },
+  "1h": {
+    "requiredSlots": 177704,
+    "loaded": 175385,
+    "windows": {
+      "TAIL_GAP": 754,
+      "LISTING_TOO_YOUNG": 9,
+      "HISTORY_GAP": 13
+    },
+    "wsReceipts": 0
+  },
+  "4h": {
+    "requiredSlots": 177704,
+    "loaded": 174584,
+    "windows": {
+      "READY": 750,
+      "LISTING_TOO_YOUNG": 26
+    },
+    "wsReceipts": 0
+  },
+  "1m": {
+    "requiredSlots": 76824,
+    "loaded": 47312,
+    "windows": {
+      "HISTORY_GAP": 757,
+      "TAIL_GAP": 16,
+      "LISTING_TOO_YOUNG": 3
+    },
+    "wsReceipts": 0
+  },
+  "readyAllCore": 0
+}

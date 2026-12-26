@@ -1,0 +1,8 @@
+{
+  "threshold": 75,
+  "weights": {"trend1h": 25, "ema15": 25, "rsi15": 15, "flow15": 20, "flow60": 15},
+  "flow_min": 0.1,
+  "volume_min": 1.1,
+  "rsi_long": [47,70],
+  "rsi_short": [30,53]
+}

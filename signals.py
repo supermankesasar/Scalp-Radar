@@ -5,6 +5,8 @@ by a subsequent CLOSED 5m candle. Live price is for freshness, not target execut
 Existing v0.4 SQLite files are migrated in place without losing events.
 """
 import json
+import math
+import os
 import sqlite3
 import threading
 import time
@@ -24,6 +26,8 @@ ROTATION_MARGIN = 1
 class SignalStore:
     def __init__(self, path):
         self.path = str(path)
+        self.outcome_stream = None
+        self.preserve_history = os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         with self._conn() as db:
@@ -82,6 +86,13 @@ class SignalStore:
         finally:
             db.close()
 
+    def _prune_expired_records(self, db, now):
+        # Validation sessions can retain all existing rows in the live DB.
+        if self.preserve_history:
+            return
+        db.execute('DELETE FROM events WHERE started_at<?', (now-MAX_ARCHIVE_MS,))
+        db.execute('DELETE FROM last_rows WHERE updated_at<?', (now-MAX_ROWS_AGE_MS,))
+
     @staticmethod
     def _signed(direction, base, price):
         return (price / base - 1) * 100 * (1 if direction == 'UP' else -1)
@@ -120,9 +131,49 @@ class SignalStore:
         return result
 
     def _expire_unobserved(self, db, now):
-        # If no fresh candles were observed, mark TIMEOUT (not an assumed loss).
-        db.execute("""UPDATE events SET status='EXPIRED', ended_at=?, end_reason='TIMEOUT_UNOBSERVED'
-                      WHERE status='PENDING' AND started_at<?""", (now, now - PENDING_MS))
+        # A poll for one coin must not blindly expire other coins before their
+        # last 5m close has been evaluated. Never reopen a finalized event.
+        due = db.execute("""SELECT * FROM events WHERE status='PENDING'
+                            AND started_at<?""", (now-PENDING_MS,)).fetchall()
+        for event in due:
+            self._progress(db, event['symbol'], (), event['last_price'], now, due_event=event)
+
+    def _deadline_bars(self, db, e, candles, now):
+        """Use only native 5m observations available by this event's own cutoff."""
+        from candle_recovery import valid_kline
+        deadline=e['started_at']+PENDING_MS
+        start=e['baseline_time']+300000
+        if start>deadline or deadline-start>24*300000:return []
+        bars={}; conflicts=set()
+        def accept(t,seen,close,high,low):
+            if not (start<=t<=deadline and t<seen<=deadline):return
+            if not all(math.isfinite(p) for p in (low,close,high)) or not 0<low<=close<=high:return
+            bar=dict(closeTime=t,close=close,low=low,high=high)
+            if t in bars and bars[t]!=bar:conflicts.add(t)
+            bars[t]=bar
+        for c in candles:
+            seen=c.get('receivedMs',c.get('received',now))
+            if type(seen) is int:
+                accept(c['closeTime'],seen,c['close'],c['high'],c['low'])
+        def native(t,seen,raw):
+            if valid_kline(raw) and int(raw[6])==t:
+                accept(t,seen,float(raw[4]),float(raw[2]),float(raw[3]))
+        stream=self.outcome_stream
+        if stream is not None:
+            key=(e['symbol'],'5m')
+            with stream.lock:
+                data=stream.bars.get(key,{})
+                origins=stream.candle_origins.get(key,{})
+                cached=[(t,origins[t][1],data[t]) for t in range(start,deadline+1,300000)
+                        if t in data and t in origins]
+            for args in cached:native(*args)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_observations'").fetchone():
+            for t,seen,payload in db.execute("""SELECT source_ts,received_at,payload FROM market_observations
+                WHERE kind='kline_5m' AND symbol=? AND source_ts BETWEEN ? AND ?
+                AND received_at>source_ts AND received_at<=?""",(e['symbol'],start,deadline,deadline)):
+                try:native(t,seen,json.loads(payload))
+                except (ValueError,TypeError,OverflowError):continue
+        return [bars[t] for t in sorted(bars) if t not in conflicts]
 
     def _live_events(self, db, symbol, now):
         return db.execute('''SELECT * FROM events WHERE symbol=? AND (
@@ -159,17 +210,21 @@ class SignalStore:
             return [self._public(r) for r in db.execute('''SELECT * FROM events WHERE status='PENDING'
                      AND started_at>=? ORDER BY last_score DESC, started_at DESC''', (now-PENDING_MS,))]
 
-    def _progress(self, db, symbol, candles, price, now, current=None):
+    def _progress(self, db, symbol, candles, price, now, current=None, due_event=None):
         """Progress pending/reached events, using closed candles only for outcomes.
 
         If there is a data gap, we cannot invent an outcome. A TIMEOUT_UNOBSERVED
         is explicitly distinct from a failure and remains available in the audit.
         """
-        for e in db.execute("""SELECT * FROM events WHERE symbol=? AND (status='PENDING' OR
+        events=[due_event] if due_event is not None else db.execute("""SELECT * FROM events WHERE symbol=? AND (status='PENDING' OR
                               (status='REACHED' AND confirmed_at>=?)) ORDER BY started_at""",
-                            (symbol, now-REACHED_MS)).fetchall():
+                            (symbol, now-REACHED_MS)).fetchall()
+        for e in events:
             status = e['status']
-            future = [c for c in candles if c['closeTime'] > e['baseline_time']]
+            if status=='PENDING' and now>=e['started_at']+PENDING_MS:
+                future=self._deadline_bars(db,e,candles,now)
+            else:
+                future = [c for c in candles if e['baseline_time'] < c['closeTime'] <= now]
             change = lambda px: self._signed(e['direction'], e['baseline_price'], px)
             peak_close = max([e['peak_close_pct']]+[change(c['close']) for c in future])
             peak_wick = max([e['peak_wick_pct']]+[change(c['high'] if e['direction']=='UP' else c['low']) for c in future])
@@ -194,6 +249,12 @@ class SignalStore:
                 if status == 'PENDING' and now >= e['started_at'] + PENDING_MS:
                     final_close=(e['started_at']+PENDING_MS+1)//300000*300000-1
                     status, ended_at, end_reason = 'EXPIRED', now, ('TIMEOUT' if expected>final_close else 'TIMEOUT_UNOBSERVED')
+            if due_event is not None:
+                # Housekeeping has no fresh quote or technical snapshot.
+                db.execute("""UPDATE events SET status=?,confirmed_at=?,ended_at=?,end_reason=?,
+                              peak_close_pct=?,peak_wick_pct=? WHERE id=? AND status='PENDING'""",
+                           (status,confirmed_at,ended_at,end_reason,peak_close,peak_wick,e['id']))
+                continue
             if current and current.get('liveFilter','BASELINE') != e['filter_id']:
                 technical = None
             else:
@@ -232,8 +293,7 @@ class SignalStore:
                 self._create_events(db, row, now)
             self._expire_unobserved(db, now)
             payload = self._refresh_payload(db, row, now)
-            db.execute('DELETE FROM events WHERE started_at<?',(now-MAX_ARCHIVE_MS,))
-            db.execute('DELETE FROM last_rows WHERE updated_at<?',(now-MAX_ROWS_AGE_MS,))
+            self._prune_expired_records(db, now)
             return payload
 
     def refresh_ranked_batch(self, records, rank, quotes):
@@ -292,8 +352,7 @@ class SignalStore:
                     diagnostics['PROMOTED']=diagnostics.get('PROMOTED',0)+1
                     row['promotionReasons'][direction]='PROMOTED'
                 payload=[self._refresh_payload(db,r,decision) for r in rows]
-                db.execute('DELETE FROM events WHERE started_at<?',(decision-MAX_ARCHIVE_MS,))
-                db.execute('DELETE FROM last_rows WHERE updated_at<?',(decision-MAX_ROWS_AGE_MS,))
+                self._prune_expired_records(db, decision)
             return payload,{'dbLockWaitMs':1000*(locked-start),'dbBatchMs':1000*(time.perf_counter()-locked),'promotion':diagnostics}
     def dashboard_snapshot(self, now_ms=None, include_rows=True):
         """One WAL read snapshot; no writer lock, expiry UPDATE or per-symbol SELECT."""

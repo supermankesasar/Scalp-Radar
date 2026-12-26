@@ -1,5 +1,32 @@
 # Decision Log — versioned, with reasons
 
+## 18 Dec 2026 — observe persistence, keep current rules
+
+Use the first open of a complete rolling window and two consecutive 1m closes at least 5% away in the same direction for the observation panel. The rule was fixed before retrieval. Retain adverse and negative results. Do not promote the post-confirmation scenario into trading logic. Use a separate crypto/gold scope without changing full scanner counts. Keep live and retrospective data sources separate. [Gerak 5% dan hasil simulasi](archive/MOVE_WATCH_2026-12-18.md).
+
+## 18 Dec 2026 — retain the recovery gain and measure the first scan
+
+Keep the 776-symbol denominator. Measure new 5m cutoffs separately from reuse. Hold validated finals within a two-second bound, release only after the local clock reaches the exchange event, and keep the 1m receipt gate strict. Archive recent native minutes even when the current minute is missing. Include compact R08 outcomes in the daily export so another chat can work without the DB. Keep R08 unchanged and R12 in shadow. No release or dedicated repeat trial. See [Handoff 18 Desember](archive/HANDOFF_2026-12-18.md).
+
+## 17 Dec evening — reject the previous recovery build for release
+
+Treat simultaneous 5m and 15m gaps as an operational blocker. Restore partial 5m windows at startup, isolate WS 5m, bound concurrent repairs using observed weight, retain all symbols, and freeze the session before SQL. No main merge or signal changes. [Rationale and limitations](archive/LIVE_RECOVERY_2026-12-17.md).
+
+## 17 Dec 2026 - bounded native 5m repair
+
+Add up to 64 chronological per-scan summaries to distinguish startup from a
+measured interval. Retain cumulative session totals and explicitly count older
+summaries omitted. The first audit's latest-only view was insufficient for that
+comparison. [Evidence](archive/CANDLE_RECOVERY_2026-12-17.md).
+
+Preserve existing signal history by default. The previous writer deleted
+events older than 30 days and stale `last_rows` older than 36 hours. Explicit
+`SCANNER_PRESERVE_HISTORY=0` restores the old policy. Normal updates remain
+active. The retained data can grow over time. The isolated tests cover both
+settings. [Final validation](archive/CANDLE_RECOVERY_2026-12-17.md).
+
+Implement a dedicated, fair 5m recovery lane with archive-first reads, at most one REST request per attempt and existing shared request pacing. Preserve the full denominator, original receipt times, no fabricated WS events, all R08/R12 rules and the existing DB. No main merge or automated orders. [Implementation and fresh validation](archive/CANDLE_RECOVERY_2026-12-17.md).
+
 | Date/stage | Decision and status | Reason / evidence |
 |---|---|---|
 | Oct 2026, early chat | **HISTORICAL proposal:** start with browser dashboard and public market feeds; phase in alert and AI later | User beginner in code/trading and specifically asked to view candles and whale activity without complexity; no successful deployment verified |
@@ -112,7 +139,13 @@ User explicitly rejects 1% as primary movement benchmark; use 3% and prioritize 
 User authorizes proceeding now without unnecessary delay on R12 microstructure, Money Flow, MEXC, all-eligible AI dataset, backend separation, local SSE and adaptive depth. User explicitly requires future chats to consolidate detailed findings/decisions/source changes/negative results/limitations into GitHub Knowledge Base as summaries, not raw transcripts. Gemini layout adopted as incremental real-data UI inspiration, not fake example, WA ON or BTC SAFE. Preserve R08 manual-only, existing categories, Swing preview, no unvalidated R12 probability or mandatory RVOL. See CURRENT_HANDOFF for exact implementation state and blockers. P8 not enabled. Existing backup/rollback safeguards not explicitly waived; no main merge until latest CI and pre-update backup readiness. Full collector/writer split and live MEXC adapter not yet completed.
 
 ## 1 Dec 2026 — exchange priority and trial duration
-USER-CHAT explicitly changes primary to Binance, MEXC secondary, after PC REST latency audit. Supersedes previous MEXC primary target; no proof of faster WS or trading quality. All next trials capped 15 minutes by user. Hybrid V2 implements Binance primary and MEXC price-only backup for four majors; existing Node preview routing remains historical until updated. See [PYTHON_WASP_STACK](PYTHON_WASP_STACK.md). No automatic orders or production score changes.
+USER-CHAT explicitly changes primary to Binance, MEXC secondary, after PC REST latency audit. Supersedes previous MEXC primary target; no proof of faster WS or trading quality. All next trials capped 15 minutes by user. Hybrid V2 implements Binance primary and MEXC price-only backup for four majors; existing Node preview routing remains historical until updated. See [PYTHON_WASP_STACK](archive/PYTHON_WASP_STACK.md). No automatic orders or production score changes.
 
 ## 1 Dec 2026 — conditional merge authority and Gemini review
 User explicitly permits validated changes to main without repeat confirmation, seeks real-market signals and two-way Gemini discussion. V2 operational PASS but production signal replacement NO-GO; missing final WS coverage and calibrated clocks, full gate parity and live quote context. Keep manual-only, no auto-order, no database change. See PYTHON_WASP_STACK.md for evidence and proposed next work.
+
+## 2 Dec 2026 — V3 full crypto universe trial
+User rejects 24/100/300 staged rollout and requests ALL eligible USDT futures now; excludes broad TradFi, mentions XAUUSD and major coins. Implement dynamic active crypto USDT perpetuals and explicitly allow active USDT gold contracts, separate cohort. No non-USDT or equity/index TradFi. Trial-only, max15m measurement; actual count not asserted; no production filter or database change. See PYTHON_WASP_STACK.md.
+
+## 2 Dec 2026 — Performance priority (USER-CHAT)
+User explicitly deprioritizes reducing RAM: available memory is sufficient. Prioritize faster calculation and shorter decision latency, bug discovery/fixes, data integrity and numerical parity, full-universe coverage and operational stability. Additional RAM for caching/preallocation/buffers or parallel processing is acceptable where measurable speed gains justify it; do not sacrifice correctness or completeness. Retain resource measurements and safeguards against unbounded growth; storage/archive efficiency is separate. Apply to Claude independent engineering audit and subsequent optimizations. No runtime change or benchmark claimed by this decision.
