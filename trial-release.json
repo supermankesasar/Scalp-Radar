@@ -1,6 +1,6 @@
 {
   "schema": "scalpradar-trial-v1",
-  "sourceCommit": "f4a58bbcf2d8592210f1990111284ddb32cb1edc",
+  "sourceCommit": "8206d0e100b6ab0b2b927fe27266b8c023e1e39b",
   "files": {
     "research/office_batch.py": "10c197f007f0cf321874b26ca21510677d75ef863c9f28f40f81b940d4e4119c",
     "research/lab_grid.py": "d7a8be42b6a7a3d55ce9c16b926d12b9bcc7cdcc5c1667cdda390887b7fa254b",
