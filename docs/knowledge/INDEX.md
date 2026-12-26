@@ -1,4 +1,5 @@
 - [Latest Spot/Futures data quality and RVOL audit (23 Dec 2026)](MARKET_DATA_2026-12-23.md)
+- [R8 Signal Engine dan R8 Research Engine](../../README.md#r8-engines)
 - [Audit gabungan 27 Desember 2026](../audit/README.md)
 
 - [Latest audit cd1aab4 — orientation, ambiguity, matched control, spot, P2](AUDIT_CD1AAB4_2026-12-21.md)

@@ -520,7 +520,7 @@ function renderPlan(d){
   p.quote===null?'Harga terakhir tidak tersedia. Level hanya ilustrasi.':
   'Harga snapshot '+levelPrice(p.quote)+' ('+pc(100*(p.quote/p.entry-1))+' dari entry). Entry adalah harga acuan, bukan harga market.';
  box.append(el('p',quoteNote,p.outside?'plan-alert':'detail-help'),
-  el('p','Setup detail 5m terpisah dari R08; SL 1.5 ATR, TP 1.5 kali risiko. Belum diuji, belum termasuk biaya/slippage atau tick size. Level dibulatkan untuk tampilan. Buka ulang detail untuk snapshot baru.','detail-help'));
+  el('p','Setup detail 5m terpisah dari R8 Signal Engine; SL 1.5 ATR, TP 1.5 kali risiko. Belum diuji, belum termasuk biaya/slippage atau tick size. Level dibulatkan untuk tampilan. Buka ulang detail untuk snapshot baru.','detail-help'));
 }
 function plot(){
  const svg=$('chart'),tools=$('chartTools'),info=$('chartInfo');
@@ -775,10 +775,10 @@ function renderEventSummary(row){
  const headerScore=$('inspectorScore');if(headerScore){headerScore.hidden=!e;headerScore.replaceChildren();if(e)headerScore.append(scoreBadge(e.lastScore,q));}
  const head=el('div',undefined,'inspector-meta');
  head.append(el('b',e?(e.direction==='UP'?'LONG':'SHORT')+' · '+e.status:'Pantauan pair',e?(e.direction==='UP'?'up':'down'):'flat'));
- if(e)head.append(el('span',e.filterId||'Formula belum diketahui','tiny'));
+ if(e){const label=el('span',engineFilterLabel(e.filterId),'tiny');if(e.filterId)label.title=e.filterId;head.append(label);}
  box.append(head);
  if(e){const meta=el('div',undefined,'freshness-meta');meta.append(freshnessBadge(q),el('span','Umur '+ageText(q.age)+' · Quote '+ageText(q.quoteAge)+' · Close '+ageText(q.candleAge)));box.append(meta);if(q.group!=='FRESH')box.append(el('p',q.reasons.join(' · '),'freshness-info'));}
- if(!e){box.append(el('p','Tidak ada event dipilih. Analisis snapshot terpisah dari sinyal R08.','detail-help'))}
+ if(!e){box.append(el('p','Tidak ada event dipilih. Analisis snapshot terpisah dari R8 Signal Engine.','detail-help'))}
  else{
   if(plan){
    const grid=el('div',undefined,'event-grid');
@@ -799,14 +799,19 @@ function renderEventSummary(row){
  if(row)box.append(el('p','15m '+pc(row.pct15m)+' · 1H '+pc(row.pct60m)+' · 24H '+pc(row.pct24h)+' · OI 15m '+pc(row.oi15mPct),'detail-help'));
 }
 const FACTORS=[['trend','Trend',15],['activity','Activity',20],['flow','Flow',20],['structure','Structure',20],['timing','Timing',15],['momentum','Momentum',10]];
+function engineFilterLabel(id){
+ if(id==='R08_MULTI_CORE')return 'R8 Signal Engine · Core';
+ if(id==='R08_MULTI_FULL')return 'R8 Signal Engine · Full';
+ return id||'Formula belum diketahui';
+}
 function renderScore(row){
  const box=$('scoreBreakdown');box.hidden=false;box.replaceChildren();
  const side=inspection.event?.direction;
  const breakdown=side?row?.r08Breakdown?.[side]:null;
- const head=el('div',undefined,'inspector-meta');head.append(el('b','Skor teknikal R08 terbaru'));
+ const head=el('div',undefined,'inspector-meta');head.append(el('b','R8 Signal Engine · skor terbaru'));
  if(breakdown&&Number.isFinite(breakdown.core)&&Object.keys(breakdown.points||{}).length)head.append(el('strong',nm(breakdown.core,0)+' / 100','score'));
  box.append(head);
- if(!breakdown||!Object.keys(breakdown.points||{}).length){box.append(el('p',side?'Rincian R08 arah ini belum tersedia.':'Pilih event dengan arah UP/DOWN untuk rincian faktor.','detail-help'));return}
+ if(!breakdown||!Object.keys(breakdown.points||{}).length){box.append(el('p',side?'Rincian R8 Signal Engine untuk arah ini belum tersedia.':'Pilih event dengan arah UP/DOWN untuk rincian faktor.','detail-help'));return}
  const grid=el('div',undefined,'factor-grid');
  for(const [key,label,max] of FACTORS){
   const val=breakdown.points[key],valid=Number.isFinite(val)&&val>=0&&val<=max;
@@ -815,7 +820,7 @@ function renderScore(row){
   line.append(el('span',label),track,el('span',(valid?nm(val,0):'—')+'/'+max,'factor-value'));grid.append(line);
  }
  box.append(grid,el('p',(row.stale?'Data tersimpan · ':'')+'Dihitung '+tm(row.computedAt)+' WIB · close 5m '+tm(row.lastClosed5m)+' WIB. Skor heuristik, bukan probabilitas. Bukan rincian skor pada waktu event pertama muncul.','detail-help'));
- if(inspection.event?.filterId!=='R08_MULTI_CORE')box.append(el('p','Formula event berbeda dari R08 core; faktor ini hanya konteks.','detail-help'));
+ if(inspection.event?.filterId!=='R08_MULTI_CORE')box.append(el('p','Formula event berbeda dari R8 Signal Engine Core; faktor ini hanya konteks.','detail-help'));
 }
 function syncInspector(allowRefresh=true){
  if(!inspection)return;

@@ -1,5 +1,7 @@
 ## 27 Desember 2026
 
+Nama resmi: **R8 Signal Engine** (R08) dan **R8 Research Engine** (R8 Frozen). ID dan kontrak historis tetap kompatibel. Lihat [mapping](../../README.md#r8-engines).
+
 [Audit gabungan dan hasil replay](../audit/README.md). Catatan di bawah mengikuti versi pada tanggal masing-masing.
 
 ## Latest market data audit (23 Dec 2026)

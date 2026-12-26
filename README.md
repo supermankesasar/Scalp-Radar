@@ -2,7 +2,18 @@
 
 [Audit 27 Desember 2026](docs/audit/README.md) · [Skor formula](docs/audit/formulas.csv) · [Indikator](docs/audit/indicators.csv) · [Perbandingan antarperiode](docs/audit/windows.csv)
 
-Gunakan `main` sebagai sumber kode terpadu. Scanner memakai Binance USDⓈ-M dan mempertahankan R08 sebagai filter bawaan. R12 dan seluruh skor audit berjalan untuk riset. Aplikasi tidak mengirim order.
+Gunakan `main` sebagai sumber kode terpadu. Scanner memakai Binance USDⓈ-M dan mempertahankan **R8 Signal Engine** sebagai filter bawaan. R12 dan seluruh skor audit berjalan untuk riset. Aplikasi tidak mengirim order.
+
+## R8 engines
+
+| Engine | Fungsi | Identitas kompatibilitas |
+|---|---|---|
+| **R8 Signal Engine** | Ranking dan sinyal operasional LONG/SHORT (Core/Full). | R08, `R08_MULTI_CORE`, `R08_MULTI_FULL`, `r08-multi-v1`. |
+| **R8 Research Engine** | Capture, lifecycle, replay, target/exit, matched control dan alpha. Status riset. | R8 Frozen, `SCANNER_R8_CAPTURE`, `research_r8.sqlite`. |
+
+Keduanya memakai satu codebase dengan fungsi terpisah. Nama tampilan berlaku mulai 27 Desember 2026. ID historis, versi, tabel, path database, skor,
+aturan dan [kontrak v1.0-frozen](docs/knowledge/R8_FROZEN.md) tetap berlaku.
+R8 Research Engine belum tervalidasi penuh untuk penggunaan sebagai filter live.
 
 ## Windows
 
