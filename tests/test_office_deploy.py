@@ -1,3 +1,4 @@
+from contextlib import closing
 import csv,json,tempfile,unittest,sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -57,7 +58,7 @@ class OfficeChecks(unittest.TestCase):
     def test_swing_cutoff(self):
         path=self.r/'swing.db'
         self.assertFalse(path.exists());self.assertEqual(swing_status(path,0)['status'],'UNVERIFIED')
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             schema(db)
             db.execute("insert into swing_bars values('X','4h',0,1,1,1,1,1,1,1,'OK')")
         self.assertEqual(swing_status(path,1)['dq']['swing_bars'],{})

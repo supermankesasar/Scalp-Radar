@@ -2,7 +2,7 @@ import json, sqlite3, tempfile, threading, time, unittest
 from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from spot_flow import SpotFlow,STEP
 import os
 
@@ -44,13 +44,13 @@ class TestSpot(unittest.TestCase):
     def test_persist_existing_table_and_original_receipt(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'db.sqlite'
-            with sqlite3.connect(p) as db:db.execute('CREATE TABLE market_observations(kind,symbol,source_ts,received_at,payload,PRIMARY KEY(kind,symbol,source_ts))')
+            with closing(sqlite3.connect(p)) as db, db:db.execute('CREATE TABLE market_observations(kind,symbol,source_ts,received_at,payload,PRIMARY KEY(kind,symbol,source_ts))')
             @contextmanager
             def db():
-                with sqlite3.connect(p) as c:yield c
+                with closing(sqlite3.connect(p)) as c, c:yield c
             f=self.flow(SimpleNamespace(db=db));t=STEP-1
             f.ingest(self.msg(1),t-100);f.flush();f.ingest(self.msg(1),t+400);f.flush()
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 rows=db.execute('SELECT * FROM market_observations').fetchall()
             self.assertEqual(len(rows),1);self.assertEqual(rows[0][:4],('spot_kline_1m','XUSDT',t,t+1))
             self.assertEqual(json.loads(rows[0][4])[-1]['rawReceivedMs'],t-100)

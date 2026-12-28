@@ -1,3 +1,4 @@
+from contextlib import closing
 import hashlib,io,os,sqlite3,tempfile,unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -6,7 +7,7 @@ from research import unified_db as u
 
 class StartupPreflight(unittest.TestCase):
     def make(self,p):
-        with sqlite3.connect(p) as c:
+        with closing(sqlite3.connect(p)) as c, c:
             c.executescript("create table events(id);create table market_observations(id,payload);")
             c.executemany("insert into market_observations values (?,?)",[(i,"x"*4096) for i in range(20)])
     def test_readonly_and_explicit_integrity(self):
@@ -40,5 +41,5 @@ class StartupPreflight(unittest.TestCase):
     def test_missing_schema(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"signals.sqlite3"
-            with sqlite3.connect(p) as c:c.execute("create table wrong(x)")
+            with closing(sqlite3.connect(p)) as c, c:c.execute("create table wrong(x)")
             with self.assertRaises(RuntimeError):u.check(p)

@@ -8,7 +8,7 @@ from research.office_database import select, known_paths, backup_sidecar
 class OfficeDBTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
-        self.root=Path(self.tmp.name)
+        self.root=Path(self.tmp.name).resolve()  # Match the canonical path returned by select on Windows.
         self.d=self.root/'D'; self.d.mkdir()
         self.c=self.root/'C'; self.c.mkdir()
         self.default=self.d/'ScalpRadar-Office-Data/Active/signals.sqlite3'

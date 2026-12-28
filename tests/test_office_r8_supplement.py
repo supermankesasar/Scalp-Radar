@@ -1,3 +1,4 @@
+from contextlib import closing
 import csv, hashlib, io, json, sqlite3, tempfile, unittest
 from pathlib import Path
 from research.office_r8 import supplement_candles
@@ -7,7 +8,7 @@ class R8Supplement(unittest.TestCase):
         step=15*60000; now=100*step
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"signals.sqlite3"
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 db.execute("CREATE TABLE market_observations(kind TEXT,symbol TEXT,source_ts INT,received_at INT,payload TEXT,PRIMARY KEY(kind,symbol,source_ts))")
                 def add(symbol,t,r):
                     db.execute("INSERT INTO market_observations VALUES(?,?,?,?,?)",
@@ -35,8 +36,8 @@ class R8Supplement(unittest.TestCase):
         minute=60000;now=1000*minute
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);prod=root/"signals.sqlite3";cap=root/"research_r8.sqlite"
-            with sqlite3.connect(cap) as db:schema(db)
-            with sqlite3.connect(prod) as db:
+            with closing(sqlite3.connect(cap)) as db, db:schema(db)
+            with closing(sqlite3.connect(prod)) as db, db:
                 db.execute("CREATE TABLE market_observations(kind TEXT,symbol TEXT,source_ts INT,received_at INT,payload TEXT,PRIMARY KEY(kind,symbol,source_ts))")
                 t=990*minute-1
                 db.execute("INSERT INTO market_observations VALUES(?,?,?,?,?)",("kline_15m","ABCUSDT",t,t+20,json.dumps([t-15*minute+1,100,103,99,101,50,t,5000,20,30,3000])))

@@ -1,3 +1,4 @@
+from contextlib import closing
 import json, sqlite3, tempfile, unittest, zipfile
 from pathlib import Path
 from hashlib import sha256
@@ -40,7 +41,7 @@ class TestOfficeMTF(unittest.TestCase):
         v=bars(360);a=Series(v,M);cut=361*M
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"db.sqlite"
-            with sqlite3.connect(p) as db:
+            with closing(sqlite3.connect(p)) as db, db:
                 db.executescript("""CREATE TABLE market_observations(kind TEXT,symbol TEXT,source_ts INT,received_at INT,payload TEXT,PRIMARY KEY(kind,symbol,source_ts));
                 CREATE TABLE research_snapshots(symbol TEXT,candle_time INT,recorded_at INT,payload TEXT,PRIMARY KEY(symbol,candle_time));
                 CREATE TABLE ws_minute_snapshots(symbol TEXT,candle_time INT,observed_at INT,payload TEXT,PRIMARY KEY(symbol,candle_time));""")
