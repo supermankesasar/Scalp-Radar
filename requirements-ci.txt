@@ -1,0 +1,4 @@
+# Full offline test suite, including MTF replay and MEXC fixtures.
+-r requirements-unified.txt
+-r research/requirements-mtf.txt
+-r requirements-mexc.txt
