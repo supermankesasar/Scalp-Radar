@@ -1,11 +1,11 @@
 {
-  "build": 2026122901,
+  "build": 2026122902,
   "files": {
     "app.py": "b0883050a24b31fc3bf37a31b5a2b73c83101fb8bc2e23933ace0b9ab8d363fc",
     "index.html": "ff7aae5bf9054279d3807949ed4e4291f32e737be356c205aaf009e9b4a66667",
     "large_trade_alert.py": "84c5fcfe11d031b78f29c75ebd932a8a7b5bcd2e24e29b48aa85e4c40df1aca5",
     "local_runner.py": "adafe208adf4f75e7c23f7ffc9c48ab7e869bfa8a60899c2273e70c842fb3428",
-    "office_release.py": "3d8b08b1de039b70ce6183c4c1f1786a2a82e33fc4b308d6afc012b1636e341e",
+    "office_release.py": "4c1cc939d6fe350736f45b6d3dd873a9f5f7a4d6f133ab9f825dfff08df98862",
     "office_swing.py": "e21cbf38243477855ba88a0680b5bd64c217168b508717dc9b1faf89e31a296a",
     "office_watch.py": "7395632a19cc51f23ec808b1be8ec416dcee013efb7f46ac41acabbccbe6e66f",
     "radar_r12.py": "49775014a9f8805c2dc6a23fd0804d21c03dfd088919a1256e94b569517408ed",

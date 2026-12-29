@@ -6,6 +6,18 @@ from contextlib import contextmanager
 
 URL='https://raw.githubusercontent.com/supermankesasar/Scalp-Radar/'
 NAMES=set('app.py signals.py stream_engine.py spot_flow.py radar_r12.py large_trade_alert.py index.html ui.js local_runner.py office_watch.py office_release.py swing_backfill.py swing_backtest.py swing_rules.py office_swing.py'.split())
+# NAMES is the original flat release. Accept exactly that set or the complete
+# modular release so a partial backend can never be activated.
+SCANNER_FILES = {
+    'scanner/__init__.py', 'scanner/adaptive_depth.py', 'scanner/experimental.py',
+    'scanner/hybrid_trial_status.py', 'scanner/impulse_radar.py', 'scanner/live_publish.py',
+    'scanner/radar_r11.py', 'scanner/radar_r111.py', 'scanner/research_history.py',
+    'scanner/research_r10.py', 'scanner/runtime_r10.py', 'scanner/stream_research.py',
+}
+CURRENT_FILES = NAMES | SCANNER_FILES | {
+    'database_location.py', 'export_source.py', 'scan_math.py', 'formulas.json',
+    'filters/registry.py',
+}
 WEB={'index.html','ui.js'}
 WEB_LOCK=threading.RLock()
 _scripts={}
@@ -60,9 +72,18 @@ def save(p,data):
     os.replace(tmp,p)
 def valid(meta):
     check(type(meta['build']) is int and meta['build']>0,'Invalid build')
-    check(set(meta['files'])==NAMES and set(meta['base'])<=NAMES,'File list mismatch')
+    files = set(meta['files'])
+    check(files in (NAMES, CURRENT_FILES) and set(meta['base']) <= files, 'File list mismatch')
     for h in [*meta['files'].values(),*meta['base'].values()]:
         check(re.fullmatch('[a-f0-9]{64}',h),'Malformed hash')
+def target(folder, name):
+    # Only explicitly whitelisted one-level paths, including on Windows.
+    path = folder / name
+    check(name in CURRENT_FILES and not path.is_symlink()
+          and path.resolve() == folder.resolve() / name, 'Invalid target ' + name)
+    return path
+
+
 def stage(root,ref=None,get=fetch):
     trial=root/'trial'
     active=trial/'office-enabled.json'
@@ -86,12 +107,14 @@ def stage(root,ref=None,get=fetch):
     meta['commit']=ref
     dest=trial/'office-updates'/ref
     dest.mkdir(parents=True,exist_ok=True)
+    for n in meta['files']:
+        target(dest,n).parent.mkdir(exist_ok=True)
     def download(n):
         b=get(ref+'/'+source_name(n))
         check(sha(b)==meta['files'][n],'Invalid hash '+n)
         if n.endswith('.py'):compile(b,n,'exec')
-        save(dest/n,b)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(download,sorted(NAMES)))
+        save(target(dest,n),b)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(download,sorted(meta['files'])))
     save(trial/'office-pending.json',json.dumps(meta).encode())
     print('MAIN staged:',ref,flush=True)
 
@@ -108,23 +131,26 @@ def _apply(root,manual,web_only):
     check(re.fullmatch('[a-f0-9]{40}',meta['commit']),'Invalid pending revision')
     current=json.loads(active.read_bytes()) if active.exists() else {'build':0,'files':{}}
     if current['build']>=meta['build']:return
-    if web_only and (not current['build'] or any(meta['files'][n]!=current['files'].get(n) for n in NAMES-WEB)):return
+    files = set(meta['files'])
+    if web_only and (files != set(current['files']) or not current['build']
+                     or any(meta['files'][n] != current['files'].get(n) for n in files - WEB)):
+        return
     dest=trial/'office-updates'/meta['commit']
     changed={}
-    for n in sorted(NAMES):
-        b=(dest/n).read_bytes()
+    for n in sorted(files):
+        b=target(dest,n).read_bytes()
         check(sha(b)==meta['files'][n],'Staged file changed '+n)
-        path=main/n
-        check(not path.is_symlink() and path.resolve().parent==main.resolve(),'Invalid target')
+        path=target(main,n)
         old=path.read_bytes() if path.exists() else None
         if b==old:continue
-        expected=current['files'].get(n) if current['build'] else meta['base'].get(n)
+        expected=current['files'].get(n,meta['base'].get(n))
         if not previous(n,old,expected) or (web_only and n not in WEB):
             if manual:raise RuntimeError('Local change retained: '+n)
             print('MAIN retained. Local change:',n,flush=True);return
         changed[n]=(old,b)
     backup=Path(tempfile.mkdtemp(prefix='backup-',dir=dest.parent))
     for n,(old,b) in changed.items():
+        (backup/n).parent.mkdir(exist_ok=True)
         if old is not None:(backup/n).write_bytes(old)
         (backup/(n+'.new')).write_bytes(b)
     if active.exists():(backup/'previous.json').write_bytes(active.read_bytes())
@@ -133,7 +159,9 @@ def _apply(root,manual,web_only):
     done=[]
     try:
         for n,(old,b) in changed.items():
-            check((main/n).read_bytes()==old if old is not None else not (main/n).exists(),'Concurrent modification '+n)
+            path = target(main,n)
+            path.parent.mkdir(exist_ok=True)
+            check(path.read_bytes()==old if old is not None else not path.exists(),'Concurrent modification '+n)
             os.replace(backup/(n+'.new'),main/n);done.append(n)
             check((main/n).read_bytes()==b,'Failed verification '+n)
         save(active,json.dumps(meta).encode())
@@ -231,13 +259,13 @@ if __name__=='__main__':
     check(manifest['commit']==sys.argv[1],'A different pending version exists.')
     current=root/'trial/office-enabled.json'
     old=json.loads(current.read_bytes())['files'] if current.is_file() else manifest['base']
-    for n in NAMES:
-        staged=root/'trial/office-updates'/manifest['commit']/n
+    valid(manifest)
+    for n in manifest['files']:
+        staged=target(root/'trial/office-updates'/manifest['commit'],n)
         check(sha(staged.read_bytes())==manifest['files'][n],'Staged file changed '+n)
-        f=root/'main'/n
-        check(not f.is_symlink() and f.resolve().parent==(root/'main').resolve(),'Invalid path '+n)
+        f=target(root/'main',n)
         b=f.read_bytes() if f.is_file() else None
-        check(previous(n,b,old.get(n)) or (b is not None and sha(b)==manifest['files'][n]),'Local change retained '+n)
+        check(previous(n,b,old.get(n,manifest['base'].get(n))) or (b is not None and sha(b)==manifest['files'][n]),'Local change retained '+n)
     check('launcher.lock' in (root/'trial/research/unified_runner.py').read_text(encoding='utf-8-sig'),'Unknown launcher lock')
     with wait_idle(root,"--drain" in sys.argv):
         pending=root/'trial/office-pending.json'
