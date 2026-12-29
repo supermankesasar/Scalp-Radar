@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from candle_recovery import valid_kline
@@ -177,7 +177,7 @@ class ScreeningHistory:
 
 def export_csv(path, destination):
     # Read-only, streaming CSV, including the historical indicator definitions.
-    with sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
         cursor = db.execute("""SELECT r.*,f.formula,f.config,f.evaluation
             FROM screening_results r JOIN screening_formulas f ON r.revision=f.id""")
         with open(destination, "x", encoding="utf-8", newline="") as f:

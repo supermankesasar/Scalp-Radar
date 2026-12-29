@@ -1,5 +1,6 @@
 """Initialize or start a compact scanner in an isolated data directory."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import socket
@@ -34,7 +35,7 @@ def validate_pair(folder):
         p = folder / name
         if not p.is_file():
             raise RuntimeError("Fresh database pair incomplete: " + str(p))
-        with sqlite3.connect(p.as_uri()+"?mode=ro",uri=True) as db:
+        with closing(sqlite3.connect(p.as_uri()+"?mode=ro",uri=True)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                 raise RuntimeError("Not a fresh scanner database: " + str(p))
 
