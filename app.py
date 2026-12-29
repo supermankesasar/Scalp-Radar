@@ -5,36 +5,33 @@ from __future__ import annotations
 import json
 import math
 import os
-import statistics
+import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from concurrent.futures.process import BrokenProcessPool
 import multiprocessing
-from scan_math import (ema,rsi,atr,macd_hist,parse_klines,indicators,extra_indicators,regime,utc_vwap,price_return,rsi_reversal_watch,compute_scan_math)
-from datetime import datetime, timezone
+from scan_math import (ema,rsi,atr,macd_hist,parse_klines,indicators,detail_indicators,extra_indicators,regime,utc_vwap,price_return,rsi_reversal_watch,compute_scan_math)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import re
 from signals import SignalStore, ACTIVE_LIMIT, TRACKING_LIMIT
-from filters.registry import evaluate as evaluate_filters
-from filters import scalp_v2, multifactor, microstructure
-from research_history import ResearchHistory
+from scanner import experimental
+from scanner.research_history import ResearchHistory
 from market_archive import MarketArchive, crypto_universe, usdt_perpetual_metadata
 from scan_worker import compute_full_scan,evaluate_scan_features
 from stream_engine import StreamEngine, LIMIT as WS_LIMIT, TF as WS_TF, close_at
 from move_path import MoveWatch, HORIZONS as MOVE_HORIZONS
-from stream_research import StreamResearch
-from research_r10 import ResearchR10
-from radar_r11 import RadarR11
-from radar_r111 import RadarR111, restore_minutes
+from scanner.stream_research import StreamResearch
+from scanner.research_r10 import ResearchR10
+from scanner.radar_r11 import RadarR11
+from scanner.radar_r111 import RadarR111, restore_minutes
 from radar_r12 import RadarR12
 from spot_flow import SpotFlow
-from live_publish import Publisher
-from adaptive_depth import AdaptiveDepth
-from runtime_r10 import Runtime
+from scanner.live_publish import Publisher
+from scanner.adaptive_depth import AdaptiveDepth
+from scanner.runtime_r10 import Runtime
 from rest_guard import REST_GUARD
-from hybrid_trial_status import trial_status
+from scanner.hybrid_trial_status import trial_status
 from candle_recovery import (GRACE_MS, WINDOW as RECOVERY_WINDOW, RecoveryAudit,
                              RecoveryPacer, RepairQueue, repair_window, source_identity, valid_kline)
 from urllib.error import HTTPError, URLError
@@ -43,15 +40,19 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 OVERNIGHT = os.getenv('SCANNER_OVERNIGHT', '0') == '1'
+USE_STREAM = os.getenv('SCANNER_WEBSOCKET', '0') == '1'
 LIVE_FILTER = os.getenv('SCANNER_LIVE_FILTER', 'BASELINE').upper()
 if LIVE_FILTER not in ('BASELINE','SCALP_V2','R08_MULTI_CORE','R08_MULTI_FULL','R09_HYBRID'):
     raise ValueError('Unknown SCANNER_LIVE_FILTER')
 # Windows spawn imports the main script as __mp_main__; do not open/mutate SQLite in CPU children.
 if __name__!='__mp_main__':
-    STORE = SignalStore(os.getenv('SCANNER_DB', str(ROOT / 'data' / 'signals.sqlite3')))
+    from database_location import scanner_database
+    # Offline replay imports may supply a fixture database through SCANNER_DB.
+    db_path = scanner_database(ROOT) if __name__ == '__main__' else os.getenv('SCANNER_DB') or ROOT / 'data' / 'signals.sqlite3'
+    STORE = SignalStore(db_path)
     HISTORY = ResearchHistory(STORE.path, STORE.lock)
     ARCHIVE = MarketArchive(STORE.path, STORE.lock) if OVERNIGHT else None
-    STREAM = StreamEngine() if os.getenv('SCANNER_WEBSOCKET','0')=='1' else None
+    STREAM = StreamEngine() if USE_STREAM else None
     STORE.outcome_stream = STREAM
     WS_HISTORY = StreamResearch(STORE.path, STORE.lock) if STREAM is not None else None
     R10 = ResearchR10(STORE.path, STORE.lock) if os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
@@ -95,6 +96,7 @@ APP_STOP=threading.Event()
 SCAN_THREAD=None
 # Only successfully published rows from the current closed 5m candle are reusable.
 SCAN_REUSE={}
+EXPERIMENTAL = {'rows': [], 'status': 'WARMUP'}
 PUBLISH_WINDOW_SECONDS=3
 SCAN_REFRESH_MS = 180000
 ACTIVE_FAST_POLL_SECONDS = 30
@@ -103,6 +105,7 @@ PROMOTION_MIN_TURNOVER = 10_000_000
 # A live move this far in the proposed trade direction is too extended to promote.
 MAX_CHASE_PCT = 0.30
 CACHE = {}
+CACHE_LIMIT = 512
 CACHE_LOCK = threading.Lock()
 RECOVERY_PACER = RecoveryPacer()
 
@@ -115,7 +118,14 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         if rows is not None:
             with STREAM.lock:STREAM.cache_hits+=1
             return rows
-    key = endpoint + "?" + urlencode(params)
+    # A REST response may include an unfinished last candle. Never reuse it
+    # after its close, even if the request TTL spans the interval boundary.
+    requested_at = int(time.time() * 1000)
+    step = WS_TF.get(params.get('interval')) if endpoint == '/fapi/v1/klines' else None
+    boundary = None
+    if step and int(params.get('endTime', requested_at)) > close_at(requested_at, step):
+        boundary = close_at(requested_at, step)
+    key = (endpoint, urlencode(sorted(params.items())), boundary)
     with CACHE_LOCK:
         hit = CACHE.get(key)
         if ttl>0 and hit and hit[0] > time.monotonic() and not ws_kline:
@@ -140,17 +150,17 @@ def request_market(endpoint: str, params: dict, ttl: int = 20):
         raise RuntimeError("Gagal menghubungi Binance: %s" % str(e)) from e
     if isinstance(data, dict) and "code" in data and int(data["code"]) < 0:
         raise RuntimeError("Binance API error: %s" % str(data.get("msg", data["code"])))
-    if ttl>0:
+    if ttl > 0 and not ws_kline:
         with CACHE_LOCK:
-            # Detail kline cache keys include the exact close. Retire old keys
-            # on each detail write so crossing a boundary cannot grow the cache.
-            if 'endTime' in params and endpoint == '/fapi/v1/klines':
-                now = time.monotonic()
-                for expired in [k for k, (until, _) in CACHE.items() if until <= now]:
-                    del CACHE[expired]
-            CACHE[key] = (time.monotonic() + ttl, data)
+            now = time.monotonic()
+            if len(CACHE) >= CACHE_LIMIT:
+                for old in [k for k, (until, _) in CACHE.items() if until <= now]:
+                    del CACHE[old]
+                if len(CACHE) >= CACHE_LIMIT:
+                    CACHE.pop(next(iter(CACHE)))
+            CACHE[key] = (now + ttl, data)
     if ws_kline and isinstance(data,list):
-        STREAM.seed(sym,tf,data,int(time.time()*1000),source='rest')
+        STREAM.seed(sym,tf,[r for r in data if int(r[6]) < requested_at],int(time.time()*1000),source='rest')
         with STREAM.lock:STREAM.rest_hits+=1
     return data
 
@@ -227,22 +237,6 @@ def build_analysis(data):
     atr5 = i5['atr14']
     risk = detail_risk_levels(close, atr5, "LONG" if long_ok else "SHORT" if short_ok else None)
     return {"trend1h":trend1,"trend4h":trend4,"marketRegime":mode,"status":state,"reasons":reasons,"riskIllustration":risk}
-
-
-def detail_indicators(bars):
-    if len(bars) >= 220:
-        return indicators(bars)
-    # Newly listed contracts may have prices long before a reliable EMA200.
-    closes = [bar['close'] for bar in bars]
-    return {
-        'time': bars[-1]['closeTime'] if bars else None,
-        'close': closes[-1] if bars else None,
-        'ema21': ema(closes, 21)[-1] if closes else None,
-        'rsi14': rsi(closes), 'atr14': atr(bars), 'macdHistogram': macd_hist(closes),
-        'ema200': None,
-        'volumeRatio': (bars[-1]['quoteVolume']*20 / total
-                        if len(bars) >= 21 and (total := sum(b['quoteVolume'] for b in bars[-21:-1])) else None),
-    }
 
 
 def detail_bars(rows, tf, now):
@@ -428,7 +422,8 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     symbol = ticker['symbol']
     now = int(time.time() * 1000) if scan_now is None else scan_now
     raw_sets={}
-    for tf,limit in (('5m',310),('15m',230),('1h',230),('4h',230)):
+    for tf in ('5m','15m','1h','4h'):
+        limit = WS_LIMIT[tf]
         if cache_only:
             candles=STREAM.candles(symbol,tf,limit-1,now,observed_at=now+GRACE_MS)
             if candles is None:raise ValueError('CACHE_GAP '+tf)
@@ -441,10 +436,10 @@ def scan_symbol(ticker, is_tracked=False, cache_only=False, scan_now=None):
     if want_minute:
         try:
             if cache_only:
-                raw=STREAM.candles(symbol,'1m',99,now,observed_at=now+GRACE_MS)
+                raw=STREAM.candles(symbol,'1m',WS_LIMIT['1m']-1,now,observed_at=now+GRACE_MS)
                 if raw is None:raise ValueError('CACHE_GAP 1m')
             else:
-                raw=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'1m','limit':100},ttl=30)
+                raw=request_market('/fapi/v1/klines',{'symbol':symbol,'interval':'1m','limit':WS_LIMIT['1m']},ttl=30)
                 if ARCHIVE is not None:ARCHIVE.warmup(symbol,'1m',raw,int(time.time()*1000))
         except Exception as exc:
             if any(t in str(exc).lower() for t in ('rate limit','http 429','http 418')):raise
@@ -607,8 +602,17 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
             cold.append(symbol);cache_miss[first]=cache_miss.get(first,0)+1
     cold_set=set(cold)
     cut=close_at(scan_now,300000)
-    for sym,row in list(SCAN_REUSE.items()):
-        if row.get('lastClosed5m')!=cut:SCAN_REUSE.pop(sym,None)
+    # Reuse only the same decision inputs. A changed turnover can cross the
+    # promotion minimum, and breadth depends on the size of the universe.
+    by_symbol = {t['symbol']: t for t in tickers}
+    for sym, row in list(SCAN_REUSE.items()):
+        ticker = by_symbol.get(sym)
+        if (not ticker or row.get('lastClosed5m') != cut or row.get('liveFilter') != LIVE_FILTER
+                or row.get('researchFeatures', {}).get('breadth', {}).get('universeSize', ticker.get('_universe_size')) != ticker.get('_universe_size')
+                or (row.get('turnover24h', 0) >= PROMOTION_MIN_TURNOVER) != (ticker['turnover24h'] >= PROMOTION_MIN_TURNOVER)):
+            del SCAN_REUSE[sym]
+        else:
+            SCAN_REUSE[sym] = dict(row, turnover24h=ticker['turnover24h'], pct24h=ticker.get('change24h'))
     eligible=[t for t in tickers if t['symbol'] not in cold_set]
     reused=[SCAN_REUSE[t['symbol']] for t in eligible if t['symbol'] in SCAN_REUSE]
     ready=[t for t in eligible if t['symbol'] not in SCAN_REUSE]
@@ -708,9 +712,8 @@ def scan_job(generation, mode, min_turnover):
             raise RuntimeError('Tidak ditemukan pair USDT perpetual sesuai mode filter.')
 
         # In WS mode the live pass never waits on per-symbol REST history.
-        cache_only=STREAM is not None
-        scan_now=int(time.time()*1000)-(15000 if cache_only else 0)
-        if cache_only:
+        if STREAM is not None:
+            scan_now=int(time.time()*1000)-GRACE_MS
             scan_cached_universe(generation,tickers,tracked,scan_now)
             return
         # Limited batches avoid flooding futures kline endpoints when ALL is
@@ -718,15 +721,13 @@ def scan_job(generation, mode, min_turnover):
         stop_for_limit = False
         eligible_rows = []  # rolling pool of fresh potential setups
         recent_candles = {}
-        with ThreadPoolExecutor(max_workers=min(24,max(4,SCAN_CPU_WORKERS*2)) if cache_only and CPU_POOL is not None else SCAN_MAX_WORKERS) as executor:
+        with ThreadPoolExecutor(max_workers=SCAN_MAX_WORKERS) as executor:
             for offset in range(0, len(tickers), SCAN_BATCH_SIZE):
                 if not _same_generation(generation):
                     return
                 started_batch = time.monotonic()
                 batch = tickers[offset:offset+SCAN_BATCH_SIZE]
-                cached_batch=cache_only
-                staged=[]
-                futures = {executor.submit(scan_symbol,t,t['symbol'] in tracked,True,scan_now) if cache_only else executor.submit(scan_symbol,t,t['symbol'] in tracked):t['symbol'] for t in batch}
+                futures = {executor.submit(scan_symbol,t,t['symbol'] in tracked):t['symbol'] for t in batch}
                 for future in as_completed(futures):
                     if not _same_generation(generation):
                         return
@@ -745,17 +746,11 @@ def scan_job(generation, mode, min_turnover):
                                 SCAN_STATE['errors'].append(res['symbol']+': context '+res['contextError'])
                         # Ledger records all rules independently of Top10 ranking or journey rotation.
                         # Failure is visible but must not corrupt production tracking.
-                        if cache_only:
-                            staged.append((res,int(time.time()*1000)))
-                        else:
-                            try:
-                                HISTORY.record_and_evaluate(res, res['_recent5m'], int(time.time()*1000))
-                            except Exception as history_error:
-                                with SCAN_LOCK:
-                                    SCAN_STATE['errors'].append('Research ledger: '+str(history_error)[:150])
-                            if R10 is not None:
-                                try:R10.record5(res,int(time.time()*1000))
-                                except Exception as exc:print('R10 5m ledger:',str(exc)[:160],flush=True)
+                        try:
+                            HISTORY.record_and_evaluate(res, res['_recent5m'], int(time.time()*1000))
+                        except Exception as history_error:
+                            with SCAN_LOCK:
+                                SCAN_STATE['errors'].append('Research ledger: '+str(history_error)[:150])
                         res = STORE.refresh(res, res['_recent5m'], allow_new=False)
                         if res.get('potentialUp') or res.get('potentialDown'):
                             eligible_rows.append(res)
@@ -774,10 +769,6 @@ def scan_job(generation, mode, min_turnover):
                             SCAN_STATE['rows'].append(res)
                         if error:
                             SCAN_STATE['errors'].append(error)
-                if staged:
-                    try:HISTORY.stage_scan(staged)
-                    except Exception as exc:
-                        with SCAN_LOCK:SCAN_STATE['errors'].append('Research queue: '+str(exc)[:150])
                 if stop_for_limit:
                     with SCAN_LOCK:
                         SCAN_STATE['errors'].append('Rate limit Binance terdeteksi; siklus scan dihentikan untuk melindungi koneksi API.')
@@ -786,7 +777,7 @@ def scan_job(generation, mode, min_turnover):
                 # Fresh quote check stops misleading old candle entries.
                 try:
                     wanted={r['symbol'] for r in eligible_rows}
-                    quotes=STREAM.prices(wanted,int(time.time()*1000)) if cache_only else latest_quotes(wanted)
+                    quotes=latest_quotes(wanted)
                     for score, turnover, direction, candidate in promotion_candidates(eligible_rows, quote_prices=quotes):
                         sym = candidate['symbol']
                         if STORE.activate_top_candidate(candidate, recent_candles[sym], direction):
@@ -802,7 +793,7 @@ def scan_job(generation, mode, min_turnover):
                         SCAN_STATE['errors'].append('Peringatan ranking/kutipan: '+str(exc)[:120])
                 # Track the signal journeys already found while scanning the
                 # next batch; no need for the browser to stay open.
-                if offset + SCAN_BATCH_SIZE < len(tickers) and not cached_batch:
+                if offset + SCAN_BATCH_SIZE < len(tickers):
                     remaining = SCAN_BATCH_INTERVAL - (time.monotonic() - started_batch)
                     if remaining > 0:
                         time.sleep(remaining)
@@ -853,13 +844,17 @@ def _saved_visible(rows, mode, min_turnover):
     return [r for r in ranked if r['symbol'] in keep or r.get('categories')]
 
 
-def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
+def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, *, background=False):
     global SCAN_THREAD
-    if OVERNIGHT:
-        mode = 'all'  # browser filters must not reduce the overnight scan universe
-    validate_scan_options(mode, min_turnover)
     now_ms = int(time.time()*1000)
     with SCAN_LOCK:
+        # Read the pending selection and start the next job under the same lock.
+        # A scheduler tick must not overwrite a newer browser request.
+        if background:
+            mode, min_turnover = SCAN_STATE['requestedMode'], SCAN_STATE['requestedMinTurnover']
+        validate_scan_options(mode, min_turnover)
+        if OVERNIGHT:
+            mode = 'all'
         SCAN_STATE['requestedMode'] = mode
         SCAN_STATE['requestedMinTurnover'] = min_turnover
         running = SCAN_STATE['running']
@@ -867,7 +862,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             SCAN_STATE['mode'], SCAN_STATE['minTurnover'] if SCAN_STATE['mode'] == 'liquid' else None)
         elapsed = now_ms - (SCAN_STATE['completedAt'] or 0)
         started_age = now_ms - (SCAN_STATE['startedAt'] or 0)
-        new_ws_bar=STREAM is not None and close_at(now_ms-15000,300000) > close_at((SCAN_STATE['startedAt'] or 0)-15000,300000)
+        new_ws_bar=STREAM is not None and close_at(now_ms-GRACE_MS,300000) > close_at((SCAN_STATE['startedAt'] or 0)-GRACE_MS,300000)
         need_start = (not running and (SCAN_STATE['completedAt'] is None or new_filters or new_ws_bar
                                       or elapsed >= SCAN_REFRESH_MS or (STREAM is not None and SCAN_STATE.get('cacheSkipped',0)>0 and elapsed>=30000) or (force and started_age >= 60000)))
         if need_start and not DRAIN_REQUEST.is_set():
@@ -884,7 +879,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False)
             job.start()
         # Return a shallow immutable-by-convention snapshot without SQLite I/O.
         state=dict(SCAN_STATE,rows=list(SCAN_STATE['rows']),errors=list(SCAN_STATE['errors']))
-        return state,new_filters,mode,now_ms
+        return state,new_filters and not need_start,mode,now_ms
 
 
 def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
@@ -893,7 +888,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
     from_disk,active = STORE.dashboard_snapshot(now_ms)
     # While the scan progresses, snapshots may be up to 36h old: explicitly
     # mark them stale, never mistake them for fresh candle data.
-    visible_disk = _saved_visible(from_disk, mode, min_turnover)
+    visible_disk = _saved_visible(from_disk, state['mode'], state['minTurnover'])
     # Quote watcher updates can be newer than the full scanner result; use
     # persisted quote+journey when its quote timestamp is newer than the row.
     persisted = {x['symbol']: x for x in visible_disk}
@@ -1037,6 +1032,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/events':
             self._reply(200, json.dumps({'events':STORE.audit_events(200)}).encode(), 'application/json')
+        elif route.path == '/api/experimental':
+            snapshot_data = EXPERIMENTAL if STREAM is not None else {
+                'rows': [], 'status': 'WEBSOCKET_OFF'}
+            since = parse_qs(route.query).get('since', [''])[0]
+            if snapshot_data.get('observedAt') and since == str(snapshot_data['observedAt']):
+                self._reply(204, b'', 'application/json')
+            else:
+                self._reply(200, json.dumps(snapshot_data, allow_nan=False, separators=(',', ':')).encode(), 'application/json')
         elif route.path == '/api/scan':
             args = parse_qs(route.query)
             try:
@@ -1100,9 +1103,7 @@ def scheduler_loop():
     """Always-on server-side scanning independent from whether phone/browser is open."""
     while not APP_STOP.is_set():
         try:
-            with SCAN_LOCK:
-                mode, turnover = SCAN_STATE['requestedMode'], SCAN_STATE['requestedMinTurnover']
-            schedule_scan(mode, turnover)
+            schedule_scan(background=True)
         except Exception as exc:
             print('Background scheduler:',str(exc),flush=True)
         if RUNTIME:RUNTIME.beat('scan-scheduler')
@@ -1113,8 +1114,18 @@ def scheduler_loop():
         APP_STOP.wait(min(12,remaining/1000))
 
 
+def refresh_experimental(now):
+    global EXPERIMENTAL
+    try:
+        EXPERIMENTAL = experimental.snapshot(STREAM, now)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
+        EXPERIMENTAL = {'rows': [], 'status': 'CONFIG_ERROR'}
+        print('Experimental:', str(exc)[:160], flush=True)
+
+
 def minute_research_loop():
     last=0
+    last_score=0
     while not STREAM.stop.is_set():
         now=int(time.time()*1000)
         cutoff=close_at(now-5000,60000)
@@ -1126,6 +1137,11 @@ def minute_research_loop():
                 last=cutoff
             except Exception as exc:
                 print('WS research:',str(exc)[:160],flush=True)
+        # Separate the 1m score from the reusable 5m production result.
+        # No new subscriptions, REST calls, SQLite rows or promotion candidates.
+        if cutoff > last_score:
+            refresh_experimental(now)
+            last_score = cutoff
         STREAM.stop.wait(1)
 
 
@@ -1354,7 +1370,7 @@ def minute_seed_loop():
 def serve():
     global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT, RECOVERY_AUDIT
     DRAIN_REQUEST.clear();APP_STOP.clear()
-    host = os.getenv('HOST', '0.0.0.0')
+    host = os.getenv('HOST', '127.0.0.1')
     port = int(os.getenv('PORT', '8765'))
     server = ThreadingHTTPServer((host, port), Handler)
     # Bind successfully before starting workers or launching a browser.
@@ -1403,7 +1419,10 @@ def serve():
         worker('five-minute-recovery',five_minute_recovery_loop)
         worker('r10-minute-seed',minute_seed_loop)
         print('R09 WebSocket enabled; status /api/websocket; research /api/research/1m',flush=True)
-    if os.getenv('SCANNER_LOCAL_SSE','1')=='1' and host=='127.0.0.1':
+    # The explicit loopback launchers enable local SSE. A plain HTTP start
+    # (including a VPS behind a proxy) must not open a second port by accident.
+    local_sse = os.getenv('SCANNER_LOCAL_SSE', '1' if os.getenv('HOST') == '127.0.0.1' else '0')
+    if local_sse == '1' and host == '127.0.0.1':
         try:
             PUBLISH_PORT=port+1
             if PUBLISH_PORT>65535:raise ValueError('SSE port')
@@ -1448,6 +1467,14 @@ def serve():
         while not APP_STOP.wait(.5):
             if path.is_file():
                 drain();return
+    # The service manager stops the parent first, leaving worker processes
+    # alive until the active batch and its SQLite transactions have drained.
+    previous_term = None
+    if os.name == 'posix' and threading.current_thread() is threading.main_thread():
+        def request_stop(signum, frame):
+            if not DRAIN_REQUEST.is_set():
+                threading.Thread(target=drain, name='service-stop', daemon=True).start()
+        previous_term = signal.signal(signal.SIGTERM, request_stop)
     stop_file=os.getenv('SCANNER_SHUTDOWN_FILE')
     if stop_file:
         threading.Thread(target=shutdown_monitor,args=(Path(stop_file),),daemon=True,name='shutdown-monitor').start()
@@ -1465,6 +1492,8 @@ def serve():
     except KeyboardInterrupt:
         print('Server stopped')
     finally:
+        if previous_term is not None:
+            signal.signal(signal.SIGTERM, previous_term)
         APP_STOP.set();DRAIN_REQUEST.set()
         if RUNTIME:RUNTIME.stop.set()
         if STREAM is not None:STREAM.stop.set()

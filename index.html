@@ -379,7 +379,7 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 
 </style>
 <style id="marketNavigationStyle">
-.primary-market-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px;padding:5px;background:var(--surface);border:1px solid var(--stroke);border-radius:14px}
+.primary-market-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0 0 18px;padding:5px;background:var(--surface);border:1px solid var(--stroke);border-radius:14px}
 .primary-market-nav button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:11px 7px;border:1px solid transparent;border-radius:10px;color:var(--dim);background:transparent;font:inherit;line-height:1.3;min-width:0}
 .primary-market-nav strong{font-size:16px;color:var(--text)}.primary-market-nav small{font-size:11px;white-space:normal}
 .primary-market-nav button[aria-pressed=true]{border-color:var(--cyan);background:var(--soft);color:var(--cyan)}.primary-market-nav button[aria-pressed=true] strong{color:var(--cyan)}
@@ -393,11 +393,15 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 .spot-feed-head{color:var(--dim);font-size:11px;margin-top:12px;border-bottom:1px solid var(--stroke)}.spot-feed{max-height:520px;overflow:auto}.spot-feed-row{border-bottom:1px solid var(--stroke);font-variant-numeric:tabular-nums}.spot-feed-row span{min-width:0;overflow-wrap:anywhere}.spot-feed-row span:first-child{font-weight:750}
 .course-grid{display:grid;grid-template-columns:1fr 1.45fr;gap:12px}.course-arkham{align-self:start}.course-arkham p{line-height:1.6;margin:12px 0}.market-status{color:var(--yellow);font-size:11px;border:1px solid var(--stroke);border-radius:6px;padding:4px 7px}.market-link{display:inline-block;margin:6px 12px 2px 0;font-size:12px;font-weight:750}.market-page .large-trade-panel{margin:12px 0 0}.market-page .market-watch{margin:0}
 @media(max-width:767px){.primary-market-nav{position:sticky;top:0;z-index:19;gap:4px;margin-bottom:13px}.primary-market-nav strong{font-size:14px}.primary-market-nav small{font-size:10px}.primary-market-nav button{padding:9px 3px}.market-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.course-grid{grid-template-columns:1fr}.market-section{padding:11px}.spot-feed-head,.spot-feed-row{grid-template-columns:1fr 1fr 1.3fr .8fr;gap:5px;font-size:11px;padding:9px 2px}.market-page h2{font-size:22px}.market-metrics strong{font-size:23px}}
+#experimentalPanel .spot-feed-row{cursor:pointer}
+#experimentalPanel .spot-feed-row:hover{background:var(--soft)}
+#experimentalPanel .market-section{min-width:0}
+@media(max-width:600px){.primary-market-nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 <style id="hybridDesignV6">
 /* Approved hybrid v6: compact dark-navy dashboard, no collector-specific changes. */
 main{max-width:2200px;padding:16px 18px 52px}
-header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(460px,38vw);margin:0;padding:4px;gap:4px}.primary-market-nav button{padding:7px 6px}.primary-market-nav strong{font-size:14px}.primary-market-nav small{font-size:10px}.tagline{max-width:none}
+header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(560px,49vw);margin:0;padding:4px;gap:4px}.primary-market-nav button{padding:7px 6px}.primary-market-nav strong{font-size:14px}.primary-market-nav small{font-size:10px}.tagline{max-width:none}
 .hybrid-pulse{display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:var(--surface);border:1px solid var(--stroke);border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:12px}.hybrid-pulse>b{color:var(--cyan);text-transform:uppercase;letter-spacing:.06em}.hybrid-majors{display:flex;align-items:center;gap:15px;flex-wrap:wrap;flex:1}.hybrid-major{display:flex;gap:8px;align-items:center;font-weight:750}.hybrid-major b{font-variant-numeric:tabular-nums}
 .hybrid-shell{display:grid;grid-template-columns:minmax(245px,290px) minmax(0,1fr);gap:14px;align-items:start}.hybrid-sidebar,.hybrid-main{min-width:0}.hybrid-sidebar{display:grid;gap:12px}.hybrid-sidebar .live-overview,.hybrid-side-panel,.hybrid-sidebar .market-watch,.hybrid-categories{border:1px solid var(--stroke);background:var(--surface);border-radius:13px;padding:12px;margin:0;min-width:0}.hybrid-sidebar h2{font-size:15px;letter-spacing:-.025em;margin-bottom:5px}.hybrid-sidebar .section-title{font-size:12px}.hybrid-sidebar .live-overview .headline{align-items:flex-start;gap:5px}.hybrid-sidebar .top-overview-actions{flex-wrap:wrap;justify-content:flex-start}.hybrid-sidebar .top-overview-actions #toggleTop{padding:4px 7px}
 .hybrid-sidebar .live-cards,.hybrid-sidebar .live-cards:has(>.live-card:nth-child(2):last-child){grid-template-columns:1fr;gap:7px}.hybrid-sidebar .live-card{gap:4px;padding:8px 9px;border-radius:10px;border-top:1px solid var(--stroke);border-left:3px solid var(--accent);background:linear-gradient(110deg,var(--soft),var(--surface));box-shadow:none}.hybrid-sidebar .live-card.elite-card{border-color:var(--yellow);box-shadow:0 0 7px #f0ba3a30}.hybrid-sidebar .live-card-head{gap:4px;flex-wrap:wrap}.hybrid-sidebar .live-symbol{font-size:13px;overflow-wrap:anywhere}.hybrid-sidebar .live-card-body{grid-template-columns:auto 1fr auto;align-items:center;gap:5px}.hybrid-sidebar .live-card-body .live-metric{flex-direction:column;align-items:flex-start;gap:2px}.hybrid-sidebar .live-card-body .live-metric:last-child{align-items:flex-end}.hybrid-sidebar .live-card-body .score-badge{font-size:14px;border-radius:999px;min-width:34px;padding:4px}.hybrid-sidebar .live-card-body .live-metric strong{font-size:14px}.hybrid-sidebar .live-prices{gap:4px;padding-top:3px}.hybrid-sidebar .live-prices .live-label,.hybrid-sidebar .live-card-foot .tiny{font-size:10px}.hybrid-sidebar .live-prices strong{font-size:12px}.hybrid-sidebar .live-card-foot{padding-top:3px}.hybrid-sidebar .live-card .large-trade-summary{font-size:10px}.hybrid-quote-spark{width:62px;height:25px;min-width:0;align-self:center;color:var(--cyan)}.hybrid-quote-spark .tiny{font-size:9px;line-height:1.1}.hybrid-quote-spark svg{width:100%;height:100%;display:block}.hybrid-quote-spark svg polyline{fill:none;stroke:currentColor;stroke-width:1.6;vector-effect:non-scaling-stroke}
@@ -442,6 +446,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 <nav class="primary-market-nav" id="primaryMarketNav" aria-label="Menu utama">
 <button id="navFutures" type="button" data-market-view="futures" aria-pressed="true" aria-controls="scalpingPanel"><strong>Futures</strong><small>Sinyal &amp; chart</small></button>
 <button id="navSpot" type="button" data-market-view="spot" aria-pressed="false" aria-controls="spotPanel"><strong>Spot</strong><small>Data &amp; sinyal Spot</small></button>
+<button id="navExperimental" type="button" data-market-view="experimental" aria-pressed="false" aria-controls="experimentalPanel"><strong>Experimental</strong><small>Skor 3 + 3</small></button>
 <button id="navCourse" type="button" data-market-view="course" aria-pressed="false" aria-controls="coursePanel"><strong>Course</strong><small>Market intelligence</small></button>
 </nav>
   <div class="live-line"><span class="dot busy" id="dot"></span><span class="tiny" id="live">Menghubungkan…</span><button class="pill-btn" id="refresh">↻ Scan</button></div>
@@ -524,6 +529,25 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 
 <details class="footer"><summary>Read-only · Skor heuristik, bukan probabilitas · Metodologi &amp; batasan</summary><div class="footer-copy"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div></details>
 </div>
+<section id="experimentalPanel" class="market-page" hidden aria-labelledby="experimentalTitle">
+ <div class="market-page-heading">
+  <div><span class="market-kicker">BINANCE FUTURES · 1M / 5M / 15M</span><h2 id="experimentalTitle">Experimental</h2>
+  <p class="tiny">0 SHORT · 50 netral · 100 LONG. Skor akhir adalah rata-rata tiga timeframe. Tidak membuka posisi.</p></div>
+  <button id="experimentalRefresh" class="pill-btn" type="button">↻ Perbarui</button>
+ </div>
+ <div class="hybrid-shell">
+  <aside class="hybrid-sidebar"><section class="live-overview">
+   <h2>Top 3 · Bias terkuat</h2><div id="experimentalTop" class="live-cards"></div>
+   <p class="tiny">Diurutkan dari skor yang paling jauh dari 50. Klik untuk rincian.</p>
+  </section></aside>
+  <section class="market-section">
+   <div class="spot-controls"><input id="experimentalSearch" type="search" aria-label="Cari koin Experimental" placeholder="Cari koin"><span id="experimentalStatus" role="status"></span></div>
+   <div id="experimentalDetails"></div>
+   <div class="spot-feed-head"><span>Koin</span><span>Bias</span><span>Timeframe</span><span>AVG / FINAL</span></div>
+   <div id="experimentalRows" class="spot-feed"></div>
+  </section>
+ </div>
+</section>
 <section id="spotPanel" class="market-page" hidden aria-labelledby="spotTitle">
 <div class="market-page-heading"><div><span class="market-kicker">BINANCE SPOT · READ ONLY</span><h2 id="spotTitle">Spot radar</h2><p class="tiny">Feed Spot yang sudah dikumpulkan R12. Terpisah dari sinyal Futures.</p></div><button class="pill-btn" id="spotRefresh" type="button">Refresh data</button></div>
 <div class="market-info"><b>Mesin sinyal Spot belum aktif.</b> Skor MTF Spot (15m / 1H / 4H) menunggu mesin sinyal Spot sendiri. Data di bawah adalah cakupan feed dan candle tertutup, bukan rekomendasi beli/jual atau hasil prediksi.</div>
@@ -555,7 +579,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 <script src="/ui.js" defer></script>
 <script id="marketNavigationScript">
 (()=>{'use strict';
- const by=id=>document.getElementById(id), views={futures:'scalpingPanel',spot:'spotPanel',course:'coursePanel'};
+ const by=id=>document.getElementById(id), views={futures:'scalpingPanel',spot:'spotPanel',experimental:'experimentalPanel',course:'coursePanel'};
  let view='futures',spot=null,spotBusy=false,receivedAt=0,spotError=false;
  const num=x=>Number.isFinite(x)?String(x):'—';
  const time=x=>Number.isFinite(x)&&x>0?new Date(x).toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta',hour12:false}):'—';
@@ -597,6 +621,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
   if(hash)history.replaceState(null,'','#'+view);
   if(scroll)window.scrollTo({top:0,behavior:'instant'});
   if(view==='spot'){renderSpot();pollSpot();}
+  if(view==='experimental')pollExperimental();
  }
  document.querySelectorAll('[data-market-view]').forEach(b=>b.addEventListener('click',()=>select(b.dataset.marketView)));
  by('spotRefresh').addEventListener('click',pollSpot);
@@ -608,7 +633,11 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
  },true);
  window.addEventListener('hashchange',()=>select(location.hash.slice(1),{hash:false}));
  document.addEventListener('DOMContentLoaded',()=>select(location.hash.slice(1),{scroll:false,hash:false}),{once:true});
- setInterval(()=>{if(view==='spot'&&!document.hidden)pollSpot();},15000);
+ setInterval(()=>{
+  if(document.hidden)return;
+  if(view==='spot')pollSpot();
+  if(view==='experimental')pollExperimental();
+ },15000);
 })();
 </script>
 </body>

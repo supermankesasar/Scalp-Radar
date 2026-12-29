@@ -18,6 +18,9 @@ FRESH_MS = 8 * 60_000
 def candidates(root):
     root = Path(root).resolve()
     paths = [canonical(), root/'data'/'signals.sqlite3', root/'signals.sqlite3']
+    paths.append(root/'database'/'signals.sqlite3')
+    if root.name.lower() == 'main':
+        paths.append(root.parent/'database'/'signals.sqlite3')
     if os.environ.get('SCANNER_DB'):
         paths.append(Path(os.environ['SCANNER_DB']))
     try:
@@ -30,7 +33,7 @@ def candidates(root):
     # No recursive drive crawl or automatic migration.
     for folder in root.parent.glob('ScalpRadar*'):
         if folder.is_dir():
-            paths.extend((folder/'signals.sqlite3', folder/'data'/'signals.sqlite3'))
+            paths.extend((folder/'signals.sqlite3', folder/'data'/'signals.sqlite3', folder/'database'/'signals.sqlite3'))
     return sorted({p.resolve() for p in paths if p.is_file()}, key=str)
 
 

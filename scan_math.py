@@ -1,4 +1,5 @@
 """Pure technical calculations for spawn-safe CPU workers. No network, database or application globals."""
+import math
 import statistics
 import time
 from datetime import datetime, timezone
@@ -31,27 +32,73 @@ def rsi(values, period=14):
     return 100 - 100 / (1 + avg_gain / avg_loss)
 
 
+def true_ranges(candles):
+    return [max(cur['high'] - cur['low'], abs(cur['high'] - prev['close']),
+                abs(cur['low'] - prev['close'])) for prev, cur in zip(candles, candles[1:])]
+
+
 def atr(candles, period=14):
     if len(candles) < period + 1:
         return None
-    tr = []
-    for i in range(1, len(candles)):
-        cur, prev = candles[i], candles[i - 1]
-        tr.append(max(cur['high'] - cur['low'], abs(cur['high'] - prev['close']), abs(cur['low'] - prev['close'])))
+    tr = true_ranges(candles)
     avg = sum(tr[:period]) / period
     for x in tr[period:]:
         avg = ((period - 1) * avg + x) / period
     return avg
 
 
-def macd_hist(values):
-    ef = ema(values, 12)
-    es = ema(values, 26)
+def macd_hist(values, fast=12, slow=26, signal=9):
+    ef = ema(values, fast)
+    es = ema(values, slow)
     diffs = [(a - b) for a, b in zip(ef, es) if a is not None and b is not None]
-    if len(diffs) < 9:
+    if len(diffs) < signal:
         return None
-    line = ema(diffs, 9)
+    line = ema(diffs, signal)
     return diffs[-1] - line[-1]
+
+
+def relative_volume(rows, period=20):
+    """Quote volume over the previous complete bars, excluding the current bar."""
+    if len(rows) <= period:
+        return None
+    avg = statistics.mean(x['quoteVolume'] for x in rows[-period-1:-1])
+    return rows[-1]['quoteVolume'] / avg if avg else None
+
+
+def obv_flow(rows, period=20):
+    """OBV change divided by total base volume on the same interval."""
+    if len(rows) <= period:
+        return None
+    total = sum(r['volume'] for r in rows[-period:])
+    if not total:
+        return None
+    return sum(cur['volume'] * (1 if cur['close'] > prev['close'] else
+                               -1 if cur['close'] < prev['close'] else 0)
+               for prev, cur in zip(rows[-period-1:], rows[-period:])) / total
+
+
+def directional_movement(rows, period=14):
+    """Wilder ADX, +DI and -DI with the original arithmetic and caller's window."""
+    if len(rows) < 2 * period:
+        return None, None, None
+    trs = true_ranges(rows)
+    plus, minus = [], []
+    for old, new in zip(rows, rows[1:]):
+        up, down = new['high'] - old['high'], old['low'] - new['low']
+        plus.append(up if up > down and up > 0 else 0.)
+        minus.append(down if down > up and down > 0 else 0.)
+    tr, p, m = sum(trs[:period]), sum(plus[:period]), sum(minus[:period])
+    dx = []
+    for i in range(period - 1, len(trs)):
+        if i >= period:
+            tr = tr - tr / period + trs[i]
+            p = p - p / period + plus[i]
+            m = m - m / period + minus[i]
+        dx.append(100 * abs(p - m) / (p + m) if p + m else 0.)
+    adx = statistics.mean(dx[:period])
+    for x in dx[period:]:
+        adx = ((period - 1) * adx + x) / period
+    return adx, 100 * p / tr if tr else None, 100 * m / tr if tr else None
 
 
 def parse_klines(rows, now_ms):
@@ -69,6 +116,22 @@ def parse_klines(rows, now_ms):
     return out
 
 
+def detail_indicators(bars):
+    if len(bars) >= 220:
+        return indicators(bars)
+    # The short-history display historically multiplies before division.
+    closes = [bar['close'] for bar in bars]
+    return {
+        'time': bars[-1]['closeTime'] if bars else None,
+        'close': closes[-1] if closes else None,
+        'ema21': ema(closes, 21)[-1] if closes else None,
+        'rsi14': rsi(closes), 'atr14': atr(bars), 'macdHistogram': macd_hist(closes),
+        'ema200': None,
+        'volumeRatio': (bars[-1]['quoteVolume']*20 / total
+                        if len(bars) >= 21 and (total := sum(b['quoteVolume'] for b in bars[-21:-1])) else None),
+    }
+
+
 def indicators(rows):
     if len(rows) < 220:
         raise RuntimeError("Data candle tidak cukup untuk EMA 200.")
@@ -80,14 +143,13 @@ def indicators(rows):
     last20 = close[-20:]
     mid = statistics.mean(last20)
     sd = statistics.pstdev(last20)
-    volavg = statistics.mean([x['quoteVolume'] for x in rows[-21:-1]])
     price_change = 100 * (cur['close'] / close[-2] - 1)
     return {
         "time": cur['closeTime'], "close": cur['close'], "changeBarPct": price_change,
         "ema21": e21[-1], "ema200": e200[-1], "ema200Prev6": e200[-7],
         "rsi14": rsi(close), "macdHistogram": hist,
         "bollinger": {"lower": mid-2*sd, "middle": mid, "upper": mid+2*sd},
-        "atr14": atr(rows), "volumeRatio": cur['quoteVolume'] / volavg if volavg else None,
+        "atr14": atr(rows), "volumeRatio": relative_volume(rows),
         "takerBuySharePct": 100 * cur['takerBuyQuote'] / cur['quoteVolume'] if cur['quoteVolume'] else None,
     }
 
@@ -107,30 +169,16 @@ def extra_indicators(rows):
     mean=statistics.mean(typ[-20:])
     dev=statistics.mean(abs(v-mean) for v in typ[-20:])
     cci=(typ[-1]-mean)/(.015*dev) if dev else None
-    total=sum(volume[-20:])
-    obv=sum(volume[i]*(1 if cl[i]>cl[i-1] else -1 if cl[i]<cl[i-1] else 0)
-            for i in range(len(b)-20,len(b)))/total if total else None
-    # Wilder directional movement and ADX (14).
-    trs=[];plus=[];minus=[]
-    for old,new in zip(b,b[1:]):
-        up=new['high']-old['high'];down=old['low']-new['low']
-        trs.append(max(new['high']-new['low'],abs(new['high']-old['close']),abs(new['low']-old['close'])))
-        plus.append(up if up>down and up>0 else 0.)
-        minus.append(down if down>up and down>0 else 0.)
-    tr=sum(trs[:14]);p=sum(plus[:14]);m=sum(minus[:14]);dx=[]
-    for i in range(13,len(trs)):
-        if i>13:tr=tr-tr/14+trs[i];p=p-p/14+plus[i];m=m-m/14+minus[i]
-        dx.append(100*abs(p-m)/(p+m) if p+m else 0.)
-    adx=statistics.mean(dx[:14])
-    for x in dx[14:]:adx=(13*adx+x)/14
+    obv = obv_flow(b)
+    adx, plus_di, minus_di = directional_movement(b)
     rs=[rsi(cl[:i]) for i in range(len(cl)-15,len(cl)+1)]
     stoch=[]
     for i in range(13,len(rs)):
         w=rs[i-13:i+1];lo=min(w);hi=max(w)
         stoch.append(100*(w[-1]-lo)/(hi-lo) if hi>lo else 50.)
     middle=statistics.mean(cl[-20:])
-    return {'version':'shadow-extra-v1','adx14':adx,'plusDI14':100*p/tr if tr else None,
-        'minusDI14':100*m/tr if tr else None,'mfi14':mfi,'cci20':cci,'obvFlow20':obv,
+    return {'version':'shadow-extra-v1','adx14':adx,'plusDI14':plus_di,
+        'minusDI14':minus_di,'mfi14':mfi,'cci20':cci,'obvFlow20':obv,
         'stochRsi14K3':statistics.mean(stoch[-3:]),'roc5Pct':100*(cl[-1]/cl[-6]-1),
         'bbWidth20Pct':400*statistics.pstdev(cl[-20:])/middle if middle else None}
 
@@ -180,8 +228,6 @@ def compute_scan_math(raw_sets,raw,now,want_minute,minute_error=None):
     ret5, ret15, ret60 = [price_return(c5, n) for n in (1, 3, 12)]
     atr_pct = 100 * i5['atr14'] / i5['close']
     threshold15, threshold60 = max(.4, atr_pct*1.3), max(.85, atr_pct*2.0)
-    intensity_up = max(ret15/threshold15, ret60/threshold60)
-    intensity_down = max(-ret15/threshold15, -ret60/threshold60)
     vwap, _ = utc_vwap(c5)
     px = i5['close']
     vratio = i5['volumeRatio'] or 0
@@ -209,18 +255,73 @@ def compute_scan_math(raw_sets,raw,now,want_minute,minute_error=None):
         es=ema([r['close'] for r in c5],p)
         features['ema%d_5'%p],features['prev_ema%d_5'%p]=es[-1],es[-2]
     features.update(prev_ema9_5=e9_5[-2],rsi5=i5['rsi14'],ret5=ret5,minute=None)
+    minute_rows = parse_klines(raw, now) if raw is not None else []
     if want_minute and raw is not None:
         try:
-            features['minute']=scalp_v2.minute_features(parse_klines(raw,now),i5['time'],ema)
+            features['minute']=scalp_v2.minute_features(minute_rows,i5['time'],ema)
             if features['minute'] is None:minute_error='1m missing or not aligned to 5m close'
         except (ValueError,TypeError,IndexError,KeyError,ZeroDivisionError) as exc:
             minute_error=str(exc)[:140]
     features['multi']=multifactor.extract(c5,rsi,atr)
     features['extraIndicators']={tf:extra_indicators(sets[tf]) for tf in ('5m','15m')}
     if raw is not None:
-        minute_rows=[r for r in parse_klines(raw,now) if r['closeTime']<=i5['time']]
+        minute_rows=[r for r in minute_rows if r['closeTime']<=i5['time']]
         if len(minute_rows)>=35 and all(y['closeTime']-x['closeTime']==60000 for x,y in zip(minute_rows,minute_rows[1:])):
             features['extraIndicators']['1m']=extra_indicators(minute_rows)
     return dict(i5=i5,t1=t1,t4=t4,ret5=ret5,ret15=ret15,ret60=ret60,atr_pct=atr_pct,threshold15=threshold15,threshold60=threshold60,vwap=vwap,px=px,vratio=vratio,rsi15=rsi15,dist_ema=dist_ema,previous_rsi15=previous_rsi15,reversal_rsi70=reversal_rsi70,minute_error=minute_error,features=features,
                 recent5m=[{'closeTime':r['closeTime'],'close':r['close'],'high':r['high'],'low':r['low']} for r in c5],
                 calcMs=1000*(time.perf_counter()-started))
+
+
+# Experimental uses the same price, volume and Wilder primitives as the scanner.
+# Signed values describe direction. Unsigned values can only damp that direction.
+PERIODS = {'MACD': 3, 'EMA': 2, 'RSI': 1, 'OBV': 1, 'ROC': 1, 'RVOL': 1, 'ATR': 1, 'ADX': 1}
+
+
+def experimental_values(rows, slots):
+    closes = [bar['close'] for bar in rows]
+    price = closes[-1]
+    signed, support = {}, {}
+    for slot in slots:
+        name, periods = slot['id'], slot['periods']
+        n = periods[0]
+        if name == 'MACD':
+            value = macd_hist(closes, *periods)
+            signed[name] = value / (abs(value) + price * 0.001)
+        elif name == 'EMA':
+            gap = ema(closes, n)[-1] - ema(closes, periods[1])[-1]
+            signed[name] = gap / (abs(gap) + price * 0.001)
+        elif name == 'RSI':
+            signed[name] = (rsi(closes, n) - 50) / 50
+        elif name == 'OBV':
+            signed[name] = obv_flow(rows, n)
+        elif name == 'ROC':
+            change = price_return(rows, n)
+            signed[name] = change / (abs(change) + 1)
+        elif name == 'RVOL':
+            support[name] = relative_volume(rows, n)
+        elif name == 'ATR':
+            distance = atr(rows, n)
+            support[name] = abs(price - closes[-2]) / distance if distance else None
+        elif name == 'ADX':
+            support[name] = directional_movement(rows, n)[0] / 25
+        else:
+            raise ValueError('Unknown indicator ' + name)
+    return signed, support
+
+
+def warning_values(value, config, timeframe):
+    try:
+        rsi=float(value)
+    except (TypeError, ValueError, OverflowError):
+        rsi=None
+    if rsi is None or not math.isfinite(rsi) or not 0<=rsi<=100:
+        rsi=None
+    return {
+        'rsiRiskTimeframe':timeframe,
+        'rsiRiskValue':rsi,
+        'rsiRiskLongThreshold':float(config['rsi_warning_long']),
+        'rsiRiskShortThreshold':float(config['rsi_warning_short']),
+        'rsiRiskLong':rsi is not None and rsi>config['rsi_warning_long'],
+        'rsiRiskShort':rsi is not None and rsi<config['rsi_warning_short'],
+    }

@@ -1,6 +1,6 @@
 import tempfile, threading, unittest
 from pathlib import Path
-from research_history import ResearchHistory
+from scanner.research_history import ResearchHistory
 class HistoryTests(unittest.TestCase):
     def test_all_candidates_dedup_and_outcomes(self):
         with tempfile.TemporaryDirectory() as folder:

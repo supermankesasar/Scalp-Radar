@@ -2,7 +2,7 @@ name: P0 recovery regression
 on:
   pull_request:
     paths:
-      - p0_recovery.py
+      - tools/p0_recovery.py
       - tests/test_p0_recovery.py
       - database_location.py
       - tools/MIGRATE-DATABASE.bat

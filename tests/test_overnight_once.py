@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import overnight_once as once
+from tools import overnight_once as once
 
 
 class OneShot(unittest.TestCase):

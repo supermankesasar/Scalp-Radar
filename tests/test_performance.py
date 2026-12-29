@@ -4,8 +4,8 @@ from unittest.mock import patch
 from market_archive import MarketArchive
 from stream_engine import StreamEngine
 from rest_guard import RestGuard
-from research_history import ResearchHistory
-from stream_research import StreamResearch
+from scanner.research_history import ResearchHistory
+from scanner.stream_research import StreamResearch
 import app
 
 class PerformanceTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class PerformanceTests(unittest.TestCase):
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
         from scan_math import compute_scan_math
-        from test_app import fake_candles
+        from tests.test_app import fake_candles
         import time
         now=int(time.time()*1000)
         sets={tf:fake_candles(tf,count=310) for tf in ('5m','15m','1h','4h')}
@@ -67,7 +67,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(app.cpu_workers('4',8),4)
     def test_all_cached_calculations_finish_before_single_publish(self):
         from signals import SignalStore
-        from test_v05 import event_row,candle
+        from tests.test_v05 import event_row,candle
         from unittest.mock import Mock
         import time
         with tempfile.TemporaryDirectory() as d:
@@ -102,7 +102,7 @@ class PerformanceTests(unittest.TestCase):
                 self.assertEqual(len(hist.queued_scan(100)),41)
     def test_wal_dashboard_reads_while_writer_lock_held(self):
         from signals import SignalStore
-        from test_v05 import event_row,candle
+        from tests.test_v05 import event_row,candle
         import time
         with tempfile.TemporaryDirectory() as d:
             store=SignalStore(Path(d)/'db.sqlite')

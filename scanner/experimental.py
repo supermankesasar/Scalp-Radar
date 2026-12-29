@@ -1,0 +1,111 @@
+"""Read-only Futures scores from the existing scanner. No network or persistence."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+from candle_recovery import valid_kline
+from scan_math import PERIODS, experimental_values, parse_klines
+from stream_engine import TF, close_at
+
+CONFIG = Path(__file__).resolve().parents[1] / 'formulas.json'
+FRAMES = ('1m', '5m', '15m')
+WINDOW = 99  # Same complete history length on every timeframe.
+
+
+def load_formula(path=None):
+    """Validate only the selected preset. Never silently substitute a different formula."""
+    if path is None:
+        path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
+    data = json.loads(path.read_text(encoding='utf-8-sig'))
+    name = data['active']
+    preset = data['formulas'][name]
+    if not isinstance(name, str) or not name.strip() or set(preset) != {'primary', 'secondary'}:
+        raise ValueError('Formula aktif tidak valid')
+    slots, seen = [], set()
+    for group in ('primary', 'secondary'):
+        entries = preset[group]
+        if not isinstance(entries, list) or len(entries) != 3:
+            raise ValueError('Butuh 3 indikator per grup')
+        for item in entries:
+            if set(item) != {'id', 'periods', 'weight'}:
+                raise ValueError('Gunakan id, periods dan weight')
+            key, periods, weight = item['id'], item['periods'], item['weight']
+            if key not in PERIODS or key in seen:
+                raise ValueError('Indikator tidak dikenal atau ganda')
+            if not isinstance(periods, list) or len(periods) != PERIODS[key] or any(
+                    type(n) is not int or not 1 <= n < WINDOW for n in periods):
+                raise ValueError('Periode tidak valid untuk ' + key)
+            if ((len(periods) > 1 and periods[0] >= periods[1])
+                    or (key == 'MACD' and periods[1] + periods[2] - 1 > WINDOW)
+                    or (key == 'ADX' and periods[0] * 2 > WINDOW)):
+                raise ValueError('Periode di luar jendela untuk ' + key)
+            if type(weight) not in (float, int) or not 0 < weight <= 100:
+                raise ValueError('Bobot harus positif')
+            seen.add(key)
+            slots.append(dict(item, group=group.upper(), label=key + ' (' + ','.join(map(str, periods)) + ')'))
+    if not math.isclose(sum(item['weight'] for item in slots), 100, abs_tol=1e-8):
+        raise ValueError('Jumlah bobot harus 100')
+    revision = hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()[:10]
+    return {'version': name + '-' + revision, 'slots': slots}
+
+
+def frame_score(rows, slots):
+    """One axis, SHORT 0 / neutral 50 / LONG 100. Volume never picks a side."""
+    signed, support = experimental_values(rows, slots)
+    if any(x is None or not math.isfinite(x) for x in (*signed.values(), *support.values())):
+        return None
+    weights = {s['id']: s['weight'] for s in slots}
+    bias = sum(weights[k] * v for k, v in signed.items()) / sum(weights[k] for k in signed)
+    values = {**signed, **{k: bias * min(1, v) for k, v in support.items()}}
+    factors = []
+    for s in slots:
+        w, key = s['weight'], s['id']
+        points = w * (1 + max(-1, min(1, values[key]))) / 2
+        factors.append(dict(id=key, label=s['label'], group=s['group'], max=w, points=points))
+    return {'factors': factors, 'score': sum(x['points'] for x in factors), 'closeTime': rows[-1]['closeTime']}
+
+
+def score(symbol, candles, asof, formula):
+    """Use only a complete, aligned window. Missing data isn't a neutral score."""
+    frames = {}
+    missing = {'symbol': symbol, 'status': 'WARMUP'}
+    for tf in FRAMES:
+        step = TF[tf]
+        raw = candles.get(tf)
+        if not raw:
+            return missing
+        end = close_at(asof, step)
+        closed = [bar for bar in raw if int(bar[6]) <= end][-WINDOW:]
+        if len(closed) != WINDOW or any(
+                not valid_kline(bar, step) or int(bar[6]) != end - i * step
+                for i, bar in enumerate(reversed(closed))):
+            return missing
+        rows = parse_klines(closed, asof)
+        frame = frame_score(rows, formula['slots'])
+        if frame is None:
+            return missing
+        frames[tf] = frame
+    average = sum(f['score'] for f in frames.values()) / len(FRAMES)
+    side = 'UP' if average > 50 else 'DOWN' if average < 50 else 'NEUTRAL'
+    aligned = all((f['score'] - 50) * (average - 50) > 0 for f in frames.values())
+    payload = dict(schema=1, version=formula['version'], mode='SCALPING', symbol=symbol,
+                   direction=side, cutoff=frames['1m']['closeTime'], frames=frames, average=average)
+    return dict(symbol=symbol, direction=side, status='ALIGNED' if aligned else 'MIXED',
+                final=average, lastSeen=asof, mtfScore=payload)
+
+
+def snapshot(stream, asof):
+    """One immutable result per WebSocket minute, shared by every browser."""
+    formula = load_formula()
+    with stream.lock:
+        symbols = sorted(stream.symbols)
+    results = []
+    for symbol in symbols:
+        try:
+            bars = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
+            results.append(score(symbol, bars, asof, formula))
+        except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+            results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
+    return dict(version=formula['version'], observedAt=asof, rows=results)

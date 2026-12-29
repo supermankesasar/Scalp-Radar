@@ -2,7 +2,7 @@ import json
 import unittest
 from research import rank_formulas as rank, indicator_replay as ir
 from research.shadow_replay import M, Bar, Series
-from rsi_alerts import warning_values
+from scan_math import warning_values
 
 
 class RankingTests(unittest.TestCase):

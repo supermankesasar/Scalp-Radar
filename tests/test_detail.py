@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import app
 from export_lite import export
-from test_app import fake_market, fake_candles
+from tests.test_app import fake_market, fake_candles
 from decimal import Decimal
 from formula_audit import results
 

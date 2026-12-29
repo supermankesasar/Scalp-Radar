@@ -1,10 +1,10 @@
 import unittest,tempfile,threading
 from pathlib import Path
 from stream_engine import StreamEngine,stream_groups,stream_lane
-from stream_research import StreamResearch
+from scanner.stream_research import StreamResearch
 from filters import microstructure
 import app
-from test_app import fake_candles
+from tests.test_app import fake_candles
 class StreamTests(unittest.TestCase):
     def test_groups(self):
         groups=stream_groups({'X%dUSDT'%i for i in range(516)})

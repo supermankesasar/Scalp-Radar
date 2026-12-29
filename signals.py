@@ -30,7 +30,7 @@ class SignalStore:
         self.preserve_history = os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        with self._conn() as db:
+        with self._conn(create=True) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript('''
             CREATE TABLE IF NOT EXISTS events(
@@ -74,8 +74,10 @@ class SignalStore:
             # Do not expire pending events merely because they are outside the display ranking.
 
     @contextmanager
-    def _conn(self):
-        db = sqlite3.connect(self.path, timeout=15)
+    def _conn(self, *, create=False):
+        # Never silently recreate a missing file during an active session.
+        uri = Path(self.path).resolve().as_uri() + ('?mode=rwc' if create else '?mode=rw')
+        db = sqlite3.connect(uri, uri=True, timeout=15)
         db.row_factory = sqlite3.Row
         try:
             yield db

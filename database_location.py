@@ -24,8 +24,20 @@ def configured():
     except (OSError,ValueError,KeyError,TypeError) as e:
         raise RuntimeError('Invalid saved database location; refusing fallback: '+str(cfg)) from e
 
+def selected_database(root):
+    """Explicit override, then the three-folder installation, then saved preferences."""
+    if os.environ.get('SCANNER_DB'):
+        return configured()
+    root = Path(root).resolve()
+    if root.name.lower() == 'main' and (root.parent / 'trial').is_dir():
+        return root.parent / 'database' / 'signals.sqlite3'
+    if (root / 'database').is_dir():
+        return root / 'database' / 'signals.sqlite3'
+    return configured()
+
+
 def existing_database(root):
-    selected=configured()
+    selected=selected_database(root)
     if selected is not None:
         if not selected.is_file():raise RuntimeError('Configured database missing; reconnect drive or correct location: '+str(selected))
         return selected
@@ -34,6 +46,16 @@ def existing_database(root):
     old=Path(root)/'data'/'signals.sqlite3'
     if old.is_file():return old
     raise RuntimeError('No existing Scalp Radar database found')
+
+def scanner_database(root):
+    """Only a standalone first run or explicit initialization may create a new DB."""
+    selected = selected_database(root)
+    if selected is not None:
+        if not selected.is_file() and os.getenv('SCANNER_ALLOW_NEW_DB') != '1':
+            raise RuntimeError('Configured database missing: ' + str(selected))
+        return selected
+    return canonical() if canonical().is_file() else Path(root) / 'data' / 'signals.sqlite3'
+
 
 def save_location(path):
     path=Path(path).resolve()

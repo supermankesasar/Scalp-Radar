@@ -1,7 +1,7 @@
 import tempfile,threading,unittest,sqlite3
 from pathlib import Path
 from filters import r10
-from research_r10 import ResearchR10,entry_time,simulate
+from scanner.research_r10 import ResearchR10,entry_time,simulate
 class R10Tests(unittest.TestCase):
     def test_strict_future_entry(self):
         self.assertEqual(entry_time(60000),120000)

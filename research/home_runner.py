@@ -55,7 +55,7 @@ def initialize_database(db):
     refuse_existing()
     from signals import SignalStore
     from market_archive import MarketArchive
-    from research_history import ResearchHistory
+    from scanner.research_history import ResearchHistory
     with tempfile.TemporaryDirectory(prefix='.home-init-',dir=db.parent) as folder:
         staged=Path(folder)/db.name
         store=SignalStore(staged)

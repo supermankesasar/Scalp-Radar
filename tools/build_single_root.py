@@ -18,7 +18,7 @@ def build(root,out):
     with zipfile.ZipFile(out,"x",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for d in ("main/","trial/","trial/results/","database/"):z.writestr("ScalpRadar/"+d,"")
         for p in sorted(root.rglob("*")):
-            if not p.is_file():continue
+            if not p.is_file() or p.name == ".git":continue
             r=p.relative_to(root)
             if any(part in exclude_dirs for part in r.parts[:-1]):continue
             if r.name.startswith(".env") or ".sqlite" in r.name.lower() or p.suffix.lower() in (".zip",".db",".pyc",".log",".tmp",".bak",".sh"):continue
@@ -26,7 +26,8 @@ def build(root,out):
             if r.as_posix().startswith("tools/START-OFFICE") or r.as_posix()=="README-OFFICE.txt":continue
             if r.as_posix().startswith("research/validation_samples/"):continue
             if r.name=="research-settings.json":continue
-            z.write(p,"ScalpRadar/"+map_file(r))
+            target = "main/README-START.txt" if r.as_posix() == "docs/README-START.txt" else map_file(r)
+            z.write(p,"ScalpRadar/"+target)
     with zipfile.ZipFile(out) as z:
         if z.testzip():raise RuntimeError("ZIP CRC failure")
         for n in ["ScalpRadar/START.bat","ScalpRadar/EXPORT.bat","ScalpRadar/main/app.py","ScalpRadar/trial/research/unified_runner.py","ScalpRadar/main/tools/bootstrap.ps1"]:

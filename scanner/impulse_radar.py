@@ -2,7 +2,7 @@
 Separate prospective paired control and confirmed-entry cohorts; no orders."""
 import json,threading
 from filters import r112
-from research_r10 import entry_time,simulate
+from scanner.research_r10 import entry_time,simulate
 STEP=60000
 
 def pack(x):return json.dumps(x,separators=(',',':'),allow_nan=False)

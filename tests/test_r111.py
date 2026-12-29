@@ -1,7 +1,7 @@
 import json,sqlite3,tempfile,threading,unittest
 from pathlib import Path
 from filters import r11,r111
-from radar_r111 import RadarR111,movement
+from scanner.radar_r111 import RadarR111,movement
 from stream_engine import StreamEngine,stream_groups
 
 def bars(n,step,end,price=100):

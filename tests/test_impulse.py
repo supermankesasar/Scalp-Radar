@@ -1,6 +1,6 @@
 import unittest,sqlite3
 from filters import r112
-from impulse_radar import ImpulseRadar
+from scanner.impulse_radar import ImpulseRadar
 from stream_engine import StreamEngine
 
 def features(**kw):

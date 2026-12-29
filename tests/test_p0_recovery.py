@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import p0_recovery as recovery
+from tools import p0_recovery as recovery
 
 
 class RecoveryTests(unittest.TestCase):

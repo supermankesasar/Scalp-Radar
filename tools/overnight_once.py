@@ -12,7 +12,7 @@ from pathlib import Path
 
 from database_location import existing_database
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(hours, poweroff):

@@ -2,7 +2,7 @@ from contextlib import closing
 import json, tempfile, sqlite3, unittest, zlib
 from pathlib import Path
 from r12_dataset import labels,records,schema,STEP,export
-from adaptive_depth import AdaptiveDepth,MAX_SYMBOLS
+from scanner.adaptive_depth import AdaptiveDepth,MAX_SYMBOLS
 
 class DatasetTests(unittest.TestCase):
     def test_immutable_rows_and_missing(self):

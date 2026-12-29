@@ -8,9 +8,9 @@ from market_archive import crypto_universe,MarketArchive
 from scan_worker import compute_full_scan
 from stream_engine import StreamEngine,close_at
 from signals import SignalStore
-from research_history import ResearchHistory
-from test_v05 import event_row,candle
-from test_app import fake_candles
+from scanner.research_history import ResearchHistory
+from tests.test_v05 import event_row,candle
+from tests.test_app import fake_candles
 
 class P13Tests(unittest.TestCase):
     def test_expanded_universe(self):

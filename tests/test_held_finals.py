@@ -13,7 +13,7 @@ from candle_recovery import RecoveryAudit
 from market_archive import MarketArchive
 from research.session_reach import followup, path_outcome, tally
 from stream_engine import StreamEngine, TF
-from stream_research import StreamResearch
+from scanner.stream_research import StreamResearch
 
 END=1_800_000_000_000-1
 

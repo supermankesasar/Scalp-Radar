@@ -1,3 +1,9 @@
+## 29 Desember 2026
+
+[Experimental 3+3](../../README.md#mengubah-skor-experimental) membaca cache Futures dan mengirim satu snapshot per menit melalui `/api/experimental`. Tidak ada promosi ke daftar R8 atau penulisan hasil eksperimen ke SQLite. Kontrak [tampilan MTF](MTF_SCORE_UI_20261229.md) tetap berlaku untuk event produksi. Riwayat pengujian sebelumnya tidak menilai preset ini.
+
+[Profil VPS Linux](../VPS.md) terpisah dari HOME dan OFFICE. Untuk OFFICE lama dengan daftar file tetap, rilis perantara `5a1590ff7ef412da0e318ef37ab381febbdfe20b` memperbarui installer sebelum rilis modular. Bila menjalankan installer langsung dari source terbaru, gunakan [prosedur OFFICE](OFFICE_20261225.md) dengan SHA lengkap versi yang disetujui. Jangan memasang sebagian file dari GitHub ke folder aktif.
+
 ## 27 Desember 2026
 
 Nama resmi: **R8 Signal Engine** (R08) dan **R8 Research Engine** (R8 Frozen). ID dan kontrak historis tetap kompatibel. Lihat [mapping](../../README.md#r8-engines).

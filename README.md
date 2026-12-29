@@ -1,8 +1,48 @@
 # Scalp Radar
 
-[Audit 27 Desember 2026](docs/audit/README.md) · [Skor formula](docs/audit/formulas.csv) · [Indikator](docs/audit/indicators.csv) · [Perbandingan antarperiode](docs/audit/windows.csv)
+Satu scanner Binance USDⓈ-M. Launcher HOME dan OFFICE memakai **R8 Signal Engine**. Tab **Experimental** memakai candle dari scanner yang sama dan tidak membuat transaksi, sinyal produksi, atau catatan di database.
 
-Gunakan `main` sebagai sumber kode terpadu. Scanner memakai Binance USDⓈ-M dan mempertahankan **R8 Signal Engine** sebagai filter bawaan. R12 dan seluruh skor audit berjalan untuk riset. Aplikasi tidak mengirim order.
+[Ubah formula](formulas.json) · [Panduan Windows](docs/README-START.txt) · [Persiapan VPS](docs/VPS.md) · [Handoff](docs/knowledge/CURRENT_HANDOFF.md) · [Audit dan hasil riset](docs/audit/README.md)
+
+## Peta kode
+
+| Kebutuhan | Lokasi |
+|---|---|
+| Ganti indikator, periode, bobot atau kombinasi aktif | [formulas.json](formulas.json) |
+| Lihat perhitungan indikator | [scan_math.py](scan_math.py) |
+| Ikuti alur scanner | [app.py](app.py) menerima data, [scan_worker.py](scan_worker.py) mengevaluasi, [signals.py](signals.py) menyimpan hasil |
+| Cek data dan proses streaming | [stream_engine.py](stream_engine.py), [scanner/](scanner/) dan [market_archive.py](market_archive.py) |
+| Lihat aturan produksi dan pembanding historis | [filters/](filters/) |
+| Cek hitungan Experimental | [scanner/experimental.py](scanner/experimental.py) |
+| Menjalankan studi offline | [research/](research/) |
+| Launcher, paket, update dan pemulihan | [tools/](tools/), [local_runner.py](local_runner.py) dan [office_release.py](office_release.py) |
+| Dashboard | [index.html](index.html) dan [ui.js](ui.js) |
+| Tes, prosedur dan riwayat | [tests/](tests/), [docs/](docs/) dan [archive/](archive/) |
+
+## Mengubah skor Experimental
+
+1. Di [formulas.json](formulas.json), pilih nama pada `active`. Untuk menambah formula, salin satu blok di dalam `formulas` dan beri nama baru.
+2. Isi masing-masing tiga indikator di `primary` dan `secondary`. Setiap `id` dipakai satu kali. Semua bobot positif dan totalnya 100. Contoh pengganti MACD adalah `{"id":"EMA","periods":[9,21],"weight":25}`.
+3. Simpan. Pada siklus menit berikutnya, buka **Experimental** dan klik koin untuk melihat enam kontribusi. Versi berubah mengikuti nama dan isi preset. Konfigurasi yang gagal dibaca menghentikan skor Experimental sampai diperbaiki. Scanner utama tetap berjalan.
+
+Pengguna updater dapat memilih satu file di luar Git melalui variabel `SCANNER_FORMULAS`. Bila variabel ini kosong, scanner membaca `formulas.json` di samping `app.py`. Hanya satu konfigurasi dipakai dalam satu siklus. Perubahan file Git yang dilacak secara lokal dapat membuat updater menolak pembaruan.
+
+| ID | Contoh periode | Peran |
+|---|---|---|
+| MACD | [5,13,4] | Arah histogram |
+| EMA | [9,21] | Arah selisih EMA |
+| RSI | [14] | Momentum relatif terhadap 50 |
+| OBV | [3] | Perubahan OBV dibagi jumlah volume dasar |
+| ROC | [5] | Perubahan harga dalam persen |
+| RVOL | [20] | Volume kuotasi dibanding rata-rata 20 candle sebelumnya |
+| ATR | [14] | Besar pergerakan satu candle dibagi ATR |
+| ADX | [14] | Kekuatan tren relatif terhadap 25 |
+
+Nama grup mengatur tampilan. Sifat indikator menentukan cara memberikan poin. MACD dan EMA dipetakan dengan `x / (abs(x) + 0,001 × harga)`, ROC dengan `x / (abs(x) + 1)`. RSI menggunakan `(RSI − 50) / 50`. Rata-rata tertimbang indikator arah memberi bias dari −1 sampai +1. RVOL, ATR dan ADX mengikuti bias tersebut dikali rasio masing-masing, maksimal 1. Volume tinggi sendiri tidak menentukan LONG. Poin tiap indikator adalah `bobot × (1 + nilai) / 2`.
+
+Skala **0 SHORT · 50 netral · 100 LONG**. Masing-masing 1m, 5m dan 15m memakai 99 candle tertutup berurutan. `FINAL = AVG` tanpa pembulatan antara. Tiga bias terkuat diurutkan menurut jarak dari 50. Koin yang datanya belum lengkap tetap terlihat tanpa skor. Endpoint `/api/experimental` memakai WebSocket launcher. Mode REST lama tidak menambah panggilan Binance untuk eksperimen.
+
+Bobot dan skala adalah hipotesis awal. Belum ada klaim profit atau probabilitas. Hasil studi lama tetap menggunakan definisi, urutan operasi dan periode asalnya. Khususnya, ATR sederhana pada replay historis berbeda dari ATR Wilder pada scanner.
 
 ## R8 engines
 
@@ -19,7 +59,7 @@ R8 Research Engine belum tervalidasi penuh untuk penggunaan sebagai filter live.
 
 Untuk instalasi tiga folder di `D:\ScalpRadar`, pertahankan `main`, `trial` dan `database`. Gunakan launcher instalasi yang sudah ada. Jangan menimpa folder aktif dengan ZIP source. Lihat [tata letak](docs/knowledge/THREE_FOLDER_LAYOUT_2026-12-21.md) dan [prosedur OFFICE](docs/knowledge/OFFICE_20261225.md).
 
-## Mengubah formula riset
+## Referensi replay historis
 
 - [Bobot indikator](research/indicators.json) mengatur kombinasi sinyal yang diuji ulang pada DETAIL. Total bobot harus 100.
 - [Bobot evaluasi](research/ranking.json) mengatur penilaian hasil historis. Perubahan di sini tidak mengubah sinyal.
@@ -28,10 +68,10 @@ Untuk instalasi tiga folder di `D:\ScalpRadar`, pertahankan `main`, `trial` dan 
 
 ## Pengujian dari root repositori
 
-Gunakan Python 3.12 dengan dependensi di `requirements-unified.txt`. Studi MTF historis memakai tambahan `research/requirements-mtf.txt`. Probe MEXC opsional memakai `requirements-mexc.txt`.
+Gunakan Python 3.11 atau 3.12 dan Node 22 atau lebih baru.
 
 ```bat
-python -m unittest discover -s tests
+python -m pip install -r requirements-ci.txt
 python -m unittest discover
 node --test "node_runtime/*.test.mjs"
 python node_runtime/parity_test.py

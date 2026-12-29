@@ -1,7 +1,7 @@
 import tempfile,threading,unittest
 from pathlib import Path
 from filters import r11
-from radar_r11 import RadarR11
+from scanner.radar_r11 import RadarR11
 from stream_engine import StreamEngine
 from rest_guard import RestGuard
 

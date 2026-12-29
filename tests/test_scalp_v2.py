@@ -1,9 +1,9 @@
 import unittest
 from filters import scalp_v2
 from filters.registry import evaluate
-from test_modular_filters import ModularFilterTests
+from tests.test_modular_filters import ModularFilterTests
 from unittest.mock import patch
-from test_app import fake_market
+from tests.test_app import fake_market
 import app
 
 def ema(values,p):

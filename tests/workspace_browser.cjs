@@ -16,6 +16,11 @@ for(const [tf,step] of Object.entries({'1m':60000,'5m':300000,'15m':900000,'1h':
  data.indicators[tf]={time:bars.at(-1).closeTime,close:bars.at(-1).close,ema21:99,ema200:96,macdHistogram:.12,rsi14:62,atr14:1.667,volumeRatio:1.4};
 }
 const moves={enabled:true,minutes:30,observedMs:now,cutoffMs:Math.floor(now/60000)*60000-1,ready:516,focus:520,touchedSymbols:2,counts:{HELD:1,FADED:1,BRIEF:0,WICK_ONLY:0},moves:[{symbol:'COIN1USDT',side:'UP',state:'HELD',peakPct:8.7,endPct:6.4,closes:4,longestRun:3,reference:'1',last:'1.064',touchMinute:22},{symbol:'COIN2USDT',side:'DOWN',state:'FADED',peakPct:5.7,endPct:-1.4,closes:2,longestRun:1,reference:'2',last:'2.028',touchMinute:12}]};
+const frame={score:80,factors:[25,25,20,10,10,10].map((max,i)=>({
+ id:'factor'+i,label:'Indikator '+i,max,points:max*.8,group:i<3?'PRIMARY':'SECONDARY'}))};
+const example={symbol:'ADAUSDT',direction:'UP',status:'ALIGNED',lastSeen:now,final:80,
+ mtfScore:{schema:1,symbol:'ADAUSDT',mode:'SCALPING',direction:'UP',version:'test',cutoff:now-1000,
+ frames:{'1m':frame,'5m':frame,'15m':frame},average:80}};
 (async()=>{
  const browser=await chromium.launch({headless:true,...(process.env.SCANNER_BROWSER_EXE?{executablePath:process.env.SCANNER_BROWSER_EXE}:{}),args:['--no-sandbox','--disable-gpu']});
  for(const [width,height,theme] of [[320,720,'dark'],[390,844,'dark'],[768,1024,'light'],[1024,768,'dark'],[1366,768,'dark'],[1440,900,'dark'],[1920,1080,'light']]){
@@ -27,6 +32,7 @@ const moves={enabled:true,minutes:30,observedMs:now,cutoffMs:Math.floor(now/6000
    if(p==='/ui.js')return route.fulfill({contentType:'application/javascript',body:js});
    let body={};
    if(p==='/api/scan')body=scan;
+   else if(p==='/api/experimental')body={observedAt:now,version:'test',rows:[example,{symbol:'XYZUSDT',status:'WARMUP'}]};
    else if(p==='/api/snapshot'){snapshots++;body=data;}
    else if(p==='/api/movement/held')body={...moves,minutes:Number(u.searchParams.get('minutes'))};
    else if(p==='/api/movement')body={enabled:true,covered1m:500,covered5m:500,universe:520,moves:[{symbol:'AVAXUSDT',at:now,pct1m:.9,pct5m:2.2}]};
@@ -85,6 +91,16 @@ const moves={enabled:true,minutes:30,observedMs:now,cutoffMs:Math.floor(now/6000
   assert.match(await page.locator('#eventSummary').innerText(),/LONG/);assert.match(await page.locator('#scoreBreakdown').innerText(),/82 \/ 100/);assert.equal(snapshots,old);
   await page.keyboard.press('Escape');
   if(width>=1440){await page.locator('#fullTable').click();assert.equal(await page.locator('#signalWorkspace').evaluate(e=>e.classList.contains('wide-table')),true);await page.locator('#rows tr[data-symbol="AVAXUSDT"]').click();assert.equal(await page.locator('#detail').getAttribute('aria-modal'),'true');await page.keyboard.press('Escape')}
+  await page.locator('#navExperimental').click();
+  await page.locator('#experimentalTop .live-card').first().click({timeout:3000});
+  assert.equal(await page.locator('#experimentalDetails .mtf-factors tbody tr').count(),7);
+  assert.equal(await page.locator('#experimentalRows .spot-feed-row').count(),2);
+  await page.locator('#experimentalSearch').fill('xyz');
+  assert.match(await page.locator('#experimentalRows').innerText(),/Menunggu data/);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'Experimental overflows at '+width);
+  await page.locator('#navFutures').click();
+  assert.equal(await page.locator('#scalpingPanel').isVisible(),true);
+  assert.equal(await page.locator('#experimentalPanel').isVisible(),false);
   assert.deepEqual(errors,[]);console.log('PASS',width,theme,'mocked snapshots',snapshots,over);
   await page.close();
  }

@@ -12,6 +12,15 @@ FILE_MAP={
  "research/home_update.py":"trial/research/home_update.py","tools/home_deploy.py":"trial/tools/home_deploy.py",
  "tools/start-home.ps1":"trial/tools/start-home.ps1",
 }
+# Match the modular scanner paths accepted by the OFFICE code installer.
+FILE_MAP.update({name: "main/" + name for name in (
+    "scan_math.py", "formulas.json", "signals.py", "local_runner.py", "database_location.py",
+    "export_source.py", "filters/registry.py", "scanner/__init__.py", "scanner/experimental.py",
+    "scanner/adaptive_depth.py", "scanner/hybrid_trial_status.py", "scanner/impulse_radar.py",
+    "scanner/live_publish.py", "scanner/radar_r11.py", "scanner/radar_r111.py",
+    "scanner/research_history.py", "scanner/research_r10.py", "scanner/runtime_r10.py",
+    "scanner/stream_research.py",
+)})
 META=("trial/home-release.json","trial/home-settings.json","trial/site.json","START.bat","START-HOME.bat","EXPORT.bat")
 def read(p):
     return json.loads(p.read_text(encoding="utf-8-sig"))
@@ -83,7 +92,7 @@ def deploy(root,manifest):
     payload={};records={}
     for src,spec in expected.items():
         dst=FILE_MAP[src];p=root/dst
-        if p.is_symlink() or root.resolve() not in p.resolve().parents:raise RuntimeError("Unsafe destination")
+        if p.is_symlink() or p.resolve() != root.resolve()/dst:raise RuntimeError("Unsafe destination")
         if hashfile(p)!=spec.get("beforeSha256"):raise RuntimeError("Local change detected: "+dst)
         blob=git(stage,"show",target+":"+src).stdout
         if digest(blob)!=spec.get("sha256"):raise RuntimeError("Candidate hash mismatch: "+src)
@@ -106,6 +115,7 @@ def deploy(root,manifest):
         for rel,blob in payload.items():
             p=root/rel
             if (rel!="trial/home-release.json" and hashfile(p)!=expected[next(k for k,v in FILE_MAP.items() if v==rel)].get("beforeSha256")):raise RuntimeError("Destination changed before copy: "+rel)
+            p.parent.mkdir(exist_ok=True)
             atomic(p,blob);written.append(rel)
             if digest(p.read_bytes())!=digest(blob):raise RuntimeError("Post-copy verification failed")
     except BaseException:

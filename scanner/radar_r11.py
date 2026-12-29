@@ -5,7 +5,7 @@ import json,sqlite3,threading,time
 from contextlib import contextmanager
 from filters import r11
 from stream_engine import close_at
-from research_r10 import entry_time,simulate
+from scanner.research_r10 import entry_time,simulate
 
 def now_ms():return int(time.time()*1000)
 

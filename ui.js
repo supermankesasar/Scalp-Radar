@@ -61,7 +61,7 @@ function mtfMode(event){return typeof event?.mtfScore?.mode==='string'&&Object.h
 function readMtfScore(event){
  const p=event?.mtfScore;
  if(!p||p.schema!==1||typeof p.version!=='string'||!p.version.trim()||!Object.hasOwn(MTF_MODES,p.mode)||
-    p.symbol!==event.symbol||p.direction!==event.direction||!['UP','DOWN'].includes(p.direction)||
+    p.symbol!==event.symbol||p.direction!==event.direction||(!['UP','DOWN'].includes(p.direction)&&!(p.direction==='NEUTRAL'&&p.average===50&&event.final===50))||
     !Number.isFinite(p.cutoff)||p.cutoff<=0||!Number.isFinite(event.lastSeen)||p.cutoff>event.lastSeen||p.cutoff>Date.now()||
     !p.frames||typeof p.frames!=='object')return null;
  const tfs=MTF_MODES[p.mode],frames=[];
@@ -1029,3 +1029,73 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   }
   refreshOffice();
 })();
+
+// Independent view. The live scanner, its selected event and chart keep their own state.
+let experiment = null, experimentalBusy = false, experimentSelection = null;
+function showExperiment(row){
+ const box = $('experimentalDetails');
+ box.replaceChildren();
+ experimentSelection = row?.symbol || null;
+ if(!row)return;
+ const head = el('div',undefined,'inspector-meta'), close = el('button','Tutup','pill-btn');
+ close.type='button';
+ close.onclick=()=>showExperiment(null);
+ head.append(el('strong',row.symbol),close);
+ box.append(head,mtfInspector(row));
+}
+function renderExperimental(){
+ const data=experiment, list=$('experimentalRows'), top=$('experimentalTop'), status=$('experimentalStatus');
+ list.replaceChildren();top.replaceChildren();
+ const problem={WARMUP:'Menunggu candle dari scanner.',WEBSOCKET_OFF:'WebSocket belum aktif. Gunakan launcher scanner.',CONFIG_ERROR:'Periksa formula aktif di formulas.json.',OFFLINE:'Data Experimental tidak tersedia.'};
+ if(!data||data.status||Date.now()-data.observedAt>90000){
+  showExperiment(null);
+  status.textContent=problem[data?.status]||'Data sudah kedaluwarsa. Menunggu pembaruan.';
+  return;
+ }
+ const term=$('experimentalSearch').value.trim().toUpperCase();
+ const ranked=data.rows.filter(r=>Number.isFinite(r.final)&&readMtfScore(r))
+   .sort((a,b)=>Math.abs(b.final-50)-Math.abs(a.final-50));
+ status.textContent=ranked.length+'/'+data.rows.length+' siap · '+data.version+' · '+tm(data.observedAt)+' WIB';
+ const select=r=>{showExperiment(r);$('experimentalDetails').scrollIntoView({block:'nearest'})};
+ const bias=r=>r.direction==='UP'?'LONG':r.direction==='DOWN'?'SHORT':'Netral';
+ for(const r of ranked.filter(r=>r.final!==50).slice(0,3)){
+  const card=el('button',undefined,'live-card '+(r.direction==='UP'?'rise':'fall'));
+  card.type='button';
+  const head=el('span',undefined,'live-card-head');
+  head.append(el('strong',r.symbol,'live-symbol'),el('b',bias(r)+' · '+mtfNumber(r.final),dir(r.final-50)));
+  card.append(head,mtfStrip(r),el('small',r.status==='ALIGNED'?'Selaras':'Campuran','tiny'));
+  card.onclick=()=>select(r);
+  top.append(card);
+ }
+ if(!top.children.length)top.append(el('p','Belum ada bias.','tiny'));
+ if(experimentSelection)showExperiment(ranked.find(r=>r.symbol===experimentSelection));
+ for(const r of [...ranked,...data.rows.filter(r=>!Number.isFinite(r.final))]){
+  if(!r.symbol.includes(term))continue;
+  const ready=Number.isFinite(r.final), line=el('div',undefined,'spot-feed-row');
+  line.append(el('span',r.symbol),el('span',ready?bias(r):'—',ready?dir(r.final-50):'flat'),
+   el('span',ready?(r.status==='ALIGNED'?'Selaras':'Campuran'):(r.status==='WARMUP'?'Menunggu data':'Data invalid')),
+   el('span',mtfNumber(r.final)));
+  if(ready){
+   line.tabIndex=0;line.role='button';line.onclick=()=>select(r);
+   line.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(r)}};
+  }
+  list.append(line);
+ }
+ if(!list.children.length)list.append(el('p',term?'Koin tidak ditemukan.':'Menunggu data.','tiny'));
+}
+async function pollExperimental(){
+ if(experimentalBusy)return;
+ experimentalBusy=true;
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),10000);
+ try{
+  const since=experiment?.observedAt||0;
+  const response=await fetch('/api/experimental?since='+since,{cache:'no-store',signal:ctl.signal});
+  if(!response.ok)throw Error();
+  if(response.status!==204)experiment=await response.json();
+  else if(Date.now()-since<=90000)return;
+ }catch{experiment={status:'OFFLINE'}}
+ finally{clearTimeout(timer);experimentalBusy=false}
+ renderExperimental();
+}
+$('experimentalRefresh').onclick=pollExperimental;
+$('experimentalSearch').oninput=renderExperimental;

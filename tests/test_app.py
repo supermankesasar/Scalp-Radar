@@ -8,7 +8,7 @@ import unittest
 import tempfile
 from pathlib import Path
 from signals import SignalStore
-from research_history import ResearchHistory
+from scanner.research_history import ResearchHistory
 from unittest.mock import patch
 import app
 

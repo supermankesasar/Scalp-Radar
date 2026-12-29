@@ -1,0 +1,33 @@
+[Unit]
+Description=Scalp Radar (Binance Futures)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=scalpradar
+Group=scalpradar
+WorkingDirectory=/opt/scalp-radar
+StateDirectory=scalp-radar
+StateDirectoryMode=0750
+Environment=HOST=127.0.0.1 PORT=8765 SCANNER_LOCAL_SSE=0 SCANNER_OPEN_BROWSER=0
+Environment=SCANNER_DB=/var/lib/scalp-radar/signals.sqlite3 SCANNER_PRESERVE_HISTORY=1
+Environment=SCANNER_BACKGROUND=1 SCANNER_OVERNIGHT=1 SCANNER_WEBSOCKET=1
+Environment=SCANNER_LIVE_FILTER=R08_MULTI_CORE SCANNER_R10=1 SCANNER_CPU_WORKERS=2
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/scalp-radar.env
+ExecStart=/usr/bin/env /opt/scalp-radar/.venv/bin/python -u app.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=180
+KillMode=mixed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

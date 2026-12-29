@@ -22,7 +22,7 @@ import uuid
 
 from database_location import app_home, config_path, existing_database
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 CRITICAL = ("events", "research_snapshots", "research_candidates",
             "research_outcomes", "market_observations", "r11_events",
             "r111_events", "r112_events")

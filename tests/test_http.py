@@ -10,8 +10,8 @@ from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 import app
 from signals import SignalStore
-from research_history import ResearchHistory
-from test_app import fake_market
+from scanner.research_history import ResearchHistory
+from tests.test_app import fake_market
 
 class HttpApiTests(unittest.TestCase):
     def test_health_and_scanner_end_to_end(self):

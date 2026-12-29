@@ -1,8 +1,8 @@
 import unittest
 from filters import multifactor as m
 from filters.registry import evaluate
-from test_modular_filters import ModularFilterTests
-from test_app import fake_candles
+from tests.test_modular_filters import ModularFilterTests
+from tests.test_app import fake_candles
 import app
 
 class MultiTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class MultiTests(unittest.TestCase):
         self.assertTrue(0<=r['full']<=100)
     def test_scan(self):
         from unittest.mock import patch
-        from test_app import fake_market
+        from tests.test_app import fake_market
         with patch.object(app,'LIVE_FILTER','R08_MULTI_CORE'),patch.object(app,'request_market',side_effect=fake_market):
             row=app.scan_symbol({'symbol':'AAAUSDT','turnover24h':100000000,'change24h':.1})
         self.assertEqual(row['liveFilter'],'R08_MULTI_CORE')

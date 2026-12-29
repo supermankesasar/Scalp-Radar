@@ -5,9 +5,9 @@ import json,sqlite3,time,threading,math
 from contextlib import contextmanager
 from collections import Counter
 from filters import r11,r111,r10
-from impulse_radar import ImpulseRadar
+from scanner.impulse_radar import ImpulseRadar
 import os
-from research_r10 import entry_time,simulate
+from scanner.research_r10 import entry_time,simulate
 from stream_engine import close_at
 STEP=60000
 FRESH=15000

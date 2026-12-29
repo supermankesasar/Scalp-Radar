@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from hybrid_trial_status import trial_status
+from scanner.hybrid_trial_status import trial_status
 
 class HybridDashboardTests(unittest.TestCase):
     def setUp(self):

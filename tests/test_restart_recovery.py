@@ -55,7 +55,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_displaced_event_keeps_tracking_and_no_gap_confirmation(self):
         from signals import SignalStore
-        from test_v05 import event_row,candle
+        from tests.test_v05 import event_row,candle
         import tempfile
         from pathlib import Path
         now=1_800_000_000_000

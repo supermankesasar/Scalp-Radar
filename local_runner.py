@@ -2,11 +2,11 @@
 import ctypes,os,sqlite3,subprocess,sys,time,tempfile
 from auto_update import check_update,apply_update,output
 from pathlib import Path
-from database_location import configured,canonical
+from database_location import selected_database,canonical
 ROOT=Path(__file__).resolve().parent
 
 def stable_db():
-    custom=configured()
+    custom=selected_database(ROOT)
     if custom is not None:
         if not custom.is_file():raise RuntimeError('Configured database missing; refusing to create an empty database: '+str(custom))
         return custom
@@ -30,6 +30,8 @@ def stable_db():
         print('No old DB found in this folder. To keep prior research, restore/copy it before first launch.',flush=True)
         if os.environ.get('SCANNER_ALLOW_NEW_DB')!='1':
             if input('Create a NEW empty database? Type YES to confirm: ').strip()!='YES':raise SystemExit('Cancelled; no database created.')
+        # Explicit opt-in above. Only this initial launch may create the file.
+        dest.touch(exist_ok=False)
     return dest
 
 UPDATE_INTERVAL=3600
