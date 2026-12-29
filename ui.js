@@ -54,6 +54,77 @@ function scoreBadge(v,q){
  const b=el('span',(elite?'🔥 ':'')+(valid?String(v):'—'),'score score-badge '+tier);
  b.title='Skor heuristik, bukan probabilitas'+(q?' · '+qualityTitle(q):'');return b;
 }
+// Optional presentation payload. No formula, promotion, DB, or ranking change.
+// A score is never inferred from an R8 score, raw indicators, another event or market.
+const MTF_MODES={SCALPING:['1m','5m','15m'],SWING:['15m','1h','4h'],SPOT:['15m','1h','4h']};
+function mtfMode(event){return typeof event?.mtfScore?.mode==='string'&&Object.hasOwn(MTF_MODES,event.mtfScore.mode)?event.mtfScore.mode:'SCALPING'}
+function readMtfScore(event){
+ const p=event?.mtfScore;
+ if(!p||p.schema!==1||typeof p.version!=='string'||!p.version.trim()||!Object.hasOwn(MTF_MODES,p.mode)||
+    p.symbol!==event.symbol||p.direction!==event.direction||!['UP','DOWN'].includes(p.direction)||
+    !Number.isFinite(p.cutoff)||p.cutoff<=0||!Number.isFinite(event.lastSeen)||p.cutoff>event.lastSeen||p.cutoff>Date.now()||
+    !p.frames||typeof p.frames!=='object')return null;
+ const tfs=MTF_MODES[p.mode],frames=[];
+ if(Object.keys(p.frames).length!==3)return null;
+ let order=null;
+ for(const tf of tfs){
+  const f=p.frames[tf];
+  if(!f||!Array.isArray(f.factors)||f.factors.length!==6)return null;
+  const ids=new Set(),groups={PRIMARY:0,SECONDARY:0};
+  let max=0,score=0;
+  for(const item of f.factors){
+   if(!item||typeof item.id!=='string'||!item.id||ids.has(item.id)||typeof item.label!=='string'||!item.label.trim()||
+      !Object.hasOwn(groups,item.group)||!Number.isFinite(item.max)||item.max<=0||
+      !Number.isFinite(item.points)||item.points<0||item.points>item.max)return null;
+   ids.add(item.id);groups[item.group]++;max+=item.max;score+=item.points;
+  }
+  if(groups.PRIMARY!==3||groups.SECONDARY!==3||Math.abs(max-100)>1e-6||
+     (f.score!==undefined&&(!Number.isFinite(f.score)||Math.abs(f.score-score)>1e-6)))return null;
+  if(!order)order=f.factors.map(a=>({id:a.id,label:a.label,group:a.group}));
+  else if(order.some(a=>!f.factors.some(b=>b.id===a.id&&b.group===a.group&&b.label===a.label)))return null;
+  frames.push({tf,score,factors:f.factors});
+ }
+ const average=frames.reduce((sum,f)=>sum+f.score,0)/3;
+ if(p.average!==undefined&&(!Number.isFinite(p.average)||Math.abs(p.average-average)>1e-6))return null;
+ return {mode:p.mode,version:p.version,cutoff:p.cutoff,frames,average,order};
+}
+const mtfNumber=v=>Number.isFinite(v)?String(Math.round(v*100)/100):'—';
+const mtfTf=tf=>tf==='1h'?'1H':tf==='4h'?'4H':tf;
+function mtfStrip(event,model=readMtfScore(event)){
+ const strip=el('span',undefined,'mtf-strip'),tfs=MTF_MODES[model?.mode||mtfMode(event)];
+ strip.setAttribute?.('aria-label','Skor MTF setiap timeframe');
+ for(const tf of tfs){
+  const f=model?.frames.find(x=>x.tf===tf),chip=el('span',undefined,'mtf-chip'+(f?'':' mtf-missing'));
+  chip.append(el('small',mtfTf(tf)),el('b',f?mtfNumber(f.score)+'/100':'—'));
+  strip.append(chip);
+ }
+ strip.title=model?'Skor per timeframe, masing-masing maksimum 100.':'Skor MTF belum tersedia; skor engine lama tetap berlaku.';
+ return strip;
+}
+function mtfInspector(event){
+ const model=readMtfScore(event),section=el('section',undefined,'mtf-inspector');
+ const head=el('div',undefined,'inspector-meta');
+ head.append(el('b','Rincian skor MTF · '+(model?.mode||mtfMode(event))));
+ if(model)head.append(el('strong',mtfNumber(model.average)+' / 100','score'));
+ section.append(head,mtfStrip(event,model));
+ if(!model){section.append(el('p','Skor baru belum tersedia. Rincian R8 di atas tetap skor lama, bukan nilai rata-rata MTF.','detail-help'));return section;}
+ const table=el('table',undefined,'mtf-factors'),thead=el('thead'),tr=el('tr');
+ for(const t of ['Indikator',...model.frames.map(f=>mtfTf(f.tf))])tr.append(el('th',t));
+ thead.append(tr);table.append(thead);
+ const tbody=el('tbody');
+ for(const a of model.order){
+  const line=el('tr'),label=el('td',a.label);
+  label.append(el('small',a.group==='PRIMARY'?'UTAMA':'TAMBAHAN','mtf-factor-kind'));
+  line.append(label);
+  for(const f of model.frames){const b=f.factors.find(x=>x.id===a.id);line.append(el('td',mtfNumber(b.points)+'/'+mtfNumber(b.max)));}
+  tbody.append(line);
+ }
+ const total=el('tr',undefined,'mtf-total');total.append(el('th','Total TF'));
+ for(const f of model.frames)total.append(el('td',mtfNumber(f.score)+'/100'));
+ tbody.append(total);table.append(tbody);section.append(table);
+ section.append(el('p','Rata-rata: ('+model.frames.map(f=>mtfNumber(f.score)).join(' + ')+') ÷ 3 = '+mtfNumber(model.average)+' · '+model.version+' · '+tm(model.cutoff)+' WIB. Skor heuristik, bukan probabilitas. Ranking aktif masih memakai engine lama.','detail-help'));
+ return section;
+}
 function assetType(row){
  const t=String(row?.underlyingType||'').toUpperCase(),c=row?.contractType;
  if(['EQUITY','KR_EQUITY','HK_EQUITY','CN_EQUITY'].includes(t))return ['SAHAM/ETF','equity'];
@@ -322,7 +393,7 @@ function renderRows(){const rows=visibleRows(state?.rows||[]);const term=$('sear
  vol.title='Volume relatif 5m; ⚡ ≥5x. Spike bukan arah trading';
  addCell(tr,'OI 15m',pc(r.oi15mPct),'weight');
  const trend=addCell(tr,'Tren');for(const [tf,value] of [['1H',r.trend1h],['4H',r.trend4h]]){const pill=el('span',tf+' '+({BULLISH:'↑',BEARISH:'↓',MIXED:'↔'}[value]||'?'),'trend-pill '+(value==='BULLISH'?'up':value==='BEARISH'?'down':'flat'));pill.title=tf+' '+(value||'belum ada');trend.append(pill);}
- const score=addCell(tr,'Skor'),value=ev?ev.lastScore:r.score;score.append(scoreBadge(value,q));
+ const score=addCell(tr,'Skor'),value=ev?ev.lastScore:r.score,mtf=readMtfScore(ev);score.append(scoreBadge(value,q));if(mtf)score.append(el('div','MTF '+mtfNumber(mtf.average)+'/100','mtf-row-final'));
  score.title='Skor heuristik, bukan probabilitas';addCell(tr,'','Detail →','view');
  tr.addEventListener('click',()=>openDetail(r.symbol,ev));tr.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openDetail(r.symbol,ev);}});body.append(tr);if(focusSymbol===r.symbol&&focusKey===tr.dataset.eventKey)tr.focus({preventScroll:true})}$('countNote').textContent=filtered.length+' tampil · '+rows.length+' pair berhasil dipantau'}
 const radarQuotes=new Map();
@@ -375,7 +446,8 @@ function renderTop(signals,source,at){
   prices.append(metric('Harga sinyal',px(e.baselinePrice)),metric('Harga terakhir',px(e.lastPrice)));
   const foot=el('span',undefined,'live-card-foot');
   foot.append(freshnessBadge(q),el('span','Umur '+ageText(q.age),'tiny'));foot.title=(e.filterId||'Heuristik')+' · '+qualityTitle(q);
-  card.append(head,body,prices,foot,largeTradeSummary(e.symbol));box.append(card);
+  const mtf=readMtfScore(e),mtfBox=el('span',undefined,'mtf-top');mtfBox.append(el('span',mtf?'MTF '+mtfNumber(mtf.average)+'/100 · skor baru':'MTF · belum tersedia','mtf-caption'),mtfStrip(e,mtf));
+   card.append(head,body,mtfBox,prices,foot,largeTradeSummary(e.symbol));box.append(card);
  }
 }
 async function connectLocalEvents(){
@@ -811,7 +883,7 @@ function renderScore(row){
  const head=el('div',undefined,'inspector-meta');head.append(el('b','R8 Signal Engine · skor terbaru'));
  if(breakdown&&Number.isFinite(breakdown.core)&&Object.keys(breakdown.points||{}).length)head.append(el('strong',nm(breakdown.core,0)+' / 100','score'));
  box.append(head);
- if(!breakdown||!Object.keys(breakdown.points||{}).length){box.append(el('p',side?'Rincian R8 Signal Engine untuk arah ini belum tersedia.':'Pilih event dengan arah UP/DOWN untuk rincian faktor.','detail-help'));return}
+ if(!breakdown||!Object.keys(breakdown.points||{}).length){box.append(el('p',side?'Rincian R8 Signal Engine untuk arah ini belum tersedia.':'Pilih event dengan arah UP/DOWN untuk rincian faktor.','detail-help'),mtfInspector(inspection.event));return}
  const grid=el('div',undefined,'factor-grid');
  for(const [key,label,max] of FACTORS){
   const val=breakdown.points[key],valid=Number.isFinite(val)&&val>=0&&val<=max;
@@ -821,6 +893,7 @@ function renderScore(row){
  }
  box.append(grid,el('p',(row.stale?'Data tersimpan · ':'')+'Dihitung '+tm(row.computedAt)+' WIB · close 5m '+tm(row.lastClosed5m)+' WIB. Skor heuristik, bukan probabilitas. Bukan rincian skor pada waktu event pertama muncul.','detail-help'));
  if(inspection.event?.filterId!=='R08_MULTI_CORE')box.append(el('p','Formula event berbeda dari R8 Signal Engine Core; faktor ini hanya konteks.','detail-help'));
+ box.append(mtfInspector(inspection.event));
 }
 function syncInspector(allowRefresh=true){
  if(!inspection)return;
