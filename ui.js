@@ -447,7 +447,7 @@ function renderTop(signals,source,at){
   const foot=el('span',undefined,'live-card-foot');
   foot.append(freshnessBadge(q),el('span','Umur '+ageText(q.age),'tiny'));foot.title=(e.filterId||'Heuristik')+' · '+qualityTitle(q);
   const mtf=readMtfScore(e),mtfBox=el('span',undefined,'mtf-top');mtfBox.append(el('span',mtf?'MTF '+mtfNumber(mtf.average)+'/100 · skor baru':'MTF · belum tersedia','mtf-caption'),mtfStrip(e,mtf));
-   card.append(head,body,mtfBox,prices,foot,largeTradeSummary(e.symbol));box.append(card);
+   card.append(head,body,prices,foot,largeTradeSummary(e.symbol));card.append(mtfBox);box.append(card);
  }
 }
 async function connectLocalEvents(){
