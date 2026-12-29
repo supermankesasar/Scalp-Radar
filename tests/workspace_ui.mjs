@@ -85,3 +85,25 @@ assert.match(html,/min-width:1440px/);
 assert.match(html,/max-width:767px/);
 assert.match(html,/<nav class="primary-market-nav" id="primaryMarketNav"/);
 console.log('OK: selected event identity, recorded levels LONG/SHORT, quote freshness, missing event, R08 factors, once-per-new-close refresh, responsive controls');
+
+/* UI contract only: synthetic fixtures, no score inferred from legacy R8. */
+const factorSpecs=[['macd','MACD','PRIMARY',25],['rsi','RSI','PRIMARY',25],['rvol','RVOL','PRIMARY',20],['ema','EMA','SECONDARY',12],['flow','Taker Flow','SECONDARY',10],['oi','Open Interest','SECONDARY',8]];
+const frame=(points)=>({score:points.reduce((a,b)=>a+b,0),factors:factorSpecs.map(([id,label,group,max],i)=>({id,label,group,max,points:points[i]}))});
+sandbox.mtfFixture={...sandbox.fixture,symbol:'TESTUSDT',mtfScore:{schema:1,version:'synthetic-ui-test',symbol:'TESTUSDT',direction:'UP',cutoff:now-65000,mode:'SCALPING',average:85,frames:{'1m':frame([20,22,15,10,8,5]),'5m':frame([24,24,19,11,9,7]),'15m':frame([22,20,16,10,7,6])}}};
+assert.equal(run('readMtfScore(mtfFixture).average'),85);
+assert.equal(run('readMtfScore(fixture)'),null);
+assert.equal(run('readMtfScore({...mtfFixture,direction:"DOWN"})'),null);
+assert.equal(run('readMtfScore({...mtfFixture,symbol:"OTHER"})'),null);
+assert.equal(run('readMtfScore({...mtfFixture,mtfScore:{...mtfFixture.mtfScore,average:86}})'),null);
+assert.equal(run('readMtfScore({...mtfFixture,mtfScore:{...mtfFixture.mtfScore,cutoff:Date.now()+1}})'),null);
+assert.equal(run('readMtfScore({...mtfFixture,mtfScore:{...mtfFixture.mtfScore,frames:{"1m":mtfFixture.mtfScore.frames["1m"]}}})'),null);
+assert.equal(run('mtfMode({mtfScore:{mode:"__proto__"}})'), 'SCALPING');
+assert.equal(run('mtfStrip(fixture).children.length'),3);
+assert.equal(run('mtfStrip(fixture).children[0].children[1].textContent'),'—');
+assert.equal(run('mtfStrip(mtfFixture).children[1].children[1].textContent'),'94/100');
+assert.equal(run('mtfInspector(mtfFixture).children[2].tag'),'table');
+assert.equal(run('mtfInspector(fixture).children[2].textContent.includes("belum tersedia")'),true);
+run('inspection.event=mtfFixture;renderScore(state.rows[0])');
+assert.equal(nodes.scoreBreakdown.children.at(-1).children[0].children[1].textContent,'85 / 100');
+assert.match(html,/\.mtf-factors/);
+console.log('OK: MTF independent timeframe average, event/direction binding, missing/invalid evidence, detailed points and legacy fallback');
