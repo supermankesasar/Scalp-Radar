@@ -10,6 +10,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from rest_guard import REST_GUARD
 
+MARKET_LIMIT = 2_000_000_000  # Decimal 2 GB, including rollback journal headroom.
+RETENTION_MS = {
+    "kline_1m": 6*3600000, "kline_5m": 48*3600000,
+    "kline_15m": 4*86400000, "kline_1h": 12*86400000,
+    "kline_4h": 45*86400000,
+}
+
 BASE = 'https://fapi.binance.com'
 KINDS = {
     'oi':'/futures/data/openInterestHist',
@@ -108,8 +115,11 @@ class MarketContextReader:
         return b
 
 class MarketArchive(MarketContextReader):
-    def __init__(self,path,lock):
+    def __init__(self,path,lock,*,max_bytes=None):
         super().__init__(path)
+        self.max_bytes=max_bytes
+        self.page_limit=None
+        self.initializing=True
         self.lock=lock
         self.pace=threading.Lock()
         self.next_request=0.
@@ -119,7 +129,7 @@ class MarketArchive(MarketContextReader):
         self.stop=threading.Event()
         self.heartbeat=lambda **kw:None
         with self.db() as db:
-            db.execute('PRAGMA journal_mode=WAL')
+            db.execute('PRAGMA journal_mode=DELETE' if max_bytes else 'PRAGMA journal_mode=WAL')
             db.executescript("""
             CREATE TABLE IF NOT EXISTS market_observations(
                 kind TEXT NOT NULL,symbol TEXT NOT NULL,source_ts INTEGER NOT NULL,
@@ -133,13 +143,25 @@ class MarketArchive(MarketContextReader):
             CREATE TABLE IF NOT EXISTS market_collection_errors(
                 id INTEGER PRIMARY KEY,run_id INTEGER,symbol TEXT,kind TEXT,at INTEGER,message TEXT);
             """)
+            if max_bytes:
+                db.execute("CREATE INDEX IF NOT EXISTS market_oldest ON market_observations(source_ts)")
             db.execute("UPDATE market_collection_runs SET state='INTERRUPTED',ended_at=? WHERE state='RUNNING'",(now_ms(),))
+        self.initializing=False
     @contextmanager
     def db(self):
         with self.lock:
-            db=sqlite3.connect(self.path,timeout=30)
+            db=sqlite3.connect(Path(self.path).resolve().as_uri()+'?mode=rw',uri=True,timeout=30) if self.max_bytes and not self.initializing else sqlite3.connect(self.path,timeout=30)
             db.row_factory=sqlite3.Row
             try:
+                if self.max_bytes:
+                    page_size=db.execute('PRAGMA page_size').fetchone()[0]
+                    # DELETE journal can contain an original image of every page.
+                    # Reserve 1% (at least 64 KiB) + record overhead for the journal.
+                    margin=max(65536,self.max_bytes//100)
+                    self.page_limit=(self.max_bytes-margin)//(2*page_size+32)
+                    if self.page_limit<32 or db.execute('PRAGMA page_count').fetchone()[0]>self.page_limit:
+                        raise RuntimeError('Market database exceeds compact page budget')
+                    db.execute('PRAGMA max_page_count=%d'%self.page_limit)
                 yield db
                 db.commit()
             except Exception:
@@ -215,9 +237,52 @@ class MarketArchive(MarketContextReader):
     def put(self,kind,symbol,items,received):
         rows=[(kind,symbol,int(t),received,json.dumps(p,separators=(',',':'),allow_nan=False)) for t,p in items if int(t)<received]
         if not rows:return 0
+        return self._write_rows(rows)
+
+    def _write_rows(self,rows):
+        if not rows:return 0
         with self.db() as db:
+            if self.max_bytes:
+                self._make_space(db)
             cur=db.executemany('INSERT OR IGNORE INTO market_observations VALUES(?,?,?,?,?)',rows)
             return cur.rowcount
+
+    def _make_space(self,db):
+        # Free pages are reused; VACUUM would create another large file.
+        used=lambda: db.execute('PRAGMA page_count').fetchone()[0]-db.execute('PRAGMA freelist_count').fetchone()[0]
+        if used() < self.page_limit*.85:return
+        while used()>self.page_limit*.70:
+            cur=db.execute("DELETE FROM market_observations WHERE rowid IN "
+                           "(SELECT rowid FROM market_observations ORDER BY source_ts LIMIT 10000)")
+            if not cur.rowcount:break
+
+    def capture(self,stream,now):
+        """One batched rolling archive of native closed WS candles; no additional REST."""
+        from candle_recovery import valid_kline
+        from stream_engine import TF
+        with stream.lock:
+            symbols=sorted(stream.symbols)
+        from itertools import islice
+        def rows():
+            for symbol in symbols:
+                for tf in TF:
+                    with stream.lock:
+                        # Preserve local availability time for point-in-time R8 context.
+                        key=(symbol,tf); end=now//TF[tf]*TF[tf]-1
+                        data=stream.bars.get(key,{})
+                        origins=stream.candle_origins.get(key,{})
+                        recent=[(data[t],origins[t][1]) for t in range(end-2*TF[tf],end+1,TF[tf])
+                                if t in data and t in origins]
+                    for bar,seen in recent:
+                        if valid_kline(bar,TF[tf]) and int(bar[6])<seen<=now:
+                            yield ('kline_'+tf,symbol,int(bar[6]),seen,json.dumps(bar,separators=(',',':'),allow_nan=False))
+        pending=rows()
+        while batch:=list(islice(pending,512)):
+            self._write_rows(batch)
+        with self.db() as db:
+            for kind,age in RETENTION_MS.items():
+                db.execute("DELETE FROM market_observations WHERE kind=? AND source_ts<?",(kind,now-age))
+            self._make_space(db)
     def cached_5m(self,symbol,limit,now):
         """Reuse exact closed rows already in SQLite or WS; never imply fresh WS provenance."""
         step=300000;cut=now//step*step-1;start=cut-(limit-1)*step
@@ -326,5 +391,9 @@ class MarketArchive(MarketContextReader):
             counts=db.execute('SELECT kind,COUNT(*) n,COUNT(DISTINCT symbol) pairs,MAX(source_ts) latest,MAX(received_at) last_received FROM market_observations GROUP BY kind').fetchall()
             recent=db.execute('SELECT symbol,kind,at,message FROM market_collection_errors ORDER BY id DESC LIMIT 10').fetchall()
             with self.metrics_lock:metrics=dict(self.metrics)
-            return {'run':dict(row) if row else None,'data':[dict(r) for r in counts],'recentErrors':[dict(r) for r in recent],'transport':metrics,
+            storage = None
+            if self.max_bytes:
+                storage = {'limitBytes':self.max_bytes,'pageBudgetBytes':self.page_limit*db.execute('PRAGMA page_size').fetchone()[0],
+                           'fileBytes':sum(p.stat().st_size for p in (Path(self.path),Path(self.path+'-journal')) if p.exists())}
+            return {'storage':storage,'run':dict(row) if row else None,'data':[dict(r) for r in counts],'recentErrors':[dict(r) for r in recent],'transport':metrics,
                     'note':'ALL active regular and TradFi USDT perpetuals; archived historical sample time and actual receipt time differ. No trades.'}

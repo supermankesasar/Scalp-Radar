@@ -39,8 +39,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
-OVERNIGHT = os.getenv('SCANNER_OVERNIGHT', '0') == '1'
-USE_STREAM = os.getenv('SCANNER_WEBSOCKET', '0') == '1'
+COMPACT = os.getenv('SCANNER_COMPACT', '0') == '1'
+OVERNIGHT = COMPACT or os.getenv('SCANNER_OVERNIGHT', '0') == '1'
+USE_STREAM = COMPACT or os.getenv('SCANNER_WEBSOCKET', '0') == '1'
 LIVE_FILTER = os.getenv('SCANNER_LIVE_FILTER', 'BASELINE').upper()
 if LIVE_FILTER not in ('BASELINE','SCALP_V2','R08_MULTI_CORE','R08_MULTI_FULL','R09_HYBRID'):
     raise ValueError('Unknown SCANNER_LIVE_FILTER')
@@ -49,19 +50,37 @@ if __name__!='__mp_main__':
     from database_location import scanner_database
     # Offline replay imports may supply a fixture database through SCANNER_DB.
     db_path = scanner_database(ROOT) if __name__ == '__main__' else os.getenv('SCANNER_DB') or ROOT / 'data' / 'signals.sqlite3'
-    STORE = SignalStore(db_path)
-    HISTORY = ResearchHistory(STORE.path, STORE.lock)
-    ARCHIVE = MarketArchive(STORE.path, STORE.lock) if OVERNIGHT else None
+    if COMPACT:
+        from market_archive import MARKET_LIMIT
+        from scanner.screening_history import ScreeningHistory
+        if not os.getenv('SCANNER_DB'):
+            raise RuntimeError('Fresh profile requires explicit SCANNER_DB')
+        db_path=Path(db_path).resolve()
+        market_path=db_path.with_name('market.sqlite3')
+        from tools.start_fresh import validate_pair
+        if db_path.name!='signals.sqlite3':
+            raise RuntimeError('Fresh profile requires signals.sqlite3')
+        validate_pair(db_path.parent)
+        STORE=SignalStore(db_path)
+        ARCHIVE=MarketArchive(market_path,threading.RLock(),max_bytes=MARKET_LIMIT)
+        STORE.outcome_archive=ARCHIVE
+        SCREEN_HISTORY=ScreeningHistory(STORE.path, STORE.lock)
+        HISTORY=None
+    else:
+        STORE = SignalStore(db_path)
+        HISTORY = ResearchHistory(STORE.path, STORE.lock)
+        ARCHIVE = MarketArchive(STORE.path, STORE.lock) if OVERNIGHT else None
+        SCREEN_HISTORY=None
     STREAM = StreamEngine() if USE_STREAM else None
     STORE.outcome_stream = STREAM
-    WS_HISTORY = StreamResearch(STORE.path, STORE.lock) if STREAM is not None else None
-    R10 = ResearchR10(STORE.path, STORE.lock) if os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
-    R11 = RadarR11(STORE.path, STORE.lock, STREAM) if STREAM is not None and os.getenv('SCANNER_R11','0')=='1' else None
+    WS_HISTORY = StreamResearch(STORE.path, STORE.lock) if STREAM is not None and not COMPACT else None
+    R10 = ResearchR10(STORE.path, STORE.lock) if not COMPACT and os.getenv('SCANNER_R10','0')=='1' and STREAM is not None else None
+    R11 = RadarR11(STORE.path, STORE.lock, STREAM) if not COMPACT and STREAM is not None and os.getenv('SCANNER_R11','0')=='1' else None
     R111 = RadarR111(STORE.path, STORE.lock, STREAM) if R11 is not None and os.getenv('SCANNER_R111','0')=='1' else None
-    SPOT_FLOW=SpotFlow(STREAM,ARCHIVE) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
-    R12=RadarR12(STORE.path,STORE.lock,STREAM,SPOT_FLOW) if STREAM is not None and os.getenv('SCANNER_R12','0')=='1' else None
+    SPOT_FLOW=SpotFlow(STREAM,ARCHIVE) if not COMPACT and STREAM is not None and os.getenv('SCANNER_R12','0')=='1' and os.getenv('SCANNER_R12_SPOT','1')=='1' else None
+    R12=RadarR12(STORE.path,STORE.lock,STREAM,SPOT_FLOW) if not COMPACT and STREAM is not None and os.getenv('SCANNER_R12','0')=='1' else None
 else:
-    STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=None
+    STORE=HISTORY=ARCHIVE=STREAM=WS_HISTORY=R10=R11=R111=R12=SPOT_FLOW=SCREEN_HISTORY=None
 RUNTIME = None
 PUBLISHER = None
 ADAPTIVE_DEPTH = None
@@ -673,7 +692,7 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
     if RUNTIME:RUNTIME.beat('scan-pipeline',phase='STAGE_RESEARCH',**metrics)
     stage_started=time.perf_counter()
     try:
-        HISTORY.stage_scan(results)
+        if HISTORY is not None:HISTORY.stage_scan(results)
         # Only deduplicate after both publication and durable research staging succeed.
         for row in published:
             if row.get('lastClosed5m')==cut and row.get('turnover24h',0)>0 and not row.get('minuteError') and not row.get('contextError') and 'NO_FRESH_QUOTE' not in row.get('promotionReasons',{}).values():
@@ -700,7 +719,7 @@ def scan_cached_universe(generation,tickers,tracked,scan_now):
 def scan_job(generation, mode, min_turnover):
     try:
         tracked = set() if STREAM is not None and mode=='all' else STORE.active_symbols()
-        research_pending = set() if STREAM is not None and mode=='all' else HISTORY.pending_symbols(int(time.time()*1000))
+        research_pending = set() if HISTORY is None or (STREAM is not None and mode=='all') else HISTORY.pending_symbols(int(time.time()*1000))
         tickers, info = active_tickers(mode, min_turnover, tracked | research_pending)
         with SCAN_LOCK:
             if generation != SCAN_STATE['generation']:
@@ -747,7 +766,7 @@ def scan_job(generation, mode, min_turnover):
                         # Ledger records all rules independently of Top10 ranking or journey rotation.
                         # Failure is visible but must not corrupt production tracking.
                         try:
-                            HISTORY.record_and_evaluate(res, res['_recent5m'], int(time.time()*1000))
+                            if HISTORY is not None:HISTORY.record_and_evaluate(res, res['_recent5m'], int(time.time()*1000))
                         except Exception as history_error:
                             with SCAN_LOCK:
                                 SCAN_STATE['errors'].append('Research ledger: '+str(history_error)[:150])
@@ -826,7 +845,8 @@ def scan_job(generation, mode, min_turnover):
                 audit['failed']=max(0,audit['processed']-audit['successful']-(audit['cacheSkipped'] or 0))
                 SCAN_STATE['failed']=audit['failed']
         if audit and audit['startedAt']:
-            try:HISTORY.record_scan_cycle(audit['startedAt'],audit['completedAt'],audit)
+            try:
+                if HISTORY is not None:HISTORY.record_scan_cycle(audit['startedAt'],audit['completedAt'],audit)
             except Exception as exc:print('Scan cycle audit:',str(exc)[:150],flush=True)
 
 
@@ -1027,11 +1047,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/research':
             try:
-                self._reply(200, json.dumps(HISTORY.summary(), allow_nan=False).encode(), 'application/json; charset=utf-8')
+                self._reply(200, json.dumps(HISTORY.summary() if HISTORY is not None else {'enabled':False}, allow_nan=False).encode(), 'application/json; charset=utf-8')
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/events':
             self._reply(200, json.dumps({'events':STORE.audit_events(200)}).encode(), 'application/json')
+        elif route.path == '/api/experimental/history':
+            try:
+                payload=SCREEN_HISTORY.summary() if SCREEN_HISTORY is not None else {'enabled':False}
+                self._reply(200,json.dumps(payload,allow_nan=False).encode(),'application/json')
+            except Exception as exc:
+                self._reply(502,json.dumps({'error':str(exc)}).encode(),'application/json')
         elif route.path == '/api/experimental':
             snapshot_data = EXPERIMENTAL if STREAM is not None else {
                 'rows': [], 'status': 'WEBSOCKET_OFF'}
@@ -1117,7 +1143,10 @@ def scheduler_loop():
 def refresh_experimental(now):
     global EXPERIMENTAL
     try:
-        EXPERIMENTAL = experimental.snapshot(STREAM, now)
+        snapshot = experimental.snapshot(STREAM, now)
+        if SCREEN_HISTORY is not None:
+            SCREEN_HISTORY.record(snapshot,int(time.time()*1000))
+        EXPERIMENTAL = snapshot
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError) as exc:
         EXPERIMENTAL = {'rows': [], 'status': 'CONFIG_ERROR'}
         print('Experimental:', str(exc)[:160], flush=True)
@@ -1129,7 +1158,7 @@ def minute_research_loop():
     while not STREAM.stop.is_set():
         now=int(time.time()*1000)
         cutoff=close_at(now-5000,60000)
-        if cutoff>last:
+        if WS_HISTORY is not None and cutoff>last:
             try:
                 if RUNTIME:RUNTIME.beat('ws-coverage',**STREAM.coverage_status(now))
                 count=WS_HISTORY.process(STREAM,cutoff,now,ema,atr,parse_klines,r10=R10)
@@ -1138,10 +1167,18 @@ def minute_research_loop():
             except Exception as exc:
                 print('WS research:',str(exc)[:160],flush=True)
         # Separate the 1m score from the reusable 5m production result.
-        # No new subscriptions, REST calls, SQLite rows or promotion candidates.
+        # Fresh archives/evaluates locally; neither profile adds subscriptions,
+        # REST calls or promotion candidates for Experimental.
         if cutoff > last_score:
-            refresh_experimental(now)
-            last_score = cutoff
+            try:
+                if COMPACT:
+                    ARCHIVE.capture(STREAM,now)
+                    SCREEN_HISTORY.resolve(ARCHIVE,now)
+                refresh_experimental(now)
+                last_score = cutoff
+            except Exception as exc:
+                print('Compact storage:',str(exc)[:160],flush=True)
+                STREAM.stop.wait(5)
         STREAM.stop.wait(1)
 
 
@@ -1395,14 +1432,14 @@ def serve():
         RECOVERY_AUDIT=RecoveryAudit(Path(STORE.path).parent/'candle-recovery-session.json',source_identity(ROOT),started_ms)
         try:RECOVERY_AUDIT.start()
         except OSError as exc:print('Candle audit startup:',str(exc)[:160],flush=True)
-        if os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
+        if not COMPACT and os.getenv('SCANNER_ADAPTIVE_DEPTH','0')=='1':
             ADAPTIVE_DEPTH=AdaptiveDepth(STREAM)
             if R12:R12.adaptive_depth=ADAPTIVE_DEPTH
             worker('adaptive-depth-shadow',ADAPTIVE_DEPTH.run)
         for lane in ('minute','five','higher','ticker','other'):
             worker('ws-'+lane,lambda lane=lane:STREAM.run_forever(lane))
         worker('ws-research',minute_research_loop)
-        worker('scan-research-writer',scan_research_loop)
+        if HISTORY is not None:worker('scan-research-writer',scan_research_loop)
         if R11 is not None:
             worker('r11-radar',lambda:R11.run(lambda:RUNTIME.beat('r11-radar') if RUNTIME else None))
         if R111 is not None:
@@ -1412,7 +1449,7 @@ def serve():
         if SPOT_FLOW is not None:
             SPOT_FLOW.heartbeat=lambda **kw:RUNTIME.beat('r12-spot-flow',**kw) if RUNTIME else None
             worker('r12-spot-flow',SPOT_FLOW.run)
-        if ROOT.name.lower()=='main' and (ROOT.parent/'trial/office-enabled.json').is_file():
+        if not COMPACT and ROOT.name.lower()=='main' and (ROOT.parent/'trial/office-enabled.json').is_file():
             import office_watch
             worker('office-watch',lambda:office_watch.run(ROOT,APP_STOP,STREAM,SPOT_FLOW,R12,scan_status))
         if ARCHIVE is not None:worker('local-cache-seed',local_seed_loop)
@@ -1444,8 +1481,8 @@ def serve():
     if ARCHIVE is not None:
         if STREAM is not None:ARCHIVE.stream=STREAM
         if RUNTIME:ARCHIVE.heartbeat=lambda **kw:RUNTIME.beat('all-pair-archive',**kw)
-        worker('all-pair-archive',ARCHIVE.collect_forever)
-        print('OVERNIGHT ALL USDT perpetual pairs enabled; status /api/overnight',flush=True)
+        if not COMPACT:worker('all-pair-archive',ARCHIVE.collect_forever)
+        print('Compact native candle archive' if COMPACT else 'OVERNIGHT ALL USDT perpetual pairs enabled; status /api/overnight',flush=True)
     print('Scalp Radar v0.5 / Full Universe P13: host %s port %d' % (host,port),flush=True)
     print('DB:',STORE.path,'| background scanner:',os.getenv('SCANNER_BACKGROUND','1'),flush=True)
     def drain():

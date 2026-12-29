@@ -2,7 +2,7 @@
 from pathlib import Path
 import argparse,zipfile
 
-ROOT_LAUNCHERS={"START.bat","EXPORT.bat"}
+ROOT_LAUNCHERS={"START.bat","EXPORT.bat","START-FRESH.bat"}
 TRIAL_FILES={"eval_r8.py","swing_backfill.py","swing_backtest.py"}
 def map_file(r):
     """Compiler-style layout mapping; source repo need not be physically moved."""

@@ -32,3 +32,7 @@ exact all-formula parity remain under investigation.
 The GitHub live trial channel polls every five minutes and stages tested trial
 releases without restarting the collector. See main/docs/knowledge/TRIAL_LIVE_UPDATE_2026-12-21.md.
 Main changes still require a normal restart; trial updates never promote signals.
+
+FRESH: Jalankan START-FRESH.bat setelah scanner lama dihentikan.
+Database baru: D:\ScalpRadar\database\fresh\market.sqlite3 dan signals.sqlite3.
+Tidak menghapus/migrasi database lama. Untuk update Fresh, gunakan paket lengkap.

@@ -18,10 +18,10 @@ sudo install -d -m 0750 -o scalpradar -g scalpradar /var/lib/scalp-radar
 sudo install -m 0644 tools/scalp-radar.service /etc/systemd/system/scalp-radar.service
 ```
 
-Untuk VPS baru yang memang perlu riwayat kosong, inisialisasi sekali. Langkah ini berhenti jika file tujuan sudah ada. Untuk memakai riwayat yang ada, lewati langkah ini dan gunakan salinan SQLite konsisten dalam keadaan offline. Jangan menyalin hanya file utama saat WAL masih aktif.
+Inisialisasi **pasangan database Fresh** sekali. Perintah menolak direktori yang sudah memiliki database, tidak menghapus riwayat, dan tidak memakai DB legacy.
 
 ```sh
-sudo -u scalpradar .venv/bin/python -B -c 'from pathlib import Path; from signals import SignalStore; p=Path("/var/lib/scalp-radar/signals.sqlite3"); p.touch(exist_ok=False); SignalStore(p)'
+sudo -u scalpradar .venv/bin/python -m tools.start_fresh /var/lib/scalp-radar/fresh --init-only
 ```
 
 ## Menjalankan dan memeriksa
@@ -35,7 +35,7 @@ curl -fsS http://127.0.0.1:8765/api/websocket
 sudo journalctl -u scalp-radar -n 40 --no-pager
 ```
 
-Health mengecek aplikasi dan akses ke database. Periksa juga koneksi WebSocket, waktu candle, jumlah koin siap serta ruang disk. Data Binance perlu tersedia di jaringan VPS. Saat startup, skor Experimental menunggu 99 candle lengkap per timeframe. Arsip dapat bertambah terus.
+Health mengecek aplikasi dan akses ke database. Periksa juga koneksi WebSocket, waktu candle, jumlah koin siap serta ruang disk. Data Binance perlu tersedia di jaringan VPS. Saat startup, skor Experimental menunggu 99 candle lengkap per timeframe. Arsip pasar rolling dengan anggaran 2 GB termasuk ruang aman rollback journal. Riwayat hasil di signals.sqlite3 tidak dibatasi; pantau ruang disk. Periksa /api/experimental/history untuk agregat per versi dan timeframe.
 
 Dari komputer pribadi, ganti `pengguna` dan `alamat-vps` lalu jalankan perintah berikut. Selama SSH tersambung, buka [dashboard VPS](http://127.0.0.1:18765) di browser.
 
@@ -45,7 +45,7 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 pengguna@alamat-vps
 
 ## Pengaturan dan pembaruan
 
-Profil [systemd](../tools/scalp-radar.service) memakai Futures R08 Core, cache WebSocket, arsip lokal dan dua proses kalkulasi. SSE lokal, browser otomatis dan batch riset Windows dinonaktifkan. Profil ini tidak menyinkronkan database Windows.
+Profil [systemd](../tools/scalp-radar.service) memakai Futures R08 Core, cache WebSocket, arsip lokal rolling, pencatatan Experimental dan dua proses kalkulasi. R10/R11/R12 dan Spot flow lama tidak diaktifkan. SSE lokal, browser otomatis dan batch riset Windows dinonaktifkan. Profil ini tidak menyinkronkan database Windows.
 
 Untuk konfigurasi lokal yang tetap terpisah dari Git, tambahkan `SCANNER_FORMULAS=/etc/scalp-radar-formulas.json` di `/etc/scalp-radar.env`. Salin contoh dari `/opt/scalp-radar/formulas.json` ke lokasi tersebut dan beri izin baca kepada akun layanan. Sesudah mengganti lokasi, restart sekali. Perubahan isi formula terbaca pada siklus menit berikutnya.
 

@@ -1,4 +1,4 @@
-"""Read-only Futures scores from the existing scanner. No network or persistence."""
+"""Read-only Futures scores from the existing scanner. No network; score persistence is optional in the fresh profile."""
 import hashlib
 import json
 import math
@@ -48,7 +48,11 @@ def load_formula(path=None):
     if not math.isclose(sum(item['weight'] for item in slots), 100, abs_tol=1e-8):
         raise ValueError('Jumlah bobot harus 100')
     revision = hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()[:10]
-    return {'version': name + '-' + revision, 'slots': slots}
+    result = {'version': name + '-' + revision, 'slots': slots}
+    if os.environ.get('SCANNER_COMPACT') == '1':
+        from scanner.screening_history import policy
+        result['evaluation'] = policy(data)
+    return result
 
 
 def frame_score(rows, slots):
@@ -108,4 +112,5 @@ def snapshot(stream, asof):
             results.append(score(symbol, bars, asof, formula))
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
-    return dict(version=formula['version'], observedAt=asof, rows=results)
+    return dict(version=formula['version'], observedAt=asof, rows=results,
+                **({'formula': formula} if 'evaluation' in formula else {}))

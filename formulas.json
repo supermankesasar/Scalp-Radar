@@ -1,5 +1,9 @@
 {
   "active": "scalp-01",
+  "evaluation": {
+    "targetPct": 3.0, "stopPct": 1.5,
+    "horizons": {"1m": 1, "5m": 5, "15m": 15, "AVG": 15}
+  },
   "formulas": {
     "scalp-01": {
       "primary": [

@@ -27,6 +27,7 @@ class SignalStore:
     def __init__(self, path):
         self.path = str(path)
         self.outcome_stream = None
+        self.outcome_archive = None
         self.preserve_history = os.getenv('SCANNER_PRESERVE_HISTORY', '1') == '1'
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
@@ -175,6 +176,9 @@ class SignalStore:
                 AND received_at>source_ts AND received_at<=?""",(e['symbol'],start,deadline,deadline)):
                 try:native(t,seen,json.loads(payload))
                 except (ValueError,TypeError,OverflowError):continue
+        if self.outcome_archive is not None:
+            for raw,seen in self.outcome_archive.cached_range(e['symbol'],'5m',start,deadline,deadline):
+                native(int(raw[6]),seen,raw)
         return [bars[t] for t in sorted(bars) if t not in conflicts]
 
     def _live_events(self, db, symbol, now):

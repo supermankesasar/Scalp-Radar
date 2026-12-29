@@ -1,4 +1,4 @@
-param([ValidateSet('Start','Export','New')][string]$Mode='Start')
+param([ValidateSet('Start','Export','New','Fresh')][string]$Mode='Start')
 $ErrorActionPreference='Stop'
 $code=Split-Path -Parent $PSScriptRoot
 if ((Split-Path -Leaf $code) -eq 'main' -and (Test-Path (Join-Path (Split-Path -Parent $code) 'trial\research\unified_runner.py'))) {
@@ -61,6 +61,10 @@ try{
 if (!$ok) {
     Write-Host 'Installing dependencies into D: local runtime...' -ForegroundColor Cyan
     Invoke-Checked $python @('-m','pip','install','--no-cache-dir','-r',(Join-Path $code 'requirements-unified.txt'))
+}
+if ($Mode -eq 'Fresh') {
+    Invoke-Checked $python @('-u','-m','tools.start_fresh',(Join-Path $root 'database\fresh'))
+    exit
 }
 $argsList=@('-u','-m','research.unified_runner')
 if ($Mode -eq 'Export') {$argsList+='--export'}
