@@ -56,7 +56,7 @@ function scoreBadge(v,q){
 }
 // Optional presentation payload. No formula, promotion, DB, or ranking change.
 // A score is never inferred from an R8 score, raw indicators, another event or market.
-const MTF_MODES={SCALPING:['1m','5m','15m'],SWING:['15m','1h','4h'],SPOT:['15m','1h','4h']};
+const MTF_MODES={SCALPING:['1m','5m','15m'],SWING:['15m','1h','4h']};
 function mtfMode(event){return typeof event?.mtfScore?.mode==='string'&&Object.hasOwn(MTF_MODES,event.mtfScore.mode)?event.mtfScore.mode:'SCALPING'}
 function readMtfScore(event){
  const p=event?.mtfScore;
@@ -98,7 +98,7 @@ function mtfStrip(event,model=readMtfScore(event)){
   chip.append(el('small',mtfTf(tf)),el('b',f?mtfNumber(f.score)+'/100':'—'));
   strip.append(chip);
  }
- strip.title=model?'Skor per timeframe, masing-masing maksimum 100.':'Skor MTF belum tersedia; skor engine lama tetap berlaku.';
+ strip.title=model?'Skor per timeframe, masing-masing maksimum 100 · '+model.version+' · '+tm(model.cutoff)+' WIB.':'Skor MTF belum tersedia; skor engine lama tetap berlaku.';
  return strip;
 }
 function mtfInspector(event){
