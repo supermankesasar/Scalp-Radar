@@ -46,6 +46,8 @@ assert.match(cards[0].attrs['aria-label'],/AAAUSDT/);
 assert.match(cards[0].className,/live-card rise status-stale/);
 assert.match(cards[1].className,/live-card fall status-stale/);
 assert.equal(cards[0].children[4].dataset.tapeSymbol,'AAAUSDT');
+assert.equal(cards[0].children[5].children[1].children.length,3);
+assert.equal(cards[0].children[5].children[1].children[0].children[1].textContent,'—');
 assert.match(cards[0].children[4].children[0].textContent,/Menunggu data/);
 assert.equal(cards[0].children[1].children[0].children[1].textContent,'89');
 assert.match(cards[0].children[1].children[2].children[1].className,/down/);
