@@ -359,6 +359,24 @@ tr.is-selected{box-shadow:inset 3px 0 var(--cyan)}
 .live-card .large-trade-summary,#largeTradeInspector .large-trade-summary{border-top:1px solid var(--stroke);padding-top:7px;margin-top:0}
 #largeTradeInspector{padding:0 0 8px}
 @media(max-width:767px){.large-trade-panel{padding:10px}.large-trade-row{font-size:12px;gap:5px;padding:7px}.large-trade-summary{font-size:11px}}
+
+/* Optional MTF presentation; current signal/filter, chart and layout unchanged. */
+.mtf-top{display:grid;gap:4px;min-width:0;border-top:1px solid var(--stroke);padding-top:5px}
+.mtf-caption{font-size:10px;font-weight:700;color:var(--dim);letter-spacing:.03em}
+.mtf-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;width:100%;min-width:0}
+.mtf-chip{display:flex;align-items:center;justify-content:space-between;gap:3px;border-radius:5px;padding:4px 5px;border:1px solid var(--stroke);background:var(--surface);font:700 11px/1.25 var(--mono);color:var(--text);min-width:0}
+.mtf-chip small{font:700 10px/1.25 system-ui,sans-serif;color:var(--dim)}
+.mtf-chip.mtf-missing b{color:var(--dim)}
+.mtf-row-final{font-size:10px;color:var(--cyan);margin-top:3px;white-space:nowrap}
+.mtf-inspector{display:grid;gap:8px;border-top:1px solid var(--stroke);padding-top:10px;margin-top:10px}
+.mtf-inspector .mtf-strip{margin:2px 0}
+.mtf-factors{table-layout:fixed!important;width:100%!important;min-width:0!important;border-collapse:collapse;font-size:11px}
+.mtf-factors th,.mtf-factors td{display:table-cell!important;width:auto!important;white-space:normal!important;padding:7px 4px!important;border-bottom:1px solid var(--stroke);text-align:right;font-variant-numeric:tabular-nums}
+.mtf-factors th:first-child,.mtf-factors td:first-child{text-align:left;width:43%!important;overflow-wrap:anywhere}
+.mtf-factor-kind{display:block;font-size:9px;color:var(--dim);margin-top:2px}
+.mtf-total{color:var(--cyan);background:var(--surface);font-weight:800}
+@media(max-width:380px){.mtf-chip{flex-direction:column;align-items:flex-start}.mtf-factors{font-size:10px}}
+
 </style>
 <style id="marketNavigationStyle">
 .primary-market-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px;padding:5px;background:var(--surface);border:1px solid var(--stroke);border-radius:14px}
