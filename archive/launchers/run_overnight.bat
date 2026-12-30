@@ -1,4 +1,4 @@
 @echo off
-rem Compatibility alias. Use START-WINDOWS.bat for all normal operation.
-call "%~dp0..\..\START-WINDOWS.bat"
+rem Compatibility alias. Use START.bat for all normal operation.
+call "%~dp0..\..\START.bat"
 exit /b %errorlevel%

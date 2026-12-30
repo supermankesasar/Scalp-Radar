@@ -39,7 +39,7 @@ def check_update():
     if output('branch','--show-current')!='main':
         raise RuntimeError('Not on main; refusing to switch branches automatically.')
     if output('status','--porcelain','--untracked-files=no'):
-        raise RuntimeError('Local tracked files changed; refusing to overwrite them. Use START-WINDOWS.bat to run locally.')
+        raise RuntimeError('Local tracked files changed; refusing to overwrite them. Use START.bat to run locally.')
     old=output('rev-parse','HEAD')
     try:
         result=git('fetch','--no-tags','origin','+refs/heads/main:refs/remotes/origin/main',timeout=90)

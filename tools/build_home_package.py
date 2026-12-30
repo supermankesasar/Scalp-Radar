@@ -9,7 +9,7 @@ def build(root,out,commit=None):
     if root in out.parents:raise ValueError("Output must be outside source")
     if commit is None:commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
     if len(commit)!=40 or any(c not in "0123456789abcdef" for c in commit):raise ValueError("Exact source commit required")
-    original=base.map_file;base.ROOT_LAUNCHERS.add("START-HOME.bat")
+    original=base.map_file
     def mapping(r):
         if r.as_posix()=="tools/start-home.ps1":return "trial/tools/start-home.ps1"
         return original(r)
@@ -17,9 +17,9 @@ def build(root,out,commit=None):
     with tempfile.TemporaryDirectory(dir=out.parent,prefix="home-build-") as td:
         initial=Path(td)/"base.zip"
         try:base.build(root,initial)
-        finally:base.map_file=original;base.ROOT_LAUNCHERS.discard("START-HOME.bat")
+        finally:base.map_file=original
         with zipfile.ZipFile(initial) as src,zipfile.ZipFile(out,"x",zipfile.ZIP_DEFLATED,compresslevel=6) as dest:
-            start=src.read("ScalpRadar/START-HOME.bat")
+            start=b'@echo off\r\ncd /d "%~dp0"\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0trial\\tools\\start-home.ps1"\r\nif errorlevel 1 echo HOME start failed. Review above.\r\npause\r\n'
             for entry in src.infolist():
                 if entry.filename in ("ScalpRadar/START.bat","ScalpRadar/EXPORT.bat"):continue
                 dest.writestr(copy.copy(entry),src.read(entry))
@@ -28,10 +28,10 @@ def build(root,out,commit=None):
             dest.writestr("ScalpRadar/trial/home-release.json",json.dumps({"profile":"HOME_REGIME_TP_V1","sourceCommit":commit},indent=2))
     with zipfile.ZipFile(out) as z:
         names=set(z.namelist())
-        for n in ("ScalpRadar/START-HOME.bat","ScalpRadar/trial/tools/start-home.ps1","ScalpRadar/trial/research/home_runner.py","ScalpRadar/trial/research/home_pattern_lab.py","ScalpRadar/trial/research/home_candle_structure.py"):
+        for n in ("ScalpRadar/START.bat","ScalpRadar/trial/tools/start-home.ps1","ScalpRadar/trial/research/home_runner.py","ScalpRadar/trial/research/home_pattern_lab.py","ScalpRadar/trial/research/home_candle_structure.py"):
             if n not in names:raise RuntimeError("missing "+n)
         if any(".sqlite" in n.lower() for n in names):raise RuntimeError("DB included")
-        if z.read("ScalpRadar/START.bat")!=z.read("ScalpRadar/START-HOME.bat"):raise RuntimeError("HOME start mismatch")
+        if z.read("ScalpRadar/START.bat")!=start:raise RuntimeError("HOME start mismatch")
         if z.testzip():raise RuntimeError("ZIP integrity fail")
     return out
 if __name__=="__main__":

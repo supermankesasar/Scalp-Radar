@@ -59,7 +59,7 @@ def main():
     if port_active():raise RuntimeError('Scanner is still running; migration cancelled.')
     migrate(source,dest)
     print('Migration OK. Active database:',dest,flush=True)
-    print('Original retained. Start START-WINDOWS.bat and verify the displayed database path.',flush=True)
+    print('Original retained. Start the compatible legacy release and verify its database path. The compact START.bat uses a separate database pair.',flush=True)
 
 if __name__=='__main__':
     try:main()

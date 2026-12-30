@@ -1,3 +1,5 @@
+LEGACY OFFICE RESEARCH INSTRUCTIONS (historical). For normal Windows operation use START.bat and README.md.
+
 SUPERSEDED: use START.bat and README-START.txt for the one-root D:\ScalpRadar distribution.
 
 SCALP RADAR OFFICE RESEARCH — 21 Dec 2026

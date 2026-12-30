@@ -1,6 +1,6 @@
 # Scalp Radar
 
-Satu scanner Binance USDⓈ-M. Launcher HOME dan OFFICE memakai **R8 Signal Engine**. Tab **Experimental** memakai candle dari scanner yang sama dan tidak membuat transaksi atau sinyal produksi. Pada profil Fresh, skor dan hasilnya tersimpan terpisah dari data pasar.
+Satu scanner Binance USDⓈ-M. Launcher Windows **START.bat** memakai profil compact dengan **R8 Signal Engine**. Tab **Experimental** memakai candle dari scanner yang sama dan tidak membuat transaksi atau sinyal produksi. Pada profil Fresh, skor dan hasilnya tersimpan terpisah dari data pasar.
 
 [Ubah formula](formulas.json) · [Panduan Windows](docs/README-START.txt) · [Persiapan VPS](docs/VPS.md) · [Handoff](docs/knowledge/CURRENT_HANDOFF.md) · [Audit dan hasil riset](docs/audit/README.md)
 
@@ -21,7 +21,7 @@ Satu scanner Binance USDⓈ-M. Launcher HOME dan OFFICE memakai **R8 Signal Engi
 
 ## Mulai dari nol (Fresh)
 
-Gunakan **START-FRESH.bat** di instalasi `D:\ScalpRadar` setelah scanner lama dihentikan. Launcher lama tetap tersedia; Fresh membuat pasangan database baru di `database/fresh/`, bukan mengosongkan database lama. VPS menggunakan profil yang sama, lihat [panduan VPS](docs/VPS.md).
+Gunakan **START.bat** di `D:\ScalpRadar` setelah scanner lama dihentikan. Ini satu-satunya launcher normal Windows. Profil compact membuat pasangan database langsung di `database/` jika direktori kosong, atau membuka pasangan yang sudah valid. Jika ada database legacy atau pasangan lama di `database/fresh/`, jangan menimpa data; pindahkan/migrasikan secara terpisah setelah verifikasi. VPS menggunakan profil compact yang sama, lihat [panduan VPS](docs/VPS.md).
 
 | Database | Isi |
 |---|---|
@@ -35,7 +35,7 @@ Rumus Experimental tetap 3+3. Di `formulas.json`, bagian `evaluation` terpisah d
 Riwayat ringkas dapat dibaca di [API history](http://127.0.0.1:8765/api/experimental/history). Untuk ekspor CSV dari direktori kode, gunakan interpreter runtime:
 
 ```text
-python -m scanner.screening_history /path/to/database/fresh/signals.sqlite3 scores.csv
+python -m scanner.screening_history /path/to/database/signals.sqlite3 scores.csv
 ```
 
 Simpan konfigurasi formula eksternal bila perlu. Fresh memakai pembaruan kode **paket lengkap/Git**, bukan patch OFFICE lama. Jangan arahkan profil Fresh ke database legacy. Database hasil dapat tumbuh cepat jika semua koin diberi skor setiap menit; pantau disk dan ekspor sebelum memilih kebijakan retensi terpisah.
@@ -78,7 +78,7 @@ R8 Research Engine belum tervalidasi penuh untuk penggunaan sebagai filter live.
 
 ## Windows
 
-Untuk instalasi tiga folder di `D:\ScalpRadar`, pertahankan `main`, `trial` dan `database`. Gunakan launcher instalasi yang sudah ada. Jangan menimpa folder aktif dengan ZIP source. Lihat [tata letak](docs/knowledge/THREE_FOLDER_LAYOUT_2026-12-21.md) dan [prosedur OFFICE](docs/knowledge/OFFICE_20261225.md).
+Untuk checkout Git langsung di `D:\ScalpRadar`, jalankan START.bat. Paket tiga folder juga memakai satu START.bat. Jangan menimpa folder aktif dengan ZIP atau mencampurkan database legacy. Prosedur historis HOME/OFFICE tersimpan di docs/knowledge.
 
 ## Referensi replay historis
 

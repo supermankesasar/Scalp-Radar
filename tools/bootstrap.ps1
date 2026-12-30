@@ -63,7 +63,7 @@ if (!$ok) {
     Invoke-Checked $python @('-m','pip','install','--no-cache-dir','-r',(Join-Path $code 'requirements-unified.txt'))
 }
 if ($Mode -eq 'Fresh') {
-    Invoke-Checked $python @('-u','-m','tools.start_fresh',(Join-Path $root 'database\fresh'))
+    Invoke-Checked $python @('-u','-m','tools.start_fresh',(Join-Path $root 'database'))
     exit
 }
 $argsList=@('-u','-m','research.unified_runner')

@@ -27,7 +27,7 @@ def run(hours, poweroff):
             raise RuntimeError('Port 8765 occupied. Stop the existing scanner first.')
     import websockets
     if websockets.__version__ != '15.0.1':
-        raise RuntimeError('Run START-WINDOWS.bat to install the required dependency first.')
+        raise RuntimeError('Install dependencies from requirements-unified.txt first.')
     env = dict(os.environ)
     for key in ('OVERNIGHT', 'BACKGROUND', 'WEBSOCKET', 'R10', 'R11',
                 'R111', 'R112', 'R12', 'R12_SPOT', 'PRESERVE_HISTORY'):
