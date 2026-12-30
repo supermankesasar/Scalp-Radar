@@ -1167,3 +1167,36 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   }
   refreshOffice();
 })();
+
+async function refreshUsdt(){
+ const panel=$('usdtQuotes');
+ if(!panel)return;
+ if(!document.hidden && panel.getClientRects().length){
+  let markets;
+  try{
+   const response=await fetch('/api/usdt',{signal:AbortSignal.timeout(9000)});
+   if(response.ok)markets=(await response.json()).markets;
+  }catch{}
+  for(const key of ['IDR','USD']){
+   const feed=markets?.[key], section=$('usdt'+key), status=section.querySelector('small');
+   if(!feed){status.textContent='Offline · dashboard tidak terhubung';status.className='down';continue}
+   const points=feed.points, prices=points.map(p=>p[1]);
+   const delta=feed.changePct, start=points[0]?.[0], span=feed.at-start;
+   section.querySelector('strong').textContent=key==='IDR'?feed.price?.toLocaleString('id-ID')??'—':nm(feed.price,5);
+   const line=section.querySelector('svg'), change=section.querySelector('b');
+   change.className=dir(delta);change.textContent=pc(delta,3);
+   const lo=Math.min(...prices), range=Math.max(...prices)-lo;
+   const path=points.map(([t,p],i)=>[span?100*(t-start)/span:100*i/(points.length-1),range?22-20*(p-lo)/range:12].join(','));
+   line.setAttribute('class',dir(delta));
+   line.querySelector('polyline').setAttribute('points',points.length>1?path.join(' '):'');
+   const stamp=feed.at?new Date(feed.at).toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta'})+' WIB':'';
+   const flag={FRESH:'Segar',STALE:'Kedaluwarsa',OFFLINE:'Offline'}[feed.status];
+   const duration=span>=60000?Math.round(span/60000)+' mnt':Math.round(span/1000)+' dtk';
+   status.textContent=[feed.source,flag,stamp,points.length>1?duration:''].filter(Boolean).join(' · ');
+   status.title=feed.error||[tm(start),tm(feed.at)].join(' – ');
+   status.className=feed.status==='FRESH'?'':'down';
+  }
+ }
+ setTimeout(refreshUsdt,60000);
+}
+refreshUsdt();

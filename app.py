@@ -1012,6 +1012,63 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
     }
 
 
+USDT_MARKETS = {
+    "IDR": ("Indodax", "https://indodax.com/api/trades/usdtidr"),
+    "USD": ("Coinbase", "https://api.exchange.coinbase.com/products/USDT-USD/trades?limit=100"),
+}
+USDT_CACHE = {}
+USDT_LOCK = threading.Lock()
+
+
+def usdt_trades(currency):
+    from datetime import datetime
+    _, endpoint = USDT_MARKETS[currency]
+    with urlopen(Request(endpoint, headers={"User-Agent": "ScalpRadar/0.5"}), timeout=4) as response:
+        trades = json.load(response)
+    if not isinstance(trades, list) or not trades:
+        raise ValueError("empty feed")
+    points = []
+    for trade in trades[:100]:
+        if currency == "IDR":
+            stamp, sequence = int(trade["date"])*1000, int(trade["tid"])
+        else:
+            stamp = int(datetime.fromisoformat(trade["time"].replace("Z", "+00:00")).timestamp()*1000)
+            sequence = int(trade["trade_id"])
+        price = float(trade["price"])
+        if not math.isfinite(price) or price <= 0 or not 0 < stamp <= time.time()*1000:
+            raise ValueError("invalid trade")
+        points.append((stamp, sequence, price))
+    return [[stamp, price] for stamp, _, price in sorted(points)]
+
+
+def usdt_tracker():
+    # Demand only. One shared refresh for all dashboards, no background collector.
+    with USDT_LOCK:
+        if time.monotonic() >= USDT_CACHE.get("next", 0):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = {k: pool.submit(usdt_trades, k) for k in USDT_MARKETS}
+                for key, future in pending.items():
+                    try:
+                        points = future.result()
+                        previous = USDT_CACHE.get(key, {}).get("points")
+                        if previous and points[-1][0] < previous[-1][0]:
+                            raise ValueError("older feed")
+                        USDT_CACHE[key] = dict(points=points, error=None)
+                    except Exception as exc:
+                        USDT_CACHE.setdefault(key, {"points": []})["error"] = type(exc).__name__
+            USDT_CACHE["next"] = time.monotonic() + 60
+        now = int(time.time()*1000)
+        markets = {}
+        for key, (source, _) in USDT_MARKETS.items():
+            feed = USDT_CACHE[key]
+            points = feed["points"]
+            stamp, price = points[-1] if points else (None, None)
+            change = (price / points[0][1] - 1)*100 if len(points) > 1 else None
+            status = "OFFLINE" if feed["error"] else "FRESH" if 0 <= now-stamp <= 180000 else "STALE"
+            markets[key] = dict(feed, source=source, status=status, at=stamp, price=price, changePct=change)
+        return dict(asOf=now, markets=markets)
+
+
 class Handler(BaseHTTPRequestHandler):
     def _reply(self, code, content, ctype):
         self.send_response(code)
@@ -1110,6 +1167,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(200, json.dumps(HISTORY.summary() if HISTORY is not None else {'enabled':False}, allow_nan=False).encode(), 'application/json; charset=utf-8')
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
+        elif route.path == '/api/usdt':
+            self._reply(200, json.dumps(usdt_tracker(), allow_nan=False).encode(), 'application/json')
         elif route.path == '/api/events':
             if parse_qs(route.query).get('preset') == ['experimental']:
                 events = EXPERIMENTAL.get('history', [])
