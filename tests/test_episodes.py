@@ -102,7 +102,8 @@ class Episodes(unittest.TestCase):
                 snap = snapshot(at-1)
                 ref = snap["profile"] = profile()
                 x = dict(setup(),cutoff=at-1,quoteAt=at)
-                snap["rows"][0].update(features=x,gate=ep.select(x,ref,at))
+                snap["rows"][0].update(features=x,gate=ep.select(x,ref,at),pct60m=1)
+                snap["rows"][0]["mtfScore"]["average"] = 68
                 h.record(snap,at)
             self.assertEqual(len(snap["episodes"]),1)
             event = snap["episodes"][0]
@@ -119,3 +120,8 @@ class Episodes(unittest.TestCase):
                 self.assertEqual(r["state"],"TARGET")
                 self.assertIsNotNone(r["continuation"])
                 self.assertIsNone(r["next_check"])
+            data = ep.panel(h,r["revision"],T+61*MINUTE,ref)
+            self.assertEqual(data["states"],{"TARGET":1})
+            self.assertEqual(data["regimes"]["UP"]["large"],1)
+            self.assertEqual(data["grid"]["detected"],1)
+            self.assertEqual(data["episodes"][0]["result"]["hitMinute"],25)

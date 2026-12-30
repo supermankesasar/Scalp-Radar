@@ -256,7 +256,9 @@ def dashboard_rows(market, snapshot, now):
             top.append(dict(symbol=s, episode=latest[s], mtfScore=mtf, direction=mtf["direction"],
                             candidate=True, status="PENDING", setupActive=True, lastSeen=scored[s]["lastSeen"],
                             startedAt=e["decision"], lastScore=mtf["average"], final=mtf["average"],
-                            filterId=mtf["version"], lastPrice=price, baselinePrice=out["entry"]))
+                            filterId=mtf["version"], lastPrice=price, baselinePrice=out["entry"],
+                            triggerPct=plan["target"],stopPct=plan["stop"],
+                            currentMarketPct=100*(price/out["entry"]-1)))
         top.sort(key=lambda r: (-abs(r["final"]-50),r["symbol"]))
         for e in top:
             events.setdefault(e["symbol"], []).append(e)

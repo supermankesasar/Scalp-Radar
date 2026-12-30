@@ -1188,6 +1188,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(200, json.dumps(HISTORY.summary() if HISTORY is not None else {'enabled':False}, allow_nan=False).encode(), 'application/json; charset=utf-8')
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
+        elif route.path == '/api/entry-data':
+            preset = parse_qs(route.query).get("preset",["futures"])[0]
+            snapshot_data = EXPERIMENTAL if preset == "experimental" else FUTURES_SCORE
+            payload = {"enabled": False}
+            if COMPACT and SCREEN_HISTORY and "formula" in snapshot_data:
+                from scanner.episodes import panel
+                from scanner.screening_history import evaluation_revision
+                rev = evaluation_revision(snapshot_data["formula"])
+                payload = panel(SCREEN_HISTORY,rev,int(time.time()*1000),snapshot_data.get("profile"))
+            self._reply(200,json.dumps(payload,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/usdt':
             self._reply(200, json.dumps(usdt_tracker(), allow_nan=False).encode(), 'application/json')
         elif route.path == '/api/events':

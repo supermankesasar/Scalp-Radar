@@ -25,6 +25,11 @@ function signalQuality(event,row,{present=true,now=Date.now(),connected=scanConn
  const quoteFresh=isQuoteFresh(row,now),sign=event?.direction==='UP'?1:event?.direction==='DOWN'?-1:0;
  const drift=quoteFresh&&sign&&Number.isFinite(event?.baselinePrice)&&event.baselinePrice>0?100*(row.livePrice/event.baselinePrice-1)*sign:null;
  const reasons=[];
+ if(event?.episode){
+  const expired=now>=event.episode.expiresAt;
+  const fresh=!expired&&present&&connected&&!row?.stale&&quoteAge!==null&&quoteAge<=10000&&seen!==null&&seen<=90000&&event.episode.freshness==='FRESH';
+  return {code:expired?'EXPIRED':fresh?'FRESH':'STALE',group:fresh?'FRESH':'STALE',label:expired?'EXPIRED · JANGAN KEJAR':fresh?'RISET · FRESH':'TIDAK AKTIF',age,seen,quoteAge,candleAge,drift,reasons:[expired?'Batas entry 15 menit terlewati':'Simulasi berdasarkan harga acuan']};
+ }
  if(event?.candidate){
   const fresh=connected&&!row?.stale&&seen!==null&&seen<=90000&&quoteFresh;
   return {code:fresh?'FRESH':'STALE',group:fresh?'FRESH':'STALE',label:fresh?'BIAS FRESH':'DATA USANG',age,seen,quoteAge,candleAge,drift:null,reasons:['Skor arah 3+3, bukan entry tervalidasi']};
@@ -433,8 +438,8 @@ let liveSource=null,liveAt=0;
 function renderTop(signals,source,at){
  const box=$('topLiveCards'),status=$('topLiveStatus');if(!box||!status)return;
  topSnapshot={signals,source,at};box.replaceChildren();status.textContent=source+' · '+tm(at)+' WIB';
- const list=(signals||[]).filter(e=>e.status==='PENDING'&&e.setupActive&&Number.isFinite(e.lastSeen)&&Date.now()-e.lastSeen<=8*60000&&e.lastSeen<=Date.now()).slice(0,3);
- if(!list.length){box.append(el('p','Tidak ada sinyal aktif segar.','tiny'));return}
+ const list=(signals||[]).filter(e=>!e.episode||signalQuality(e,state?.rows?.find(r=>r.symbol===e.symbol)).group==='FRESH').filter(e=>e.status==='PENDING'&&e.setupActive&&Number.isFinite(e.lastSeen)&&Date.now()-e.lastSeen<=8*60000&&e.lastSeen<=Date.now()).slice(0,3);
+ if(!list.length){box.append(el('p',state?.engine==='3+3'?'WAIT · Belum ada entry riset yang layak dan segar.':'Tidak ada sinyal aktif segar.','tiny'));return}
  for(const e of list){
   const up=e.direction==='UP',r=(state?.rows||[]).find(x=>x.symbol===e.symbol),q=signalQuality(e,r),elite=q.group==='FRESH'&&Number.isFinite(e.lastScore)&&e.lastScore>=90&&e.lastScore<=100,card=el('button',undefined,'live-card '+(up?'rise':'fall')+' status-'+q.group.toLowerCase()+(elite?' elite-card':''));
   card.type='button';card.setAttribute('aria-label','Lihat detail '+e.symbol+' - '+(up?'Potensi naik':'Potensi turun'));card.title='Harga sinyal '+px(e.baselinePrice)+' · Harga terakhir '+px(e.lastPrice)+' · Klik untuk detail transaksi dan chart.';
@@ -450,11 +455,15 @@ function renderTop(signals,source,at){
   const body=el('span',undefined,'live-card-body');
   const scoreMetric=el('span',undefined,'live-metric');scoreMetric.append(el('span','Skor','live-label'),scoreBadge(Math.round(e.lastScore*100)/100,q));body.append(scoreMetric,quoteSpark(e.symbol),metric('Gerak sejak sinyal',pc(e.currentMarketPct),'live-change '+dir(e.currentMarketPct)));
   const prices=el('span',undefined,'live-prices');
-  prices.append(metric(e.candidate?'Harga acuan belum ada':'Harga sinyal',px(e.baselinePrice)),metric('Harga terakhir',px(e.lastPrice)));
+  prices.append(metric(e.candidate&&!e.episode?'Harga acuan belum ada':'Harga sinyal',px(e.baselinePrice)),metric('Harga terakhir',px(e.lastPrice)));
   const foot=el('span',undefined,'live-card-foot');
   foot.append(freshnessBadge(q),el('span','Umur '+ageText(q.age),'tiny'));foot.title=(e.filterId||'Heuristik')+' · '+qualityTitle(q);
-  const mtf=readMtfScore(e),mtfBox=el('span',undefined,'mtf-top');mtfBox.append(el('span',mtf?(dashboardPreset==='experimental'?'AVG '+mtfNumber(mtf.average)+' / 100':'MTF '+mtfNumber(mtf.average)+'/100 · skor baru'):'MTF · belum tersedia','mtf-caption'),mtfStrip(e,mtf));
-   card.append(head,body,prices,foot,largeTradeSummary(e.symbol));card.append(mtfBox);box.append(card);
+  const mtf=readMtfScore(e),mtfBox=el('span',undefined,'mtf-top');mtfBox.append(el('span',mtf?((e.episode||dashboardPreset==='experimental')?'AVG '+mtfNumber(mtf.average)+' / 100':'MTF '+mtfNumber(mtf.average)+'/100 · skor baru'):'MTF · belum tersedia','mtf-caption'),mtfStrip(e,mtf));
+   card.append(head,body,prices,foot,largeTradeSummary(e.symbol));
+   if(e.episode&&q.group==='FRESH'&&e.triggerPct>10){
+    card.classList.add('high-potential');card.append(el('span','HIGH POTENTIAL · TP '+pc(e.triggerPct),'potential-tag'));
+   }
+   card.append(mtfBox);box.append(card);
  }
 }
 async function connectLocalEvents(){
@@ -488,9 +497,9 @@ function render(st){
   for(const [id,note] of Object.entries({
     researchNote:'Engine 3+3 · Futures dan Experimental dievaluasi terpisah.',
     engineNote:'Engine 3+3 · skor arah, bukan probabilitas. Harga entry hanya jika tersedia.',
-    categoryNote:'Top 10 bias Potensi tampil; hasil uji target tampil 6 jam · detail & arsip tetap ada',
+    categoryNote:'Potensi menampilkan entry riset segar. Sudah menampilkan target simulasi AVG selama 6 jam.',
     historyNote:'Hasil uji target/stop dari candle 1m asli; bukan profit atau order yang dieksekusi.',
-    methodNote:'Read-only Binance USDⓈ-M. Potensi = bias 3+3, belum gate entry tervalidasi. Sudah Naik/Turun = target uji tercapai sebelum stop dari candle 1m asli. Skor bukan probabilitas.'
+    methodNote:'Binance USDⓈ-M · Skor menunjukkan bias. Entry riset berlaku 15 menit. Lihat Data untuk evaluasi 30 menit.'
   })){if($(id))$(id).textContent=note;}
  }
  if(Date.now()-liveAt>15000||!topSnapshot)renderTop(st.signals,'HTTP snapshot',Date.now());
@@ -528,7 +537,7 @@ function selectDashboard(next){
  $('scanCompact').textContent='Memuat '+(next==='experimental'?'Experimental':'Futures')+'…';
  $('scanCompactTime').textContent='';
  $('engineNote').textContent='';
- $('topTitle').textContent=next==='experimental'?'Top 3 bias':'Top 3 sinyal aktif';
+ $('topTitle').textContent=next==='experimental'?'Top 3 entry riset':'Top 3 sinyal aktif';
  $('countNote').textContent='';
  scanError(null);countPanels([]);categorySwitch('ALL',false);
  if(next==='experimental')renderFormula({});
@@ -639,7 +648,7 @@ function recordedPlan(e){
  if(![tp,sl].every(v=>Number.isFinite(v)&&v>0))return null;
  return {entry,tp,sl,riskPct,rewardPct,rr:rewardPct/riskPct,side:sign===1?'LONG':'SHORT',outside:false,recorded:true};
 }
-function chartPlan(d){return state?.engine==='3+3'?(inspection?.event?.candidate?null:recordedPlan(inspection?.event)):overlayKind==='event'?recordedPlan(inspection?.event):detailPlan(d)}
+function chartPlan(d){return state?.engine==='3+3'?(inspection?.event?.candidate&&!inspection?.event?.episode?null:recordedPlan(inspection?.event)):overlayKind==='event'?recordedPlan(inspection?.event):detailPlan(d)}
 function levelPrice(v){return Number.isFinite(v)?v.toLocaleString('en-US',{maximumSignificantDigits:10,useGrouping:false}):'-'}
 function levelDigits(value){
  const [base,exp='0']=String(value).toLowerCase().split('e');
@@ -701,7 +710,7 @@ function renderZones(zones,tf,latest){
    cell.append(el('b',label,cls));
    if(zone){
     cell.append(el('span',levelPrice(zone.price)),el('small',pc(zone.distancePct)+' · '+zone.strength+' pivot'),
-     el('small',zone.frames.join(' / ')));
+     el('small',zone.frames.join(' / ')+(zone.confirmedAt?' · '+tm(zone.confirmedAt):'')));
     levels.push({label,cls,price:zone.price});
    }else cell.append(el('span','—'));
    list.append(cell);
@@ -983,7 +992,17 @@ function renderEventSummary(row){
  if(e){const label=el('span',engineFilterLabel(e.filterId),'tiny');if(e.filterId)label.title=e.filterId;head.append(label);}
  box.append(head);
  if(e){const meta=el('div',undefined,'freshness-meta');meta.append(freshnessBadge(q),el('span','Umur '+ageText(q.age)+' · Quote '+ageText(q.quoteAge)+' · Close '+ageText(q.candleAge)));box.append(meta);if(q.group!=='FRESH')box.append(el('p',q.reasons.join(' · '),'freshness-info'));}
- if(!e){box.append(el('p',state?.engine==='3+3'?'Pantauan skor; belum ada sinyal entry terverifikasi.':'Tidak ada event dipilih. Analisis snapshot terpisah dari R8 Signal Engine.','detail-help'))}
+ const episode=e?.episode||(!e&&row?.episode);
+ if(episode){
+  const p=episode.plan,o=episode.result,expired=Date.now()>=episode.expiresAt;
+  box.append(el('p','Snapshot riset · '+tm(episode.decision)+' WIB · '+episode.state+' · '+(expired?'EXPIRED · JANGAN KEJAR':episode.freshness),'detail-help'));
+  box.append(el('p','Entry '+px(o.entry)+' · TP '+px(o.tp)+' ('+pc(p.target)+') · SL '+px(o.sl)+' ('+pc(-p.stop)+')','detail-help'));
+  if(Number.isFinite(p.risk90))box.append(el('p','MAE P90 '+pc(-p.risk90)+' · Wick P90 '+pc(p.wick90)+' · n '+p.n+' / '+p.blocks+' blok. Risiko dapat melampaui P90.','detail-help'));
+  if(p.range)box.append(el('p','Rentang estimasi antarblok '+pc(p.range[0])+' hingga '+pc(p.range[1])+(p.obstacle?' · Ada zona sebelum target':''),'detail-help'));
+  if(p.sr)box.append(el('p','Zona saat keputusan · S1 '+px(p.sr.support[0]?.price)+' · R1 '+px(p.sr.resistance[0]?.price),'detail-help'));
+ }else if(!e&&row?.gate?.reasons?.length){
+  box.append(el('p','WAIT · '+row.gate.reasons.map(k=>gateLabels[k]||k).join(' · '),'detail-help'));
+ }else if(!e){box.append(el('p',state?.engine==='3+3'?'Pantauan skor. Belum ada sinyal entry terverifikasi.':'Tidak ada event dipilih. Analisis snapshot terpisah dari R8 Signal Engine.','detail-help'))}
  else if(e.candidate){box.append(el('p','Bias skor 3+3, bukan entry. Entry, TP dan SL belum tersedia untuk sinyal ini.','detail-help'))}
  else{
   if(plan){
@@ -1016,7 +1035,7 @@ function renderScore(row){
  const breakdown=side?row?.r08Breakdown?.[side]:null;
  if(state?.engine==='3+3'){
   const model=inspection.event?.candidate?inspection.event:row;
-  box.append(el('b',inspection.event?.evaluation?'Skor terkini · terpisah dari hasil historis':'Engine 3+3 · rincian skor'),mtfInspector(model));return;
+  box.append(el('b',inspection.event?.episode?'Skor saat keputusan · 3+3':inspection.event?.evaluation?'Skor terkini · terpisah dari hasil historis':'Engine 3+3 · rincian skor'),mtfInspector(model));return;
  }
  const head=el('div',undefined,'inspector-meta');head.append(el('b','R8 Signal Engine · skor terbaru'));
  if(breakdown&&Number.isFinite(breakdown.core)&&Object.keys(breakdown.points||{}).length)head.append(el('strong',nm(breakdown.core,0)+' / 100','score'));
@@ -1200,3 +1219,56 @@ async function refreshUsdt(){
  setTimeout(refreshUsdt,60000);
 }
 refreshUsdt();
+
+const gateLabels={NEUTRAL:'Netral',MIXED_TF:'TF berlawanan',STALE_CANDLE:'Candle usang',STALE_QUOTE:'Quote usang',NO_PROFILE:'Belum dikalibrasi',COUNTER_MOVE:'Melawan momentum',NO_HISTORY:'Sampel terbatas',BELOW_3:'Estimasi di bawah 3%',NO_RISK_SAMPLE:'Sampel risiko terbatas',WIDE_STOP:'Stop terlalu lebar',TARGET_RANGE:'Target di luar batas',VOLUME:'Volume rendah',MOMENTUM:'Momentum lemah',STRENGTH:'Bias lemah',ATR:'Volatilitas rendah'};
+let dataRequest=0;
+async function loadEntryData(){
+ const id=++dataRequest, preset=$('entryPreset').value, info=$('entryInfo');
+ const performance=$('entryPerformance'),missed=$('entryMissed'),regime=$('entryRegime'),history=$('entryHistory');
+ const boxes=[performance,missed,regime,history];
+ for(const box of boxes)box.replaceChildren();
+ info.textContent='Memuat hasil riset…';
+ const note=(box,t)=>box.append(el('p',t,'tiny'));
+ function line(box,label,value){
+  const item=el('div',undefined,'entry-line');item.append(el('span',label),el('b',value));box.append(item);
+ }
+ try{
+  const response=await fetch('/api/entry-data?preset='+preset);
+  if(!response.ok)throw Error();
+  const d=await response.json();
+  if(id!==dataRequest)return;
+  if(!d.enabled){info.textContent='Menunggu ledger 3+3 untuk preset ini.';return}
+  info.textContent=[tm(d.asOf)+' WIB',d.revision,d.policy,d.calibrated?'Simulasi riset':'WAIT · profil seleksi belum diaktifkan'].join(' · ');
+  const g=d.grid, n=Object.values(d.states).reduce((a,b)=>a+b,0);
+  line(performance,'Episode riset',n);
+  for(const key of ['TARGET','STOP','TIMEOUT','AMBIGUOUS','PENDING','UNOBSERVED'])line(performance,key,d.states[key]||0);
+  note(performance,'Sentuhan pertama hingga 30 menit. Timeout tidak menentukan untung atau rugi.');
+  line(missed,'Jendela lengkap',g.total||0);
+  line(missed,'Pending / tanpa data',(g.PENDING||0)+' / '+(g.UNOBSERVED||0));
+  line(missed,'Lolos seleksi',g.eligible||0);
+  line(missed,'Gerak ≥3%',g.large||0);
+  line(missed,'Terdeteksi searah',g.detected||0);
+  line(missed,'Terlewat',(g.large||0)-(g.detected||0));
+  note(missed,'Grid 30 menit per koin. Gerak dihitung dari ekstrem harga, termasuk setelah stop.');
+  const reject=el('details');reject.append(el('summary','Alasan ditolak'));
+  for(const [key,n] of Object.entries(d.reasons).sort((a,b)=>b[1]-a[1]))line(reject,gateLabels[key]||key,n);
+  note(reject,'Seluruh keputusan grid, termasuk yang masih pending. Satu kandidat bisa punya beberapa alasan.');
+  missed.append(reject);
+  for(const [label,key] of [['Naik','UP'],['Turun','DOWN'],['Datar','FLAT']]){
+   const v=d.regimes[key];
+   line(regime,label,v?v.detected+' / '+v.large+' · n '+v.total:'—');
+  }
+  note(regime,'Deteksi searah / gerak ≥3% · n jendela lengkap. Tren tiap koin mengikuti perubahan satu jam saat keputusan.');
+  if(!d.episodes.length)note(history,'Belum ada episode untuk periode dan profil ini.');
+  else note(history,'Maksimal 100 episode terbaru. Pilih baris untuk melihat checkpoint dan kelanjutan intraday.');
+  for(const e of d.episodes){
+   const detail=el('details'), out=e.result;
+   detail.append(el('summary',[tm(e.decision)+' WIB',e.symbol,e.side==='UP'?'LONG':'SHORT','AVG '+nm(e.score),e.state,d.asOf>=e.expiresAt?'EXPIRED · Jangan kejar':''].filter(Boolean).join(' · ')));
+   note(detail,'Entry '+px(out.entry)+' · TP '+px(out.tp)+' ('+pc(e.target)+') · SL '+px(out.sl)+' ('+pc(-e.stop)+')');
+   for(const [t,c] of Object.entries(out.checkpoints||{}))line(detail,t+' menit',c.state+' · close '+pc(c.closePct)+' · MAE '+pc(c.mae));
+   if(out.hitMinute)note(detail,'Sentuhan pertama di menit '+out.hitMinute+(out.recoveryMinute?' · TP setelah stop di menit '+out.recoveryMinute:''));
+   if(e.continuation)note(detail,'Intraday 60m dari entry · '+e.continuation.state+' · close '+pc(e.continuation.closePct));
+   history.append(detail);
+  }
+ }catch{if(id===dataRequest)info.textContent='Data tidak tersedia. Periksa koneksi lalu perbarui.'}
+}

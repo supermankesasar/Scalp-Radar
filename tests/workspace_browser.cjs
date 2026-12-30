@@ -44,6 +44,7 @@ const zones={scalping:{reference:100,quote:true,support:[{...zone,price:99,dista
    else if(p==='/api/movement/held')body={...moves,minutes:Number(u.searchParams.get('minutes'))};
    else if(p==='/api/movement')body={enabled:true,covered1m:500,covered5m:500,universe:520,moves:[{symbol:'AVAXUSDT',at:now,pct1m:.9,pct5m:2.2}]};
    else if(p==='/api/events')body={events:[]};
+   else if(p==='/api/entry-data')body={enabled:true,policy:'test',revision:u.searchParams.get('preset'),asOf:now,grid:{total:6,large:3,detected:1},episodes:[],states:{},regimes:{},reasons:{}};
    return route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.goto('http://scalp.test/');
@@ -120,6 +121,21 @@ const zones={scalping:{reference:100,quote:true,support:[{...zone,price:99,dista
   assert.match(await page.locator('#rows').innerText(),/Menunggu data/);
   assert.equal(await page.locator('#tabs [data-category]').count(),4);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'Experimental overflows at '+width);
+  await page.evaluate(()=>{
+    const d=Date.now(),e=state.signals[0],row=state.rows.find(r=>r.symbol===e.symbol);
+    row.quoteAt=d-100;scanResponseAt=d;scannerOnline=true;
+    e.episode={expiresAt:d+100000,freshness:'FRESH',plan:{target:11,stop:2},result:{entry:100,tp:111,sl:98}};
+    e.triggerPct=11;renderTop([e],'fixture',d);
+  });
+  assert.equal(await page.locator('#topLiveCards .high-potential').count(),1);
+  await page.evaluate(()=>{const e=state.signals[0];e.episode.expiresAt=Date.now()-1;renderTop([e],'fixture',Date.now())});
+  assert.equal(await page.locator('#topLiveCards .high-potential').count(),0);
+  await page.locator('#navData').click();
+  await page.locator('#entryMissed .entry-line').first().waitFor({timeout:3000});
+  assert.match(await page.locator('#entryMissed').innerText(),/Terlewat\s+2/);
+  await page.locator('#entryPreset').selectOption('experimental');
+  await page.locator('#entryInfo').filter({hasText:'experimental'}).waitFor({timeout:3000});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'Data overflows at '+width);
   await page.locator('#navFutures').click();
   assert.equal(await page.locator('#scalpingPanel').isVisible(),true);
   assert.equal(await page.locator('#experimentalPanel').isVisible(),false);

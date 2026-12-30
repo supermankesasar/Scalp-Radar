@@ -1,5 +1,5 @@
 """Shadow entry research. No orders, live weights, network or automatic promotion."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 import math
@@ -186,10 +186,14 @@ CREATE INDEX IF NOT EXISTS window_due ON entry_windows(entry_at) WHERE state='PE
 """
 
 
+def profile_id(profile):
+    return POLICY + "-" + hashlib.sha256(encode(profile).encode()).hexdigest()[:12]
+
+
 def record(db, revision, snapshot, decision, entry):
     profile = snapshot.get("profile")
     body = encode(profile)
-    key = POLICY + "-" + hashlib.sha256(body.encode()).hexdigest()[:12]
+    key = profile_id(profile)
     db.execute("INSERT OR IGNORE INTO entry_profiles VALUES(?,?,?)", (key, POLICY, body))
     latch = {r["symbol"]: r for r in db.execute("SELECT * FROM entry_latch WHERE revision=?", (revision,))}
     rows = []
@@ -295,3 +299,51 @@ def freshness(e, now, quote):
     if now < e["entryAt"] or not e["result"]:
         return "PENDING"
     return "FRESH"
+
+def panel(history, revision, now, profile):
+    """Bound the expensive OHLC read to the requested six hours, away from the scan loop."""
+    since = now-6*3600000
+    key = profile_id(profile)
+    with history.db() as db:
+        records = db.execute("""SELECT symbol,decision,entry_at,side,state,plan,result,continuation
+                FROM entry_episodes WHERE revision=? AND profile=? AND decision BETWEEN ? AND ?
+                ORDER BY decision DESC""",(revision,key,since,now)).fetchall()
+        grid = db.execute("""SELECT w.state,w.data,r.direction,r.gate,i.change60
+            FROM entry_windows w CROSS JOIN screening_results r CROSS JOIN entry_inputs i
+            WHERE w.entry_at BETWEEN ? AND ? AND r.revision=? AND r.symbol=w.symbol
+            AND r.timeframe='AVG' AND r.candle_time=w.entry_at-60001 AND r.entry_at=w.entry_at
+            AND r.profile=? AND i.symbol=r.symbol AND i.observed_at=r.observed_at""",
+            (since,now,revision,key)).fetchall()
+    lifecycle, states, regimes, reasons = [], Counter(), {}, Counter()
+    for r in records:
+        states[r["state"]] += 1
+        if len(lifecycle) >= 100:
+            continue
+        out = json.loads(r["result"] or "{}")
+        plan = json.loads(r["plan"])
+        lifecycle.append(dict(symbol=r["symbol"], decision=r["decision"], side=r["side"],
+                              expiresAt=r["decision"]+15*MINUTE, entryAt=r["entry_at"], state=r["state"],
+                              score=plan["mtfScore"]["average"], target=plan["target"], stop=plan["stop"],
+                              result=out, continuation=json.loads(r["continuation"] or "null")))
+    counts = Counter()
+    for r in grid:
+        counts[r["state"]] += 1
+        eligible = r["gate"] == "ELIGIBLE"
+        if not eligible:
+            reasons.update(r["gate"].split(","))
+        if r["state"] != "OBSERVED":
+            continue
+        bars = json.loads(r["data"])
+        entry = float(bars[0][0])
+        up = max(float(b[1]) for b in bars) >= entry*1.03-1e-12*entry
+        down = min(float(b[2]) for b in bars) <= entry*.97+1e-12*entry
+        regime = "UP" if r["change60"] > 0 else "DOWN" if r["change60"] < 0 else "FLAT"
+        bucket = regimes.setdefault(regime,Counter())
+        detected = eligible and ((up and r["direction"]=="UP") or (down and r["direction"]=="DOWN"))
+        for group in (counts,bucket):
+            group["total"] += 1
+            group["eligible"] += int(eligible)
+            group["large"] += int(up or down)
+            group["detected"] += int(detected)
+    return dict(enabled=True, revision=revision, policy=key, calibrated=bool(profile), since=since,
+                asOf=now, episodes=lifecycle, states=states, grid=counts, regimes=regimes, reasons=reasons)
