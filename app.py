@@ -912,7 +912,7 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False,
 def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)
     if COMPACT:
-        # Market quotes are context only. All ranking comes from FUTURES_SCORE.
+        # Preserve dashboard contract with current 3+3 observations and actual evaluated outcomes.
         with STREAM.lock:
             quotes = dict(STREAM.quotes)
         rows = []
@@ -925,7 +925,9 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
         observed = scores.get('observedAt', 0)
         ready = sum('mtfScore' in r for r in scores.get('rows', [])) if 0 <= now_ms-observed <= 90000 else 0
         total = state['universe'] or len(rows)
-        return dict(engine='3+3', rows=rows, signals=[], activeSignals=0,
+        from scanner.screening_history import dashboard_rows
+        rows, signals = dashboard_rows(rows, scores, now_ms)
+        return dict(engine='3+3', rows=rows, signals=signals, activeSignals=len(signals), activeLimit=10,
                     running=state['running'], mode=mode, total=total, universe=total,
                     processed=total if observed else 0, successful=ready, cacheSkipped=max(0,total-ready),
                     completedAt=observed or None, startedAt=state['startedAt'],
@@ -1078,7 +1080,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/events':
-            self._reply(200, json.dumps({'events':STORE.audit_events(200)}).encode(), 'application/json')
+            self._reply(200, json.dumps({'events':FUTURES_SCORE.get('history',[]) if COMPACT else STORE.audit_events(200)}).encode(),'application/json')
         elif route.path == '/api/experimental/history':
             try:
                 payload=SCREEN_HISTORY.summary() if SCREEN_HISTORY is not None else {'enabled':False}
@@ -1173,9 +1175,12 @@ def refresh_experimental(now):
     global EXPERIMENTAL, FUTURES_SCORE
     if COMPACT:
         paired = experimental.snapshot_pair(STREAM, now)
+        decision = int(time.time()*1000)
         for key, snapshot in paired.items():
             if SCREEN_HISTORY is not None and 'formula' in snapshot:
-                SCREEN_HISTORY.record(snapshot, int(time.time()*1000))
+                SCREEN_HISTORY.record(snapshot, decision)
+                snapshot['targets'] = SCREEN_HISTORY.recent_events(snapshot['formula'], decision, targets_only=True)
+                snapshot['history'] = SCREEN_HISTORY.recent_events(snapshot['formula'], decision, targets_only=False)
         FUTURES_SCORE, EXPERIMENTAL = paired['futures'], paired['experimental']
         return
     try:

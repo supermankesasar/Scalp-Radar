@@ -118,7 +118,7 @@ class ExperimentalTests(unittest.TestCase):
             stream.seed('A', tf, rows, NOW)
         with patch.object(stream, 'candles', wraps=stream.candles) as read, patch.object(exp,'parse_klines',wraps=exp.parse_klines) as parse, patch.dict(os.environ, {'SCANNER_COMPACT':'1'}):
             views = exp.snapshot_pair(stream, NOW)
-        self.assertEqual(read.call_count, len(exp.FRAMES))
+        self.assertEqual(read.call_count, len(exp.FRAMES)+2) # display-only native 1h/4h context
         self.assertEqual(parse.call_count, len(exp.FRAMES))
         primary, alternate = views['futures'], views['experimental']
         self.assertNotEqual(primary['version'], alternate['version'])
@@ -160,4 +160,6 @@ class ExperimentalTests(unittest.TestCase):
             output=app.read_scanner()
         self.assertEqual(output['engine'],'3+3')
         self.assertEqual(output['successful'],1)
-        self.assertEqual(output['signals'],[])
+        self.assertEqual(len(output['signals']),1)
+        self.assertTrue(output['signals'][0]['candidate'])
+        self.assertNotIn('baselinePrice', output['signals'][0])

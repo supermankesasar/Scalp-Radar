@@ -66,6 +66,15 @@ if ($Mode -eq 'Fresh') {
     Invoke-Checked $python @('-u','-m','tools.start_fresh',(Join-Path $root 'database'))
     exit
 }
+if ($Mode -eq 'Export' -and (Test-Path -LiteralPath (Join-Path $root 'database\market.sqlite3'))) {
+    $db=Join-Path $root 'database\signals.sqlite3'
+    $out=Join-Path $root 'exports'
+    New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $file=Join-Path $out ('ScalpRadar-3plus3-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.zip')
+    Invoke-Checked $python @('-m','scanner.screening_history',$db,$file)
+    Write-Host "Export: $file"
+    exit
+}
 $argsList=@('-u','-m','research.unified_runner')
 if ($Mode -eq 'Export') {$argsList+='--export'}
 if ($Mode -eq 'New') {$argsList+='--new'}

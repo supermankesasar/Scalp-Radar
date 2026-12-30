@@ -97,6 +97,22 @@ class CompactTests(unittest.TestCase):
         with self.history.db() as db:
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='market_observations'").fetchone())
 
+    def test_two_formula_export_and_matched_summary(self):
+        import csv, io, zipfile
+        from scanner.screening_history import export_zip
+        self.history.record(snapshot(version="first"), T+5000)
+        self.history.record(snapshot(version="second"), T+5000)
+        file=self.root/"compare.zip"
+        export_zip(self.store.path,file)
+        with zipfile.ZipFile(file) as z:
+            self.assertIsNone(z.testzip())
+            rows=list(csv.DictReader(io.StringIO(z.read("screening_results.csv").decode())))
+            self.assertEqual({r["formula"] for r in rows},{"first","second"})
+            self.assertEqual(len(rows),8)
+            pairs=list(csv.DictReader(io.StringIO(z.read("matched_summary.csv").decode())))
+            self.assertEqual(sum(int(r["matched_count"]) for r in pairs),4)
+        self.assertEqual(len(self.history.recent_events(snapshot(version="first")["formula"],T+6000,targets_only=True)),0)
+
     def test_fresh_start_no_legacy_rewrite(self):
         before = (self.root/"signals.sqlite3").read_bytes()
         folder=self.root/"fresh"

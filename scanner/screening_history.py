@@ -50,6 +50,47 @@ def evaluate(bars, entered, side, horizon, target, stop):
     return result, entry, float(rows[-1][4]), ret(rows[-1][4]), best, worst
 
 
+def evaluation_revision(formula):
+    encoded = json.dumps(formula["evaluation"], sort_keys=True, separators=(",", ":"))
+    return formula["version"] + "-" + SCORING_REVISION + "-" + hashlib.sha256(encoded.encode()).hexdigest()[:10]
+
+
+def dashboard_rows(market, snapshot, now):
+    """Use the original dashboard contract without inventing entry/price/outcome."""
+    fresh = 0 <= now-snapshot.get("observedAt", 0) <= 90000
+    scored = {r["symbol"]: r for r in snapshot.get("rows", []) if fresh and "mtfScore" in r}
+    ranked = sorted((r for r in scored.values() if r["direction"] != "NEUTRAL"),
+                    key=lambda r: (-abs(r["final"]-50), r["symbol"]))[:10]
+    quotes = {r["symbol"]: r for r in market}
+    events = {}
+    top = []
+    for r in ranked:
+        if r["symbol"] not in quotes:
+            continue
+        e = dict(r, candidate=True, status="PENDING", setupActive=True,
+                 startedAt=r["lastSeen"], lastScore=r["final"], filterId=snapshot.get("version"),
+                 lastPrice=quotes[r["symbol"]].get("livePrice"))
+        top.append(e)
+        events.setdefault(r["symbol"], []).append(e)
+    for e in snapshot.get("targets", []):
+        if 0 <= now-e["lastSeen"] <= 6*3600000:
+            events.setdefault(e["symbol"], []).append(e)
+    result = []
+    for m in market:
+        r = scored.get(m["symbol"])
+        journeys = events.get(m["symbol"], [])
+        categories = list(dict.fromkeys(("POTENSI_" if e["status"] == "PENDING" else "SUDAH_") +
+                                        ("NAIK" if e["direction"]=="UP" else "TURUN") for e in journeys))
+        result.append(dict(m, **(dict(score=r["final"], final=r["final"], mtfScore=r["mtfScore"],
+                                     direction=r["direction"], lastSeen=r["lastSeen"],
+                                     pct15m=r.get("pct15m"), pct60m=r.get("pct60m"), relVolume5m=r.get("relVolume5m"),
+                                     trend1h=r.get("trend1h"), trend4h=r.get("trend4h"),
+                                     lastClosed5m=r["mtfScore"]["frames"]["5m"]["closeTime"]) if r else {}),
+                           journeys=journeys, categories=categories,
+                           category=categories[0] if categories else "NETRAL"))
+    return result, top
+
+
 class ScreeningHistory:
     def __init__(self, path, lock):
         self.path = Path(path)
@@ -72,6 +113,7 @@ class ScreeningHistory:
                 CREATE INDEX IF NOT EXISTS screening_pending ON screening_results(due_at)
                     WHERE state='PENDING';
                 CREATE INDEX IF NOT EXISTS screening_report ON screening_results(revision,timeframe,state);
+                CREATE INDEX IF NOT EXISTS screening_recent ON screening_results(revision,timeframe,observed_at);
             """)
 
     @contextmanager
@@ -92,7 +134,7 @@ class ScreeningHistory:
         formula = snapshot["formula"]
         p = formula["evaluation"]
         encoded = json.dumps(p, sort_keys=True, separators=(",", ":"))
-        revision = formula["version"] + "-" + SCORING_REVISION + "-" + hashlib.sha256(encoded.encode()).hexdigest()[:10]
+        revision = evaluation_revision(formula)
         # Entry is the first full minute beginning strictly after the real score decision.
         entry_at = (decision // MINUTE + 1) * MINUTE
         records = []
@@ -165,6 +207,32 @@ class ScreeningHistory:
             updates.append((*out, now, r["revision"], symbol, r["timeframe"], r["candle_time"]))
         return updates
 
+    def recent_events(self, formula, now, *, targets_only):
+        with self.db() as db:
+            args = (evaluation_revision(formula), now-6*3600000)
+            rows = db.execute("""SELECT * FROM screening_results WHERE revision=? AND timeframe='AVG'
+                                AND observed_at>=? """ + ("AND state='TARGET' " if targets_only else "") +
+                              "ORDER BY observed_at DESC" + ("" if targets_only else " LIMIT 200"), args).fetchall()
+        result, seen = [], set()
+        p = formula["evaluation"]
+        for r in rows:
+            key = (r["symbol"], r["direction"])
+            if r["direction"] == "NEUTRAL" or (targets_only and key in seen):
+                continue
+            seen.add(key)
+            state = r["state"]
+            result.append(dict(id=f'{r["revision"]}:{r["symbol"]}:{r["candle_time"]}',
+                               symbol=r["symbol"], direction=r["direction"], evaluation=True,
+                               status="REACHED" if state=="TARGET" else state,
+                               setupActive=False, startedAt=r["observed_at"],
+                               lastSeen=r["evaluated_at"] or r["observed_at"],
+                               lastScore=r["score"], initialScore=r["score"],
+                               baselinePrice=r["entry_price"], lastPrice=r["horizon_price"],
+                               currentPct=r["return_pct"], peakWickPct=r["mfe_pct"],
+                               triggerPct=p["targetPct"], stopPct=p["stopPct"],
+                               filterId=formula["version"], endReason=state))
+        return result
+
     def summary(self):
         with self.db() as db:
             return {"enabled": True, "groups": [dict(r) for r in db.execute("""
@@ -186,10 +254,44 @@ def export_csv(path, destination):
             writer.writerows(cursor)
 
 
+def export_zip(path, destination):
+    import io
+    import zipfile
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, query in (
+                ("screening_results.csv", """SELECT r.*, f.formula, f.config, f.evaluation
+                  FROM screening_results r JOIN screening_formulas f ON r.revision=f.id"""),
+                ("summary.csv", """SELECT revision,timeframe,direction,state,count(*) AS count,
+                  avg(return_pct) AS mean_horizon_return_pct,avg(mfe_pct) AS mean_mfe_pct,
+                  avg(mae_pct) AS mean_mae_pct FROM screening_results
+                  GROUP BY revision,timeframe,direction,state"""),
+                ("matched_summary.csv", """SELECT a.revision AS formula_a,b.revision AS formula_b,
+                  a.timeframe,a.direction AS direction_a,b.direction AS direction_b,
+                  a.state AS state_a,b.state AS state_b,count(*) AS matched_count,
+                  avg(a.return_pct) AS mean_horizon_return_a,avg(b.return_pct) AS mean_horizon_return_b
+                  FROM screening_results a JOIN screening_results b
+                    ON a.symbol=b.symbol AND a.timeframe=b.timeframe
+                    AND a.candle_time=b.candle_time AND a.entry_at=b.entry_at AND a.revision<b.revision
+                  GROUP BY a.revision,b.revision,a.timeframe,a.direction,b.direction,a.state,b.state"""),
+                ("formulas.csv", "SELECT * FROM screening_formulas")):
+                cursor = db.execute(query)
+                with archive.open(name, "w", force_zip64=True) as member:
+                    with io.TextIOWrapper(member,encoding="utf-8",newline="") as output:
+                        writer = csv.writer(output)
+                        writer.writerow([col[0] for col in cursor.description])
+                        writer.writerows(cursor)
+            archive.writestr("README.txt", "Compare identical symbol, timeframe, candle_time and entry_at across revisions. PENDING, NEUTRAL, AMBIGUOUS and UNOBSERVED are not wins or losses. TARGET/STOP are hypothetical first touches; return_pct is the horizon close return, not realized exit return. No live orders.\n")
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Export saved scores and outcomes as CSV")
     parser.add_argument("database")
     parser.add_argument("output")
     args = parser.parse_args()
-    export_csv(args.database, args.output)
+    if args.output.lower().endswith(".zip"):
+        export_zip(args.database, args.output)
+    else:
+        export_csv(args.database, args.output)

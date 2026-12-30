@@ -63,3 +63,5 @@ individual formula sessions. One ordinary daily DETAIL export.
 **R8 next:** [frozen contract and capture preview](R8_FROZEN.md). Continue R7
 without restarting for this stage; full R8 validation remains blocked by
 lifecycle, controls and Swing parity/backtest completion.
+
+- Owner correction 30 Dec: preserve original dashboard layout (Top 3, four categories, table and inspector). Both 3+3 presets share one decision time and data; compare saved outcomes by revision, matching symbol, timeframe, candle time and entry time. No formula search/new indicators. Use EXPORT.bat to export a ZIP of both presets, formula definitions and outcome summary. Potensi is a directional observation (not a validated entry); Sudah is an actual ledger TARGET.

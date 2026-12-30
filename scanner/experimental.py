@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from candle_recovery import valid_kline
-from scan_math import PERIODS, experimental_values, parse_klines
+from scan_math import PERIODS, experimental_values, parse_klines, price_return, relative_volume, ema, regime
 from stream_engine import TF, close_at
 
 CONFIG = Path(__file__).resolve().parents[1] / 'formulas.json'
@@ -109,8 +109,11 @@ def score_prepared(symbol, prepared, asof, formula):
     aligned = all((f['score'] - 50) * (average - 50) > 0 for f in frames.values())
     payload = dict(schema=1, version=formula['version'], mode='SCALPING', symbol=symbol,
                    direction=side, cutoff=frames['1m']['closeTime'], frames=frames, average=average)
+    m5 = prepared['5m']
+    context = dict(pct15m=price_return(m5,3), pct60m=price_return(m5,12),
+                   relVolume5m=relative_volume(m5))
     return dict(symbol=symbol, direction=side, status='ALIGNED' if aligned else 'MIXED',
-                final=average, lastSeen=asof, mtfScore=payload)
+                final=average, lastSeen=asof, mtfScore=payload, **context)
 
 
 def snapshot(stream, asof):
@@ -163,10 +166,21 @@ def snapshot_pair(stream, asof):
             prepared = prepare_frames(candles, asof)
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             candles = None
+        context = {}
+        if candles is not None and prepared is not None:
+            for tf in ('1h','4h'):
+                try:
+                    raw = stream.candles(symbol,tf,220,asof,observed_at=asof)
+                    if raw and len(raw)==220 and all(valid_kline(b,TF[tf]) for b in raw):
+                        close = [float(b[4]) for b in raw]
+                        e = ema(close,200)
+                        context['trend'+tf] = regime(dict(close=close[-1],ema200=e[-1],ema200Prev6=e[-7]))
+                except (ValueError,TypeError,KeyError,IndexError,ArithmeticError):
+                    pass
         for key, formula in formulas.items():
             try:
                 row = score_prepared(symbol, prepared, asof, formula) if candles is not None else None
             except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                 row = None
-            output[key]['rows'].append(row if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
+            output[key]['rows'].append(dict(row, **context) if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
     return output
