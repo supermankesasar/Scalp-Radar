@@ -1,3 +1,7 @@
+## 30 Desember 2026 — Dua preset 3+3
+
+Keputusan owner: pada profil compact, Futures memakai preset utama 3+3 dan Experimental memakai indikator pembanding. Satu collector Binance dan satu pembacaan window candle per simbol; versi preset dan hasil evaluasi independen dalam signals.sqlite3. R08 legacy tetap utuh untuk reproduksi historis tetapi compact tidak menjalankan promosi R08. `formulas.json`: active=scalp-01 (MACD/RSI/OBV + RVOL/ATR/ADX); experimental=scalp-02 (EMA/RSI/ROC + RVOL/ATR/ADX), bobot sama 25/25/20 + 10/10/10. Eksperimental dapat dinonaktifkan dengan null. Skala 0 SHORT / 50 netral / 100 LONG, AVG tiga TF 1m/5m/15m; bukan probabilitas. Tidak ada gate entry atau TP/SL production baru; parameter evaluasi ledger tetap hipotesis. UI Futures memakai skor utama tanpa mengubah formula R8 historis; chart teknikal terpisah. 468 regression test lokal Windows selesai tanpa gagal (6 skip); perlu validasi real feed setelah restart aman, GitHub CI dan pengukuran hasil independen sebelum menyimpulkan edge.
+
 ## 29 Desember 2026
 
 [Experimental 3+3](../../README.md#mengubah-skor-experimental) membaca cache Futures dan mengirim satu snapshot per menit melalui `/api/experimental`. Tidak ada promosi ke daftar R8 atau penulisan hasil eksperimen ke SQLite. Kontrak [tampilan MTF](MTF_SCORE_UI_20261229.md) tetap berlaku untuk event produksi. Riwayat pengujian sebelumnya tidak menilai preset ini.

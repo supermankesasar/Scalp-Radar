@@ -14,12 +14,12 @@ FRAMES = ('1m', '5m', '15m')
 WINDOW = 99  # Same complete history length on every timeframe.
 
 
-def load_formula(path=None):
+def load_formula(path=None, *, selection='active', data=None):
     """Validate only the selected preset. Never silently substitute a different formula."""
     if path is None:
         path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
-    data = json.loads(path.read_text(encoding='utf-8-sig'))
-    name = data['active']
+    data = json.loads(path.read_text(encoding='utf-8-sig')) if data is None else data
+    name = data[selection]
     preset = data['formulas'][name]
     if not isinstance(name, str) or not name.strip() or set(preset) != {'primary', 'secondary'}:
         raise ValueError('Formula aktif tidak valid')
@@ -71,22 +71,35 @@ def frame_score(rows, slots):
     return {'factors': factors, 'score': sum(x['points'] for x in factors), 'closeTime': rows[-1]['closeTime']}
 
 
-def score(symbol, candles, asof, formula):
-    """Use only a complete, aligned window. Missing data isn't a neutral score."""
-    frames = {}
-    missing = {'symbol': symbol, 'status': 'WARMUP'}
+def prepare_frames(candles, asof):
+    """Validate and parse each complete, causally aligned candle window once."""
+    prepared = {}
     for tf in FRAMES:
         step = TF[tf]
         raw = candles.get(tf)
         if not raw:
-            return missing
+            return None
         end = close_at(asof, step)
         closed = [bar for bar in raw if int(bar[6]) <= end][-WINDOW:]
         if len(closed) != WINDOW or any(
                 not valid_kline(bar, step) or int(bar[6]) != end - i * step
                 for i, bar in enumerate(reversed(closed))):
-            return missing
-        rows = parse_klines(closed, asof)
+            return None
+        prepared[tf] = parse_klines(closed, asof)
+    return prepared
+
+
+def score(symbol, candles, asof, formula):
+    """Use only a complete, aligned window. Missing data isn't a neutral score."""
+    return score_prepared(symbol, prepare_frames(candles, asof), asof, formula)
+
+
+def score_prepared(symbol, prepared, asof, formula):
+    missing = {'symbol': symbol, 'status': 'WARMUP'}
+    if prepared is None:
+        return missing
+    frames = {}
+    for tf, rows in prepared.items():
         frame = frame_score(rows, formula['slots'])
         if frame is None:
             return missing
@@ -114,3 +127,46 @@ def snapshot(stream, asof):
             results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
     return dict(version=formula['version'], observedAt=asof, rows=results,
                 **({'formula': formula} if 'evaluation' in formula else {}))
+
+def snapshot_pair(stream, asof):
+    """Read one configuration and one aligned candle window per symbol for both presets."""
+    path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
+    output = {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        if not isinstance(data, dict):
+            raise ValueError('Invalid formula configuration')
+    except (OSError, ValueError, TypeError):
+        return {key: {'rows': [], 'status': 'CONFIG_ERROR'}
+                for key in ('futures', 'experimental')}
+    formulas = {}
+    for key, selection in (('futures', 'active'), ('experimental', 'experimental')):
+        if key == 'experimental' and not data.get(selection):
+            output[key] = {'rows': [], 'status': 'NO_PRESET'}
+            continue
+        try:
+            if key == 'experimental' and data.get(selection) == data.get('active'):
+                raise ValueError('Experimental must use a distinct preset')
+            formulas[key] = load_formula(path, selection=selection, data=data)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            output[key] = {'rows': [], 'status': 'CONFIG_ERROR'}
+    if not formulas:
+        return output
+    with stream.lock:
+        symbols = sorted(stream.symbols)
+    for key, formula in formulas.items():
+        output[key] = dict(version=formula['version'], observedAt=asof, rows=[],
+                           **({'formula': formula} if 'evaluation' in formula else {}))
+    for symbol in symbols:
+        try:
+            candles = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
+            prepared = prepare_frames(candles, asof)
+        except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+            candles = None
+        for key, formula in formulas.items():
+            try:
+                row = score_prepared(symbol, prepared, asof, formula) if candles is not None else None
+            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+                row = None
+            output[key]['rows'].append(row if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
+    return output

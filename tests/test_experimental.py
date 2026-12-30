@@ -1,6 +1,7 @@
 """Offline contracts for the Experimental tab and its isolation from production."""
 import json
 import math
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,3 +110,54 @@ class ExperimentalTests(unittest.TestCase):
             with patch.object(exp,'load_formula',side_effect=ValueError('invalid preset')):
                 app.refresh_experimental(NOW+100)
             self.assertEqual(app.EXPERIMENTAL,dict(status='CONFIG_ERROR',rows=[]))
+
+    def test_pair_uses_same_candle_windows_and_separate_versions(self):
+        stream = StreamEngine()
+        stream.set_symbols({'A'})
+        for tf, rows in self.raw.items():
+            stream.seed('A', tf, rows, NOW)
+        with patch.object(stream, 'candles', wraps=stream.candles) as read, patch.object(exp,'parse_klines',wraps=exp.parse_klines) as parse, patch.dict(os.environ, {'SCANNER_COMPACT':'1'}):
+            views = exp.snapshot_pair(stream, NOW)
+        self.assertEqual(read.call_count, len(exp.FRAMES))
+        self.assertEqual(parse.call_count, len(exp.FRAMES))
+        primary, alternate = views['futures'], views['experimental']
+        self.assertNotEqual(primary['version'], alternate['version'])
+        self.assertEqual(primary['observedAt'], alternate['observedAt'])
+        self.assertEqual(primary['rows'][0]['mtfScore']['cutoff'], alternate['rows'][0]['mtfScore']['cutoff'])
+        self.assertNotEqual(primary['formula']['slots'], alternate['formula']['slots'])
+        with patch.object(app, 'COMPACT', True), patch.object(app, 'STREAM', stream), patch.object(app, 'SCREEN_HISTORY') as ledger, patch.object(app,'FUTURES_SCORE',{}), patch.object(app,'EXPERIMENTAL',{}), patch.dict(os.environ, {'SCANNER_COMPACT':'1'}):
+            app.refresh_experimental(NOW)
+            self.assertEqual(ledger.record.call_count, 2)
+            self.assertNotEqual(app.FUTURES_SCORE['version'], app.EXPERIMENTAL['version'])
+
+    def test_invalid_alternate_does_not_break_primary(self):
+        stream = StreamEngine()
+        stream.set_symbols({'A'})
+        for tf, rows in self.raw.items():
+            stream.seed('A', tf, rows, NOW)
+        config = json.loads(exp.CONFIG.read_text())
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'formulas.json'
+            for alternate, expected in ((None,'NO_PRESET'),('missing','CONFIG_ERROR'),(config['active'],'CONFIG_ERROR')):
+                config['experimental'] = alternate
+                path.write_text(json.dumps(config))
+                with patch.dict(os.environ, {'SCANNER_FORMULAS':str(path)}):
+                    views=exp.snapshot_pair(stream,NOW)
+                self.assertIn('mtfScore',views['futures']['rows'][0])
+                self.assertEqual(views['experimental']['status'],expected)
+
+    def test_compact_scan_metadata_does_not_use_r8_promotion(self):
+        stream=StreamEngine()
+        stream.set_symbols({'A'})
+        ticker={'symbol':'A','turnover24h':100,'change24h':2}
+        state=dict(app.SCAN_STATE,generation=123,startedAt=NOW,rows=[],errors=[])
+        with patch.object(app,'COMPACT',True), patch.object(app,'STREAM',stream), patch.object(app,'SCAN_STATE',state), patch.object(app,'active_tickers',return_value=([ticker],{'universe':1,'eligible':1})), patch.object(app,'scan_cached_universe',side_effect=AssertionError('R8 called')), patch.object(app,'HISTORY',None), patch.object(app,'RECOVERY_AUDIT',None):
+            app.scan_job(123,'all',0)
+        self.assertEqual(state['rows'],[ticker])
+        self.assertEqual(state['processed'],1)
+        self.assertFalse(state['errors'])
+        with patch.object(app,'COMPACT',True),patch.object(app,'STREAM',stream),patch.object(app,'FUTURES_SCORE',{'observedAt':NOW,'rows':[exp.score('A',self.raw,NOW,self.formula)]}),patch.object(app,'schedule_scan',return_value=(state,False,'all',NOW)),patch.object(app.STORE,'dashboard_snapshot',side_effect=AssertionError('legacy events queried')):
+            output=app.read_scanner()
+        self.assertEqual(output['engine'],'3+3')
+        self.assertEqual(output['successful'],1)
+        self.assertEqual(output['signals'],[])

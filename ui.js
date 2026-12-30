@@ -413,7 +413,10 @@ function quoteSpark(symbol){
 }
 function renderHybridMarket(){
  const rows=state?.rows||[],now=Date.now(),connected=scanConnected(now);
- const valid=connected?rows.filter(r=>!r.stale&&isQuoteFresh(r,now)):[], classified=valid.filter(r=>['BULLISH','BEARISH','MIXED'].includes(r.trend1h));
+ const valid=connected?rows.filter(r=>!r.stale&&isQuoteFresh(r,now)):[];
+ const primary=state?.engine==='3+3'?scoreViews.futures.data:null;
+ const biasMap=new Map(primary&&!primary.status&&now-primary.observedAt<=90000?primary.rows.filter(r=>Number.isFinite(r.final)).map(r=>[r.symbol,r.direction==='UP'?'BULLISH':r.direction==='DOWN'?'BEARISH':'MIXED']):[]);
+ const classified=state?.engine==='3+3'?valid.filter(r=>biasMap.has(r.symbol)).map(r=>({...r,trend1h:biasMap.get(r.symbol)})):valid.filter(r=>['BULLISH','BEARISH','MIXED'].includes(r.trend1h));
  const n=classified.length,bull=classified.filter(r=>r.trend1h==='BULLISH').length,bear=classified.filter(r=>r.trend1h==='BEARISH').length,mix=n-bull-bear;
  const pct=v=>n>=10?Math.round(100*v/n)+'%':n?String(v)+' pair':'—';for(const [id,v] of [['hybridBull',bull],['hybridBear',bear],['hybridMixed',mix],['hybridRadarPct',bull]])$(id).textContent=id==='hybridRadarPct'&&n<10?'—':pct(v);
  $('hybridRadarRing').style.background=n>=10?'conic-gradient(var(--green) 0 '+(100*bull/n)+'%,var(--red) '+(100*bull/n)+'% '+(100*(bull+bear)/n)+'%,var(--dim) '+(100*(bull+bear)/n)+'% 100%)':'var(--stroke)';
@@ -424,6 +427,7 @@ function renderHybridMarket(){
 
 let liveSource=null,liveAt=0;
 function renderTop(signals,source,at){
+ if(state?.engine==='3+3')return;
  const box=$('topLiveCards'),status=$('topLiveStatus');if(!box||!status)return;
  topSnapshot={signals,source,at};box.replaceChildren();status.textContent=source+' · '+tm(at)+' WIB';
  const list=(signals||[]).filter(e=>e.status==='PENDING'&&e.setupActive&&Number.isFinite(e.lastSeen)&&Date.now()-e.lastSeen<=8*60000&&e.lastSeen<=Date.now()).slice(0,3);
@@ -469,10 +473,12 @@ function scanError(summary,details){
 }
 function repaintFreshness(){
  renderHybridMarket();
+ if(state?.engine==='3+3'){if(scoreViews.futures.data?.observedAt&&Date.now()-scoreViews.futures.data.observedAt>90000)renderScores('futures');if(inspection)syncInspector(false);return;}
  if(topSnapshot)renderTop(topSnapshot.signals,topSnapshot.source,topSnapshot.at);
  if(state){renderRows();syncInspector(false)}
 }
 function render(st){
+ if(st.engine==='3+3'){renderCompactScanner(st);return;}
  state=st;scannerOnline=true;scanResponseAt=Date.now();updateRadarQuotes(st.rows||[]);renderHybridMarket();
  if(Date.now()-liveAt>15000||!topSnapshot)renderTop(st.signals,'HTTP snapshot',Date.now());
  else renderTop(topSnapshot.signals,topSnapshot.source,topSnapshot.at);
@@ -549,7 +555,7 @@ function recordedPlan(e){
  if(![tp,sl].every(v=>Number.isFinite(v)&&v>0))return null;
  return {entry,tp,sl,riskPct,rewardPct,rr:rewardPct/riskPct,side:sign===1?'LONG':'SHORT',outside:false,recorded:true};
 }
-function chartPlan(d){return overlayKind==='event'?recordedPlan(inspection?.event):detailPlan(d)}
+function chartPlan(d){return state?.engine==='3+3'?null:overlayKind==='event'?recordedPlan(inspection?.event):detailPlan(d)}
 function levelPrice(v){return Number.isFinite(v)?v.toLocaleString('en-US',{maximumSignificantDigits:10,useGrouping:false}):'-'}
 function levelDigits(value){
  const [base,exp='0']=String(value).toLowerCase().split('e');
@@ -824,13 +830,13 @@ function renderDetail(d){
  plot();renderIndicators();
 }
 function switchWorkspace(view){
- const signals=view==='signals';$('signalResults').hidden=!signals;$('move5Panel').hidden=signals;
+ const signals=view==='signals',compact=state?.engine==='3+3';$('signalResults').hidden=!signals||compact;$('futuresScoreMain').hidden=!signals||!compact;$('move5Panel').hidden=signals;
  $('showSignals').setAttribute('aria-pressed',String(signals));$('showMoves').setAttribute('aria-pressed',String(!signals));
  if(!signals){document.querySelectorAll('[data-category]').forEach(b=>{b.classList.remove('active');b.setAttribute('aria-pressed','false')});}
  document.querySelectorAll('[data-nav]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.nav===view)));
 }
 function selectWorkspace(view){
- if(view==='signals'){categorySwitch(active);return}
+ if(view==='signals'){if(state?.engine==='3+3'){switchWorkspace('signals');return}categorySwitch(active);return}
  switchWorkspace('moves');$('move5Panel').scrollIntoView({block:'nearest',behavior:'instant'});
 }
 function drawerMode(){return window.innerWidth<1440||$('signalWorkspace').classList.contains('wide-table')}
@@ -1030,72 +1036,94 @@ if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceW
   refreshOffice();
 })();
 
-// Independent view. The live scanner, its selected event and chart keep their own state.
-let experiment = null, experimentalBusy = false, experimentSelection = null;
-function showExperiment(row){
- const box = $('experimentalDetails');
- box.replaceChildren();
- experimentSelection = row?.symbol || null;
+// Same renderer for both presets; independent data, selection and cadence state.
+const scoreViews={
+ futures:{path:'/api/futures-score',top:'topLiveCards',details:'futuresScoreDetails',rows:'futuresScoreRows',status:'futuresScoreStatus',search:'futuresScoreSearch',data:null,busy:false,selected:null},
+ experimental:{path:'/api/experimental',top:'experimentalTop',details:'experimentalDetails',rows:'experimentalRows',status:'experimentalStatus',search:'experimentalSearch',data:null,busy:false,selected:null}
+};
+function showScore(key,row){
+ const v=scoreViews[key],box=$(v.details);box.replaceChildren();v.selected=row?.symbol||null;
  if(!row)return;
- const head = el('div',undefined,'inspector-meta'), close = el('button','Tutup','pill-btn');
- close.type='button';
- close.onclick=()=>showExperiment(null);
- head.append(el('strong',row.symbol),close);
+ const head=el('div',undefined,'inspector-meta'),close=el('button','Tutup','pill-btn');
+ close.type='button';close.onclick=()=>showScore(key,null);head.append(el('strong',row.symbol),close);
+ if(key==='futures'){const chart=el('button','Chart','pill-btn');chart.type='button';chart.onclick=()=>openDetail(row.symbol);head.append(chart);}
  box.append(head,mtfInspector(row));
 }
-function renderExperimental(){
- const data=experiment, list=$('experimentalRows'), top=$('experimentalTop'), status=$('experimentalStatus');
+function renderScores(key){
+ const v=scoreViews[key],data=v.data,list=$(v.rows),top=$(v.top),status=$(v.status);
  list.replaceChildren();top.replaceChildren();
- const problem={WARMUP:'Menunggu candle dari scanner.',WEBSOCKET_OFF:'WebSocket belum aktif. Gunakan launcher scanner.',CONFIG_ERROR:'Periksa formula aktif di formulas.json.',OFFLINE:'Data Experimental tidak tersedia.'};
+ const problem={WARMUP:'Menunggu candle dari scanner.',WEBSOCKET_OFF:'WebSocket belum aktif.',CONFIG_ERROR:'Periksa preset formulas.json.',NO_PRESET:'Belum ada preset pembanding.',OFFLINE:'Data skor tidak tersedia.'};
  if(!data||data.status||Date.now()-data.observedAt>90000){
-  showExperiment(null);
-  status.textContent=problem[data?.status]||'Data sudah kedaluwarsa. Menunggu pembaruan.';
-  return;
+  showScore(key,null);status.textContent=problem[data?.status]||'Data kedaluwarsa. Menunggu pembaruan.';top.append(el('p',status.textContent,'tiny'));return;
  }
- const term=$('experimentalSearch').value.trim().toUpperCase();
- const ranked=data.rows.filter(r=>Number.isFinite(r.final)&&readMtfScore(r))
-   .sort((a,b)=>Math.abs(b.final-50)-Math.abs(a.final-50));
+ const term=$(v.search).value.trim().toUpperCase(),filter=key==='futures'?$('futuresScoreFilter').value:'ALL';
+ const ranked=data.rows.filter(r=>Number.isFinite(r.final)&&readMtfScore(r)).sort((a,b)=>Math.abs(b.final-50)-Math.abs(a.final-50)||a.symbol.localeCompare(b.symbol));
+ const readySet=new Set(ranked.map(r=>r.symbol));
  status.textContent=ranked.length+'/'+data.rows.length+' siap · '+data.version+' · '+tm(data.observedAt)+' WIB';
- const select=r=>{showExperiment(r);$('experimentalDetails').scrollIntoView({block:'nearest'})};
+ if(key==='futures')$('topLiveStatus').textContent=data.version+' · '+tm(data.observedAt)+' WIB';
+ const select=r=>{showScore(key,r);$(v.details).scrollIntoView({block:'nearest'})};
  const bias=r=>r.direction==='UP'?'LONG':r.direction==='DOWN'?'SHORT':'Netral';
  for(const r of ranked.filter(r=>r.final!==50).slice(0,3)){
   const card=el('button',undefined,'live-card '+(r.direction==='UP'?'rise':'fall'));
-  card.type='button';
-  const head=el('span',undefined,'live-card-head');
+  card.type='button';const head=el('span',undefined,'live-card-head');
   head.append(el('strong',r.symbol,'live-symbol'),el('b',bias(r)+' · '+mtfNumber(r.final),dir(r.final-50)));
   card.append(head,mtfStrip(r),el('small',r.status==='ALIGNED'?'Selaras':'Campuran','tiny'));
-  card.onclick=()=>select(r);
-  top.append(card);
+  card.onclick=()=>select(r);top.append(card);
  }
  if(!top.children.length)top.append(el('p','Belum ada bias.','tiny'));
- if(experimentSelection)showExperiment(ranked.find(r=>r.symbol===experimentSelection));
- for(const r of [...ranked,...data.rows.filter(r=>!Number.isFinite(r.final))]){
+ if(v.selected)showScore(key,ranked.find(r=>r.symbol===v.selected));
+ for(const r of [...ranked,...data.rows.filter(r=>!readySet.has(r.symbol))]){
   if(!r.symbol.includes(term))continue;
-  const ready=Number.isFinite(r.final), line=el('div',undefined,'spot-feed-row');
+  const ready=readySet.has(r.symbol);
+  if(filter!=='ALL'&&(filter==='WAIT'?ready:!ready||r.direction!==filter))continue;
+  const line=el('div',undefined,'spot-feed-row');
   line.append(el('span',r.symbol),el('span',ready?bias(r):'—',ready?dir(r.final-50):'flat'),
    el('span',ready?(r.status==='ALIGNED'?'Selaras':'Campuran'):(r.status==='WARMUP'?'Menunggu data':'Data invalid')),
-   el('span',mtfNumber(r.final)));
-  if(ready){
-   line.tabIndex=0;line.role='button';line.onclick=()=>select(r);
-   line.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(r)}};
-  }
+   el('span',ready?mtfNumber(r.final):'—'));
+  if(ready){line.tabIndex=0;line.role='button';line.onclick=()=>select(r);line.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(r)}}}
   list.append(line);
  }
  if(!list.children.length)list.append(el('p',term?'Koin tidak ditemukan.':'Menunggu data.','tiny'));
 }
-async function pollExperimental(){
- if(experimentalBusy)return;
- experimentalBusy=true;
+async function pollScores(key){
+ const v=scoreViews[key];if(v.busy)return;v.busy=true;
  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),10000);
  try{
-  const since=experiment?.observedAt||0;
-  const response=await fetch('/api/experimental?since='+since,{cache:'no-store',signal:ctl.signal});
+  const since=v.data?.observedAt||0,response=await fetch(v.path+'?since='+since,{cache:'no-store',signal:ctl.signal});
   if(!response.ok)throw Error();
-  if(response.status!==204)experiment=await response.json();
+  if(response.status!==204)v.data=await response.json();
   else if(Date.now()-since<=90000)return;
- }catch{experiment={status:'OFFLINE'}}
- finally{clearTimeout(timer);experimentalBusy=false}
- renderExperimental();
+ }catch{v.data={status:'OFFLINE'}}
+ finally{clearTimeout(timer);v.busy=false}
+ renderScores(key);if(key==='futures')renderHybridMarket();
+}
+function pollExperimental(){return pollScores('experimental')}
+function renderCompactScanner(st){
+ const first=state?.engine!=='3+3';
+ state=st;scannerOnline=true;scanResponseAt=Date.now();updateRadarQuotes(st.rows||[]);
+ $('scalpingPanel').classList.add('compact-score');
+ if(first){
+  $('legacyCategories').hidden=true;$('legacyMethodology').hidden=true;$('historyPanel').hidden=true;
+  $('topTitle').textContent='Top 3 · Bias terkuat';
+  $('topEngineNote').textContent='3+3 · Skor heuristik. Bukan probabilitas atau sinyal entry.';
+  $('marketRadarNote').textContent='Bias 3+3 pada pair dengan quote fresh';
+  $('diagnosticsEngine').textContent='Engine 3+3 · Futures utama dan preset Experimental terpisah.';
+  switchWorkspace('signals');
+ }
+ const total=st.total||0,ready=st.successful||0;
+ $('scanCompact').textContent='3+3 · '+ready+'/'+total+' siap · '+(st.cacheSkipped||0)+' menunggu cache';
+ $('scanCompactTime').textContent=tm(st.completedAt||st.startedAt)+' WIB';
+ $('message').textContent=st.message||'Menunggu snapshot';
+ $('scanDetails').textContent='Skor 1m / 5m / 15m · '+ready+'/'+total+' pair memiliki skor valid';
+ $('progress').style.width=total?Math.round(100*ready/total)+'%':'0%';
+ $('time').textContent=tm(st.completedAt||st.startedAt);$('live').textContent='3+3 · '+ready+'/'+total+' siap';
+ $('dot').className='dot '+(st.errorCount&&!ready?'bad':st.running?'busy':'');
+ $('scanStats').textContent='';$('promotionStats').textContent='';
+ scanError(st.errors?.length?'Gangguan koneksi · klik detail':'',st.errors?.slice(0,5).join('\n')||'');
+ renderHybridMarket();pollScores('futures');
+ if(inspection)syncInspector();
 }
 $('experimentalRefresh').onclick=pollExperimental;
-$('experimentalSearch').oninput=renderExperimental;
+$('experimentalSearch').oninput=()=>renderScores('experimental');
+$('futuresScoreSearch').oninput=()=>renderScores('futures');
+$('futuresScoreFilter').onchange=()=>renderScores('futures');

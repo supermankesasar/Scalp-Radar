@@ -116,6 +116,7 @@ SCAN_THREAD=None
 # Only successfully published rows from the current closed 5m candle are reusable.
 SCAN_REUSE={}
 EXPERIMENTAL = {'rows': [], 'status': 'WARMUP'}
+FUTURES_SCORE = {'rows': [], 'status': 'WARMUP'}
 PUBLISH_WINDOW_SECONDS=3
 SCAN_REFRESH_MS = 180000
 ACTIVE_FAST_POLL_SECONDS = 30
@@ -730,6 +731,12 @@ def scan_job(generation, mode, min_turnover):
         if not tickers:
             raise RuntimeError('Tidak ditemukan pair USDT perpetual sesuai mode filter.')
 
+        # Compact 3+3 scores are produced by the minute worker. This pass only
+        # refreshes universe/ticker metadata; never run R8 promotion in compact mode.
+        if COMPACT and STREAM is not None:
+            with SCAN_LOCK:
+                SCAN_STATE.update(rows=tickers, processed=len(tickers), computed=0, phase='UNIVERSE_READY')
+            return
         # In WS mode the live pass never waits on per-symbol REST history.
         if STREAM is not None:
             scan_now=int(time.time()*1000)-GRACE_MS
@@ -904,6 +911,26 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False,
 
 def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)
+    if COMPACT:
+        # Market quotes are context only. All ranking comes from FUTURES_SCORE.
+        with STREAM.lock:
+            quotes = dict(STREAM.quotes)
+        rows = []
+        for row in state['rows']:
+            market = dict(row, pct24h=row.get('change24h'))
+            if row['symbol'] in quotes:
+                market['livePrice'], market['quoteAt'] = quotes[row['symbol']]
+            rows.append(market)
+        scores = FUTURES_SCORE
+        observed = scores.get('observedAt', 0)
+        ready = sum('mtfScore' in r for r in scores.get('rows', [])) if 0 <= now_ms-observed <= 90000 else 0
+        total = state['universe'] or len(rows)
+        return dict(engine='3+3', rows=rows, signals=[], activeSignals=0,
+                    running=state['running'], mode=mode, total=total, universe=total,
+                    processed=total if observed else 0, successful=ready, cacheSkipped=max(0,total-ready),
+                    completedAt=observed or None, startedAt=state['startedAt'],
+                    errors=state['errors'][:10], errorCount=len(state['errors']),
+                    message='Skor 3+3 dari candle tertutup', phase=state['phase'])
     fresh = state['rows']
     from_disk,active = STORE.dashboard_snapshot(now_ms)
     # While the scan progresses, snapshots may be up to 36h old: explicitly
@@ -1058,9 +1085,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(200,json.dumps(payload,allow_nan=False).encode(),'application/json')
             except Exception as exc:
                 self._reply(502,json.dumps({'error':str(exc)}).encode(),'application/json')
-        elif route.path == '/api/experimental':
-            snapshot_data = EXPERIMENTAL if STREAM is not None else {
-                'rows': [], 'status': 'WEBSOCKET_OFF'}
+        elif route.path in ('/api/experimental', '/api/futures-score'):
+            if route.path == '/api/futures-score':
+                snapshot_data = FUTURES_SCORE if COMPACT and STREAM is not None else {'rows': [], 'status': 'NO_PRESET'}
+            else:
+                snapshot_data = EXPERIMENTAL if STREAM is not None else {'rows': [], 'status': 'WEBSOCKET_OFF'}
             since = parse_qs(route.query).get('since', [''])[0]
             if snapshot_data.get('observedAt') and since == str(snapshot_data['observedAt']):
                 self._reply(204, b'', 'application/json')
@@ -1141,7 +1170,14 @@ def scheduler_loop():
 
 
 def refresh_experimental(now):
-    global EXPERIMENTAL
+    global EXPERIMENTAL, FUTURES_SCORE
+    if COMPACT:
+        paired = experimental.snapshot_pair(STREAM, now)
+        for key, snapshot in paired.items():
+            if SCREEN_HISTORY is not None and 'formula' in snapshot:
+                SCREEN_HISTORY.record(snapshot, int(time.time()*1000))
+        FUTURES_SCORE, EXPERIMENTAL = paired['futures'], paired['experimental']
+        return
     try:
         snapshot = experimental.snapshot(STREAM, now)
         if SCREEN_HISTORY is not None:
@@ -1412,7 +1448,7 @@ def serve():
     server = ThreadingHTTPServer((host, port), Handler)
     # Bind successfully before starting workers or launching a browser.
     RUNTIME = Runtime(STORE.path) if R10 is not None else None
-    if STREAM is not None and SCAN_CPU_WORKERS>1:
+    if STREAM is not None and not COMPACT and SCAN_CPU_WORKERS>1:
         CPU_POOL=ProcessPoolExecutor(max_workers=SCAN_CPU_WORKERS,mp_context=multiprocessing.get_context('spawn'))
     print('CPU logical cores:',os.cpu_count(),'| scan math processes:',SCAN_CPU_WORKERS if CPU_POOL is not None else 0,flush=True)
     workers=[]
@@ -1477,7 +1513,7 @@ def serve():
         except Exception as exc:print('SSE unavailable; HTTP polling retained:',str(exc)[:120],flush=True)
     if os.getenv('SCANNER_BACKGROUND', '1') == '1':
         worker('scan-scheduler',scheduler_loop)
-        worker('fast-watch',fast_watch_loop)
+        if not COMPACT: worker('fast-watch',fast_watch_loop)
     if ARCHIVE is not None:
         if STREAM is not None:ARCHIVE.stream=STREAM
         if RUNTIME:ARCHIVE.heartbeat=lambda **kw:RUNTIME.beat('all-pair-archive',**kw)

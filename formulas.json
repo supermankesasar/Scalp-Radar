@@ -1,5 +1,6 @@
 {
   "active": "scalp-01",
+  "experimental": "scalp-02",
   "evaluation": {
     "targetPct": 3.0, "stopPct": 1.5,
     "horizons": {"1m": 1, "5m": 5, "15m": 15, "AVG": 15}
@@ -15,6 +16,18 @@
         {"id": "RVOL", "periods": [20], "weight": 10},
         {"id": "ATR",  "periods": [14], "weight": 10},
         {"id": "ADX",  "periods": [14], "weight": 10}
+      ]
+    },
+    "scalp-02": {
+      "primary": [
+        {"id": "EMA", "periods": [9, 21], "weight": 25},
+        {"id": "RSI", "periods": [14], "weight": 25},
+        {"id": "ROC", "periods": [5], "weight": 20}
+      ],
+      "secondary": [
+        {"id": "RVOL", "periods": [20], "weight": 10},
+        {"id": "ATR", "periods": [14], "weight": 10},
+        {"id": "ADX", "periods": [14], "weight": 10}
       ]
     }
   }

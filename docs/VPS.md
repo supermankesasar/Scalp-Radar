@@ -45,7 +45,7 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 pengguna@alamat-vps
 
 ## Pengaturan dan pembaruan
 
-Profil [systemd](../tools/scalp-radar.service) memakai Futures R08 Core, cache WebSocket, arsip lokal rolling, pencatatan Experimental dan dua proses kalkulasi. R10/R11/R12 dan Spot flow lama tidak diaktifkan. SSE lokal, browser otomatis dan batch riset Windows dinonaktifkan. Profil ini tidak menyinkronkan database Windows.
+Profil [systemd](../tools/scalp-radar.service) memakai dua preset 3+3 (Futures utama dan Experimental pembanding), cache WebSocket bersama, arsip lokal rolling dan pencatatan evaluasi terpisah per versi formula. R10/R11/R12 dan Spot flow lama tidak diaktifkan. SSE lokal, browser otomatis dan batch riset Windows dinonaktifkan. Profil ini tidak menyinkronkan database Windows.
 
 Untuk konfigurasi lokal yang tetap terpisah dari Git, tambahkan `SCANNER_FORMULAS=/etc/scalp-radar-formulas.json` di `/etc/scalp-radar.env`. Salin contoh dari `/opt/scalp-radar/formulas.json` ke lokasi tersebut dan beri izin baca kepada akun layanan. Sesudah mengganti lokasi, restart sekali. Perubahan isi formula terbaca pada siklus menit berikutnya.
 
