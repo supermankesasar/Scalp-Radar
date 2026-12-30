@@ -1,12 +1,12 @@
 {
-  "build": 2026122904,
+  "build": 2026123001,
   "files": {
     "app.py": "f04aad29554cb38101d254c40f41387ebe5a17b2f18e048aab16dee8163b521a",
     "database_location.py": "3fd9419e8bace5b92ed636b2b741391a23dabef294a822593303b96fa3e4855f",
     "export_source.py": "35253f15f3c122cff14fcc30a642db79ccd61ccaa408e23a868296bd464eb1ac",
     "filters/registry.py": "fca7fd9c9aa1d87abc7dc8ae4f0e1995cc9b34f21c70862046f51f2a90ce15e3",
     "formulas.json": "91b90ecc328964669793e1cfd03b16355dab93a3ab95e3fc099a7ff936e2672d",
-    "index.html": "c25d6bdd0174aaa5f253c4c861108f224c873df74d1a38c867cde8920c6ee7d7",
+    "index.html": "f2ff2a108d23514bdd4bbc8bc235a210506323d30f7b9dd374ae1ceccbd35d83",
     "large_trade_alert.py": "84c5fcfe11d031b78f29c75ebd932a8a7b5bcd2e24e29b48aa85e4c40df1aca5",
     "local_runner.py": "2dee8eb5634d45fa57a0a4c210ecda9191f6c04963fc576624a8d435fc6a1974",
     "office_release.py": "4c1cc939d6fe350736f45b6d3dd873a9f5f7a4d6f133ab9f825dfff08df98862",

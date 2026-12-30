@@ -221,11 +221,14 @@
 :root{--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
 html{scrollbar-color:var(--stroke) var(--bg);scrollbar-width:thin}
 button:focus-visible,select:focus-visible,input:focus-visible,tbody tr:focus-visible,summary:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
-header{margin-bottom:12px}.scanner-status-row{display:flex;align-items:flex-start;gap:8px;margin-bottom:13px;flex-wrap:wrap}
+header{margin-bottom:12px}.scanner-status-row{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr) auto;align-items:stretch;gap:8px;margin-bottom:13px}
+.scanner-status-row>.hybrid-pulse{margin-bottom:0;min-height:38px;min-width:0}.scanner-status-row>.scanner-strip{min-width:0}.scanner-status-row #scanCompactTime{white-space:nowrap}
+main:has(#scalpingPanel[hidden]) .scanner-status-row{grid-template-columns:minmax(0,1fr)}main:has(#scalpingPanel[hidden]) .scanner-status-row>.scanner-strip,main:has(#scalpingPanel[hidden]) .scanner-status-row>.diagnostics{display:none}
+@media(max-width:1100px){.scanner-status-row{grid-template-columns:minmax(0,1fr) auto}.scanner-status-row>.hybrid-pulse{grid-column:1/-1}}@media(max-width:600px){.scanner-status-row{grid-template-columns:minmax(0,1fr)}.scanner-strip{flex-wrap:wrap}}
 .scanner-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:1 1 250px;min-height:38px;padding:8px 11px;border:1px solid var(--stroke);background:var(--surface);border-radius:10px;font-size:12px}
 .scanner-strip b{font-weight:650}.diagnostics{min-height:38px;background:var(--surface);border:1px solid var(--stroke);border-radius:10px;max-width:100%}
 .diagnostics summary,.technical-panel summary{cursor:pointer;font-size:12px;font-weight:750;padding:9px 12px;color:var(--dim)}
-.diagnostics[open]{flex:1 1 100%;padding:0 10px 8px}.diagnostics .status{margin:6px 0 12px}.diagnostics .scan-stats{margin:0 0 7px}.diagnostics #promotionStats{overflow-wrap:anywhere}
+.diagnostics[open]{grid-column:1/-1;padding:0 10px 8px}.diagnostics .status{margin:6px 0 12px}.diagnostics .scan-stats{margin:0 0 7px}.diagnostics #promotionStats{overflow-wrap:anywhere}
 .tabs{gap:8px;margin:8px 0 12px}.tab{min-height:74px;padding:9px 12px;background:var(--surface)}.tab .number{font:800 24px/1.15 var(--mono);margin:4px 0}.tab.zero .number,.tab.zero .bottom{opacity:.55}
 .tab.done[data-category="SUDAH_NAIK"] .number{color:var(--green)}.tab.done[data-category="SUDAH_TURUN"] .number{color:var(--red)}
 .workspace-nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 10px;scroll-margin-top:8px}
@@ -452,13 +455,13 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
   <div class="live-line"><span class="dot busy" id="dot"></span><span class="tiny" id="live">Menghubungkan…</span><button class="pill-btn" id="refresh">↻ Scan</button></div>
 </header>
 
-<section class="hybrid-pulse" aria-label="Market pulse dari snapshot scanner"><b>Market pulse</b><div id="hybridMajors" class="hybrid-majors"><span class="tiny">Menunggu snapshot scanner.</span></div><span id="hybridCoverage" class="tiny">Cakupan —</span></section>
-<div id="scalpingPanel">
-<div class="scanner-status-row"><section class="scanner-strip" aria-label="Status scanner"><b id="scanCompact">Menghubungkan scanner…</b><span id="scanCompactTime" class="tiny"></span></section><details class="diagnostics" id="diagnostics"><summary>Diagnostik scanner</summary><p class="tiny"><b>R8 Research Engine</b> · evaluasi terpisah (kontrak v1.0-frozen).</p><section class="status" id="hybridTrialPanel" hidden style="display:none"><div><strong>Hybrid V3 · validasi terakhir (bukan live)</strong><p class="status-note" id="hybridTrialStatus" role="status"></p></div></section>
+<div class="scanner-status-row"><section class="hybrid-pulse" aria-label="Market pulse dari snapshot scanner"><b>Market pulse</b><div id="hybridMajors" class="hybrid-majors"><span class="tiny">Menunggu snapshot scanner.</span></div><span id="hybridCoverage" class="tiny">Cakupan —</span></section>
+<section class="scanner-strip" aria-label="Status scanner"><b id="scanCompact">Menghubungkan scanner…</b><span id="scanCompactTime" class="tiny"></span></section><details class="diagnostics" id="diagnostics"><summary>Diagnostik scanner</summary><p class="tiny"><b>R8 Research Engine</b> · evaluasi terpisah (kontrak v1.0-frozen).</p><section class="status" id="hybridTrialPanel" hidden style="display:none"><div><strong>Hybrid V3 · validasi terakhir (bukan live)</strong><p class="status-note" id="hybridTrialStatus" role="status"></p></div></section>
 <section class="status"><div><strong id="message">Mengambil daftar market</strong><p class="status-note" id="scanDetails">Sinyal disimpan di server — tab Sudah berasal dari Potensi</p></div><div style="display:flex;align-items:center;gap:10px"><div class="track"><span id="progress"></span></div><span class="tiny" id="time">—</span></div></section>
 <section id="officeEvidence" hidden><strong>OFFICE · validasi live</strong><p id="officeReliability" class="status-note"></p><p id="officeVersion" class="tiny"></p><p id="officeReaction" class="tiny"></p></section>
 <div class="scan-stats" id="scanStats" aria-label="Ringkasan cakupan scanner"></div><p class="tiny" id="promotionStats" style="margin:0 0 12px" aria-live="polite"></p>
 </details></div>
+<div id="scalpingPanel">
 <details id="scanErrorBox" class="scan-error" hidden><summary id="scanErrorSummary" role="status">Gangguan scanner</summary><div class="error" id="error"></div></details>
 
 <div class="hybrid-shell"><aside class="hybrid-sidebar" aria-label="Ringkasan pasar"><section class="live-overview" aria-label="Top 3 sinyal aktif">
