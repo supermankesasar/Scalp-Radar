@@ -974,6 +974,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
         rows, signals = experimental.dashboard_rows(rows, scores, now_ms)
         ready = sum('mtfScore' in row for row in rows)
         return dict(engine='3+3', preset=preset, formula=scores.get('formula'), counts=scores.get('counts'),
+                    researchReady=bool(scores.get("profile")),
                     status=scores.get('status'), rows=rows, signals=signals, activeSignals=len(signals), activeLimit=3,
                     running=state['running'], mode=mode, total=total, universe=state['universe'] or total,
                     processed=total if observed else 0, successful=ready, cacheSkipped=max(0,total-ready),

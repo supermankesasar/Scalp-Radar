@@ -182,6 +182,27 @@ class ExperimentalTests(unittest.TestCase):
             self.assertEqual(price_zones({frames[0]:prepared[frames[0]]},100,1)['support'], [])
             self.assertEqual(price_zones(prepared,100,0)['resistance'], [])
 
+    def test_only_current_eligible_episode_can_fill_top(self):
+        snap = dict(observedAt=NOW, rows=[], episodes=[])
+        market = []
+        for idx in range(5):
+            symbol = "TEST"+str(idx)
+            row = exp.score(symbol,self.raw,NOW,self.formula)
+            row["gate"] = dict(reasons=[])
+            snap["rows"].append(row)
+            snap["episodes"].append(dict(symbol=symbol,decision=NOW-120000,entryAt=NOW-60000,
+                state="PENDING",active=True,expiresAt=NOW+780000,plan=dict(mtfScore=row["mtfScore"],target=4,stop=2),
+                result=dict(entry=100,tp=104,sl=98),freshness="FRESH"))
+            market.append(dict(symbol=symbol,quoteAt=NOW,livePrice=100))
+        self.assertEqual(len(exp.dashboard_rows(market,snap,NOW)[1]),3)
+        snap["episodes"][1]["expiresAt"] = NOW
+        market[2]["quoteAt"] = NOW-10001
+        market[3]["livePrice"] = 104
+        snap["rows"][4]["gate"]["reasons"] = ["WIDE_STOP"]
+        rows,top = exp.dashboard_rows(market,snap,NOW)
+        self.assertEqual([e["symbol"] for e in top],["TEST0"])
+        self.assertEqual([r["episode"]["freshness"] for r in rows],["FRESH","EXPIRED","STALE","WAIT","WAIT"])
+
     def test_coin_filter_and_last_good_list(self):
         from market_archive import signal_symbols
         base = dict(contractType="PERPETUAL",underlyingType="COIN",underlyingSubType=["Crypto"],

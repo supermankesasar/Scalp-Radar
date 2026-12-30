@@ -439,7 +439,11 @@ function renderTop(signals,source,at){
  const box=$('topLiveCards'),status=$('topLiveStatus');if(!box||!status)return;
  topSnapshot={signals,source,at};box.replaceChildren();status.textContent=source+' · '+tm(at)+' WIB';
  const list=(signals||[]).filter(e=>!e.episode||signalQuality(e,state?.rows?.find(r=>r.symbol===e.symbol)).group==='FRESH').filter(e=>e.status==='PENDING'&&e.setupActive&&Number.isFinite(e.lastSeen)&&Date.now()-e.lastSeen<=8*60000&&e.lastSeen<=Date.now()).slice(0,3);
- if(!list.length){box.append(el('p',state?.engine==='3+3'?'WAIT · Belum ada entry riset yang layak dan segar.':'Tidak ada sinyal aktif segar.','tiny'));return}
+ if(!list.length){
+  let note='Tidak ada sinyal aktif segar.';
+  if(state?.engine==='3+3')note=state.researchReady?'WAIT · Belum ada entry riset yang layak dan segar.':'WAIT · Profil seleksi belum aktif. Skor tetap dicatat.';
+  box.append(el('p',note,'tiny'));return
+ }
  for(const e of list){
   const up=e.direction==='UP',r=(state?.rows||[]).find(x=>x.symbol===e.symbol),q=signalQuality(e,r),elite=q.group==='FRESH'&&Number.isFinite(e.lastScore)&&e.lastScore>=90&&e.lastScore<=100,card=el('button',undefined,'live-card '+(up?'rise':'fall')+' status-'+q.group.toLowerCase()+(elite?' elite-card':''));
   card.type='button';card.setAttribute('aria-label','Lihat detail '+e.symbol+' - '+(up?'Potensi naik':'Potensi turun'));card.title='Harga sinyal '+px(e.baselinePrice)+' · Harga terakhir '+px(e.lastPrice)+' · Klik untuk detail transaksi dan chart.';

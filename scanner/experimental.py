@@ -245,7 +245,10 @@ def dashboard_rows(market, snapshot, now):
                 continue
             status = freshness(e, now, quotes[s].get("quoteAt"))
             latest[s] = dict(e, freshness=status)
-            if status != "FRESH" or s not in scored or scored[s].get("gate",{}).get("reasons"):
+            gate = scored.get(s,{}).get("gate")
+            if status != "FRESH" or not gate or gate["reasons"] or scored[s]["direction"] != plan["mtfScore"]["direction"]:
+                if status == "FRESH":
+                    latest[s]["freshness"] = "WAIT"
                 continue
             mtf = plan["mtfScore"]
             out = e["result"]
