@@ -169,12 +169,64 @@ def summary(rows):
                 mae=round(mean(r["mae"] for r in rows),5))
 
 
+def grouped_report(results, profiles, destination):
+    """One row per slice. Reuse identical entries and native paths; slices overlap."""
+    groups = defaultdict(list)
+    for r in results:
+        f = r["formula"]
+        band = "lower_ATR" if r["atr"] < profiles[f]["thresholds"]["atr"] else "higher_ATR"
+        labels = ["all",str(r["cutoff"]+1), "side_"+r["side"],"regime_"+r["regime"],band,
+                  "impulse_ge_1" if r["impulse"]>=1 else "impulse_lt_1"]
+        if r["eligible"]:
+            labels += ["eligible", "dynamic_"+(r["veto"] or "accepted")]
+        else:
+            labels += ["rejected"]+["reason_"+reason for reason in r["gate"].split(",")]
+        for label in labels:
+            groups[f,"AVG",label].append(r)
+        for tf,value in r["scores"].items():
+            if value == 50:
+                continue
+            side = "UP" if value > 50 else "DOWN"
+            out = ep.path_result(r["bars"],r["entry"],side,3,1.5,30)["checkpoints"]["30"]
+            trial = dict(r,**out,avg=value,side=side)
+            for label in ("all",band,"side_"+side):
+                groups[f,tf,label].append(trial)
+        if r["sr"] in ("TARGET","STOP","AMBIGUOUS","TIMEOUT"):
+            groups[f,"AVG","sr_subset"].append(r)
+        if r["dynamic"] != "WAIT" and r["sr"] in ("TARGET","STOP","AMBIGUOUS","TIMEOUT"):
+            groups[f,"AVG","all_three"].append(r)
+    with destination.open("w",encoding="utf8",newline="") as stream:
+        writer = None
+        for (f,tf,label), rows in sorted(groups.items()):
+            scores = sorted(r["avg"] for r in rows)
+            stats = summary(rows)
+            if tf != "AVG":
+                for k in ("detected","eligible"):
+                    stats[k] = None
+            metrics = dict(formula=f,tf=tf,subset=label,**stats,
+                           p10=round(scores[len(rows)//10],3),p50=round(median(scores),3),
+                           p90=round(scores[9*len(rows)//10],3),
+                           recovered=sum(r["recoveryMinute"] is not None for r in rows))
+            for policy in ("old","sr","dynamic"):
+                counts = Counter(r[policy] for r in rows)
+                for state in ("TARGET","STOP","TIMEOUT","AMBIGUOUS","WAIT","NO_SETUP","ENTRY_GAP"):
+                    metrics[policy+"_"+state] = counts[state] if tf=="AVG" else None
+            if writer is None:
+                writer = csv.DictWriter(stream,list(metrics),lineterminator="\n")
+                writer.writeheader()
+            writer.writerow(metrics)
+
+
 def audit(path, output, universe=None, reference=None):
     counts = defaultdict(Counter)
     rows = list(reconstruct(path,counts,universe))
+    if not rows:
+        raise ValueError("No complete paired samples")
     end = max(counts)
     start = end-2*GRID
     print("coverage",dict(sorted(counts.items())))
+    if any(c["legacy_disagreement"] or c["mismatch"] for c in counts.values()):
+        raise ValueError("Legacy outcomes or score mismatch, inspect coverage before comparing")
     training = defaultdict(list)
     for r in rows:
         if r["known"] < start and r["cutoff"] < start-GRID-1:
@@ -182,6 +234,9 @@ def audit(path, output, universe=None, reference=None):
     profiles = reference or {f:ep.fit(v,start-1) for f,v in training.items()}
     output.with_suffix(".json").write_text(ep.encode(profiles),encoding="utf8")
     results = list(performance(rows,profiles,start,end))
+    if not results:
+        raise ValueError("No matched holdout observations")
+    grouped_report(results,profiles,output.with_suffix(".groups.csv"))
     with output.with_suffix(".csv").open("w",newline="",encoding="utf8") as file:
         writer = csv.DictWriter(file,[k for k in results[0] if k not in ("bars","scores","zones")]+list(exp.FRAMES))
         writer.writeheader()
