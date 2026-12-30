@@ -113,6 +113,106 @@ class CompactTests(unittest.TestCase):
             self.assertEqual(sum(int(r["matched_count"]) for r in pairs),4)
         self.assertEqual(len(self.history.recent_events(snapshot(version="first")["formula"],T+6000,targets_only=True)),0)
 
+    def test_match_requires_same_decision_and_horizon(self):
+        import csv, io, zipfile
+        from scanner.screening_history import export_zip
+        a, b, c = (snapshot(version=v) for v in "abc")
+        b["formula"]["evaluation"] = dict(DEFAULT_POLICY, horizons=dict(DEFAULT_POLICY["horizons"], AVG=10))
+        for data, at in ((a, T+5000), (b, T+5000), (c, T+5100)):
+            self.history.record(data, at)
+        file = self.root/"matched.zip"
+        export_zip(self.store.path, file)
+        with zipfile.ZipFile(file) as z:
+            rows = list(csv.DictReader(io.StringIO(z.read("matched_summary.csv").decode())))
+            self.assertEqual(sum(int(r["matched_count"]) for r in rows), 3)
+            self.assertFalse(any(r["timeframe"] == "AVG" for r in rows))
+
+    def test_sr_first_touch_is_separate_from_horizon_and_fixed_barriers(self):
+        data = snapshot()
+        row = data["rows"][0]
+        row["sr"] = dict(reference=100, atr=1, support=[dict(price=99)], resistance=[dict(price=101)])
+        row["mtfScore"]["average"] = 60
+        for i, f in enumerate(row["mtfScore"]["frames"]["1m"]["factors"]):
+            f["value"] = i / 3
+        self.history.record(data, T+5000)
+        entry = T + MINUTE
+        for i in range(15):
+            b = bar(entry+i*MINUTE, price=100, high=101.2, low=99.5)
+            self.archive.put("kline_1m","BTCUSDT",[(b[6], b)],b[6]+1)
+        reopened = ScreeningHistory(self.store.path, self.store.lock)
+        self.assertEqual(reopened.resolve(self.archive,entry+15*MINUTE), 3)
+        with reopened.db() as db:
+            saved = {r["timeframe"]:r for r in db.execute("SELECT * FROM screening_results")}
+        self.assertEqual(saved["AVG"]["sr_version"], "sr-v1")
+        self.assertEqual(saved["AVG"]["sr_state"], "TARGET")
+        self.assertEqual(saved["AVG"]["return_pct"], 0)
+        self.assertEqual(saved["5m"]["sr_state"], "STOP")
+        self.assertEqual(saved["5m"]["sr_tp"], 99)
+        self.assertEqual(saved["5m"]["sr_sl"], 101)
+        self.assertEqual(saved["5m"]["state"], "TIMEOUT")
+        self.assertEqual(json.loads(saved["1m"]["indicator_values"]), [i/3 for i in range(6)])
+        self.assertEqual(reopened.avg_counts(data["formula"]), {"TIMEOUT":1})
+
+    def test_sr_rejects_bad_distance_and_entry_gap(self):
+        from scanner.screening_history import sr_levels
+        sr = dict(reference=100, atr=1, support=[dict(price=99)], resistance=[dict(price=101)])
+        for invalid in (dict(support=[]),dict(atr=4),dict(atr=.1),dict(reference=100.3)):
+            self.assertEqual(sr_levels(dict(sr,**invalid),"UP"), (None,None))
+        data = snapshot()
+        data["rows"][0]["sr"] = sr
+        self.history.record(data,T+5000)
+        b = bar(T+MINUTE)
+        b[1] = 102
+        self.archive.put("kline_1m","BTCUSDT",[(b[6],b)],b[6]+1)
+        self.history.resolve(self.archive,T+2*MINUTE)
+        with self.history.db() as db:
+            r = db.execute("SELECT * FROM screening_results WHERE timeframe='1m'").fetchone()
+            self.assertEqual(r["sr_state"], "ENTRY_GAP")
+            self.assertEqual(r["entry_price"], 102)
+
+    def test_legacy_ledger_upgrade_keeps_rows_and_does_not_invent_sr(self):
+        from scanner.screening_history import EXTRA_COLUMNS, export_zip
+        self.history.record(snapshot(),T+5000)
+        with self.history.db() as db:
+            db.execute("DROP TABLE screening_coverage")
+            for column in EXTRA_COLUMNS:
+                db.execute(f"ALTER TABLE screening_results DROP COLUMN {column}")
+            original = [tuple(r) for r in db.execute("SELECT * FROM screening_results ORDER BY timeframe")]
+        export_zip(self.store.path, self.root/"legacy.zip")
+        h = ScreeningHistory(self.store.path,self.store.lock)
+        with h.db() as db:
+            rows = list(db.execute("SELECT * FROM screening_results ORDER BY timeframe"))
+        self.assertEqual([tuple(r)[:len(original[0])] for r in rows], original)
+        self.assertTrue(all(r["sr_version"] is None for r in rows))
+        self.assertEqual(h.resolve(self.archive,T+GRACE+20*MINUTE), 2)
+
+    def test_split_export_preserves_rows_headers_and_coverage(self):
+        import csv, io, zipfile
+        from scanner.screening_history import export_zip
+        self.history.record(snapshot(),T+5000)
+        with self.history.db() as db:
+            db.executemany("""INSERT INTO screening_results
+                (revision,symbol,timeframe,candle_time,observed_at,score,direction,
+                 entry_at,due_at,state,indicator_values)
+                SELECT revision,?,timeframe,candle_time,observed_at,score,direction,
+                 entry_at,due_at,state,? FROM screening_results WHERE symbol='BTCUSDT' AND timeframe='1m'""",
+                [(str(i),os.urandom(128).hex()) for i in range(600)])
+        parts = export_zip(self.store.path, self.root/"split.zip", max_bytes=170000)
+        self.assertGreater(len(parts),1)
+        seen = set()
+        for part in parts:
+            self.assertLessEqual(part.stat().st_size,170000)
+            with zipfile.ZipFile(part) as z:
+                self.assertIsNone(z.testzip())
+                if 'coverage.csv' in z.namelist():
+                    coverage = next(csv.DictReader(io.StringIO(z.read('coverage.csv').decode())))
+                    self.assertEqual(coverage['unavailable'], '1')
+                for row in csv.DictReader(io.StringIO(z.read('screening_results.csv').decode())):
+                    key = row['symbol'], row['timeframe']
+                    self.assertNotIn(key, seen)
+                    seen.add(key)
+        self.assertEqual(len(seen),604)
+
     def test_fresh_start_no_legacy_rewrite(self):
         before = (self.root/"signals.sqlite3").read_bytes()
         folder=self.root/"fresh"

@@ -2,6 +2,7 @@
 """Scalp Radar v0.5 — Top 10 active journeys, fast watch, read-only."""
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import os
@@ -11,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from concurrent.futures.process import BrokenProcessPool
 import multiprocessing
-from scan_math import (ema,rsi,atr,macd_hist,parse_klines,indicators,detail_indicators,extra_indicators,regime,utc_vwap,price_return,rsi_reversal_watch,compute_scan_math)
+from scan_math import (price_zones,ema,rsi,atr,macd_hist,parse_klines,indicators,detail_indicators,extra_indicators,regime,utc_vwap,price_return,rsi_reversal_watch,compute_scan_math)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from signals import SignalStore, ACTIVE_LIMIT, TRACKING_LIMIT
@@ -289,6 +290,11 @@ def snapshot(symbol):
     # A cached response containing an unfinished bar must never become a final
     # candle just because the local clock crossed the next interval boundary.
     for tf, limit, ttl in (('5m',400,24), ('15m',260,60), ('1h',260,110), ('4h',260,160)):
+        if COMPACT and STREAM is not None:
+            cached = STREAM.candles(symbol, tf, WS_LIMIT[tf]-1, now_ms, observed_at=now_ms)
+            if cached:
+                data[tf] = cached
+                continue
         endpoints[tf] = ('/fapi/v1/klines', dict(symbol=symbol, interval=tf, limit=limit,
                                                endTime=close_at(now_ms, WS_TF[tf])), ttl)
     if STREAM is not None:
@@ -326,6 +332,17 @@ def snapshot(symbol):
         "lastPrice":current, "issues":errors,
         "chart5m": charts.pop('5m'), "charts": charts,
     }
+    if COMPACT:
+        obj['zones'] = {}
+        for name, frames in (('scalping', experimental.FRAMES), ('swing', experimental.SWING_FRAMES)):
+            windows = {tf: kline[tf][-experimental.WINDOW:] for tf in frames
+                       if len(kline[tf]) >= experimental.WINDOW and
+                       kline[tf][-1]['closeTime'] == close_at(now_ms, WS_TF[tf])}
+            if len(windows) == len(frames):
+                reference = current or windows[frames[0]][-1]['close']
+                volatility = atr(windows[frames[1]], 14)
+                obj['zones'][name] = dict(reference=reference, quote=bool(current),
+                                          **price_zones(windows, reference, volatility))
     if all(len(kline[tf]) >= 220 and kline[tf][-1]['closeTime'] == close_at(now_ms, WS_TF[tf])
            for tf in ('5m','15m','1h','4h')):
         obj['analysis'] = build_analysis(obj)
@@ -909,30 +926,39 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False,
         return state,new_filters and not need_start,mode,now_ms
 
 
-def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False):
+def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, *, preset='futures'):
+    if preset not in ('futures', 'experimental'):
+        raise ValueError('Unknown dashboard preset')
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)
-    if COMPACT:
+    if COMPACT or preset == 'experimental':
         # Preserve dashboard contract with current 3+3 observations and actual evaluated outcomes.
-        with STREAM.lock:
-            quotes = dict(STREAM.quotes)
+        quotes = {}
+        if STREAM is not None:
+            with STREAM.lock:
+                quotes = dict(STREAM.quotes)
         rows = []
         for row in state['rows']:
-            market = dict(row, pct24h=row.get('change24h'))
+            # Legacy scanner rows can contain R8 scores and journeys. Share only market fields.
+            market = {k: row[k] for k in ('symbol', 'turnover24h', 'underlyingType', 'contractType',
+                                          'exchange', 'livePrice', 'quoteAt') if k in row}
+            market['pct24h'] = row.get('change24h', row.get('pct24h'))
             if row['symbol'] in quotes:
                 market['livePrice'], market['quoteAt'] = quotes[row['symbol']]
             rows.append(market)
-        scores = FUTURES_SCORE
+        scores = EXPERIMENTAL if preset == 'experimental' else FUTURES_SCORE
+        if STREAM is None:
+            scores = {'status': 'WEBSOCKET_OFF'}
         observed = scores.get('observedAt', 0)
-        ready = sum('mtfScore' in r for r in scores.get('rows', [])) if 0 <= now_ms-observed <= 90000 else 0
-        total = state['universe'] or len(rows)
-        from scanner.screening_history import dashboard_rows
-        rows, signals = dashboard_rows(rows, scores, now_ms)
-        return dict(engine='3+3', rows=rows, signals=signals, activeSignals=len(signals), activeLimit=10,
-                    running=state['running'], mode=mode, total=total, universe=total,
+        total = len(rows)
+        rows, signals = experimental.dashboard_rows(rows, scores, now_ms)
+        ready = sum('mtfScore' in row for row in rows)
+        return dict(engine='3+3', preset=preset, formula=scores.get('formula'), counts=scores.get('counts'),
+                    status=scores.get('status'), rows=rows, signals=signals, activeSignals=len(signals), activeLimit=10,
+                    running=state['running'], mode=mode, total=total, universe=state['universe'] or total,
                     processed=total if observed else 0, successful=ready, cacheSkipped=max(0,total-ready),
                     completedAt=observed or None, startedAt=state['startedAt'],
                     errors=state['errors'][:10], errorCount=len(state['errors']),
-                    message='Skor 3+3 dari candle tertutup', phase=state['phase'])
+                    message='Skor 3+3 dari candle tertutup', phase=state.get('phase'))
     fresh = state['rows']
     from_disk,active = STORE.dashboard_snapshot(now_ms)
     # While the scan progresses, snapshots may be up to 36h old: explicitly
@@ -992,6 +1018,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        if len(content) > 16_384 and ctype.startswith('application/json'):
+            self.send_header('Vary', 'Accept-Encoding')
+            if 'gzip' in self.headers.get('Accept-Encoding', '').lower().replace(' ', '').split(','):
+                content = gzip.compress(content, compresslevel=1)
+                self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Length', str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -1080,7 +1111,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/events':
-            self._reply(200, json.dumps({'events':FUTURES_SCORE.get('history',[]) if COMPACT else STORE.audit_events(200)}).encode(),'application/json')
+            if parse_qs(route.query).get('preset') == ['experimental']:
+                events = EXPERIMENTAL.get('history', [])
+            else:
+                events = FUTURES_SCORE.get('history', []) if COMPACT else STORE.audit_events(200)
+            self._reply(200, json.dumps({'events': events}).encode(), 'application/json')
         elif route.path == '/api/experimental/history':
             try:
                 payload=SCREEN_HISTORY.summary() if SCREEN_HISTORY is not None else {'enabled':False}
@@ -1102,8 +1137,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 mode = args.get('mode', [DEFAULT_MODE])[0].lower()
                 turnover = int(args.get('min_turnover', [str(DEFAULT_TURNOVER)])[0])
-                payload = read_scanner(mode, turnover, args.get('force', ['0'])[0] == '1')
-                self._reply(200, json.dumps(payload, allow_nan=False).encode(), 'application/json; charset=utf-8')
+                payload = read_scanner(mode, turnover, args.get('force', ['0'])[0] == '1',
+                                       preset=args.get('preset', ['futures'])[0])
+                self._reply(200, json.dumps(payload, allow_nan=False, separators=(',', ':')).encode(), 'application/json; charset=utf-8')
             except (ValueError, TypeError) as e:
                 self._reply(400, json.dumps({'error': str(e)}).encode(), 'application/json; charset=utf-8')
             except Exception as e:
@@ -1179,6 +1215,8 @@ def refresh_experimental(now):
         for key, snapshot in paired.items():
             if SCREEN_HISTORY is not None and 'formula' in snapshot:
                 SCREEN_HISTORY.record(snapshot, decision)
+                if key == 'experimental':
+                    snapshot['counts'] = SCREEN_HISTORY.avg_counts(snapshot['formula'])
                 snapshot['targets'] = SCREEN_HISTORY.recent_events(snapshot['formula'], decision, targets_only=True)
                 snapshot['history'] = SCREEN_HISTORY.recent_events(snapshot['formula'], decision, targets_only=False)
         FUTURES_SCORE, EXPERIMENTAL = paired['futures'], paired['experimental']

@@ -278,36 +278,92 @@ def compute_scan_math(raw_sets,raw,now,want_minute,minute_error=None):
 PERIODS = {'MACD': 3, 'EMA': 2, 'RSI': 1, 'OBV': 1, 'ROC': 1, 'RVOL': 1, 'ATR': 1, 'ADX': 1}
 
 
-def experimental_values(rows, slots):
-    closes = [bar['close'] for bar in rows]
-    price = closes[-1]
-    signed, support = {}, {}
-    for slot in slots:
-        name, periods = slot['id'], slot['periods']
-        n = periods[0]
-        if name == 'MACD':
+def indicator_value(rows, key, periods, cache):
+    """Cache raw readings only within one symbol, timeframe and cutoff."""
+    token = (key, *periods)
+    if token in cache:
+        return cache[token]
+    n = periods[0]
+    if key in ('MACD', 'EMA', 'RSI'):
+        closes = [bar['close'] for bar in rows]
+        if key == 'MACD':
             value = macd_hist(closes, *periods)
-            signed[name] = value / (abs(value) + price * 0.001)
-        elif name == 'EMA':
-            gap = ema(closes, n)[-1] - ema(closes, periods[1])[-1]
-            signed[name] = gap / (abs(gap) + price * 0.001)
-        elif name == 'RSI':
-            signed[name] = (rsi(closes, n) - 50) / 50
-        elif name == 'OBV':
-            signed[name] = obv_flow(rows, n)
-        elif name == 'ROC':
-            change = price_return(rows, n)
-            signed[name] = change / (abs(change) + 1)
-        elif name == 'RVOL':
-            support[name] = relative_volume(rows, n)
-        elif name == 'ATR':
-            distance = atr(rows, n)
-            support[name] = abs(price - closes[-2]) / distance if distance else None
-        elif name == 'ADX':
-            support[name] = directional_movement(rows, n)[0] / 25
+        elif key == 'EMA':
+            value = ema(closes, n)[-1] - ema(closes, periods[1])[-1]
         else:
-            raise ValueError('Unknown indicator ' + name)
-    return signed, support
+            value = rsi(closes, n)
+    elif key == 'OBV':
+        value = obv_flow(rows, n)
+    elif key == 'ROC':
+        value = price_return(rows, n)
+    elif key == 'RVOL':
+        value = relative_volume(rows, n)
+    elif key == 'ATR':
+        value = atr(rows, n)
+    elif key == 'ADX':
+        value = directional_movement(rows, n)[0]
+    else:
+        raise ValueError('Unknown indicator ' + key)
+    cache[token] = value
+    return value
+
+
+def experimental_values(rows, slots, cache):
+    price = rows[-1]['close']
+    signed, support, raw = {}, {}, {}
+    for slot in slots:
+        key = slot['id']
+        v = raw[key] = indicator_value(rows, key, slot['periods'], cache)
+        if v is None or not math.isfinite(v):
+            return None
+        if key in ('MACD', 'EMA'):
+            signed[key] = v / (abs(v) + price * 0.001)
+        elif key == 'RSI':
+            signed[key] = (v - 50) / 50
+        elif key == 'OBV':
+            signed[key] = v
+        elif key == 'ROC':
+            signed[key] = v / (abs(v) + 1)
+        elif key == 'RVOL':
+            support[key] = v
+        elif key == 'ATR':
+            if not v:
+                return None
+            support[key] = abs(price - rows[-2]['close']) / v
+        elif key == 'ADX':
+            support[key] = v / 25
+    return signed, support, raw
+
+
+def price_zones(frames, price, volatility):
+    """Confirmed two-sided pivots on closed, contiguous bars supplied by the caller."""
+    zones = {'support': [], 'resistance': []}
+    if not price or not volatility or volatility <= 0:
+        return zones
+    for field, side, sign in (('low', 'support', -1), ('high', 'resistance', 1)):
+        pivots = []
+        for tf, bars in frames.items():
+            values = [b[field] * sign for b in bars]
+            for i in range(2, len(values)-2):
+                v = values[i]
+                if v > price * sign and v > max(values[i-2], values[i-1], values[i+1], values[i+2]):
+                    pivots.append((v, tf))
+        # Bound the full cluster width, so a chain of near neighbours cannot span the chart.
+        groups = []
+        for value, tf in sorted(pivots):
+            if not groups or value - groups[-1][0][0] > volatility * 0.35:
+                groups.append([])
+            groups[-1].append((value, tf))
+        for group in groups:
+            if len(group) < 2:
+                continue
+            level = sign * sum(x for x, _ in group) / len(group)
+            sources = {t for _, t in group}
+            zones[side].append(dict(price=level, distancePct=(level/price-1)*100,
+                                    strength=len(group), frames=[tf for tf in frames if tf in sources]))
+            if len(zones[side]) == 3:
+                break
+    return zones
 
 
 def warning_values(value, config, timeframe):

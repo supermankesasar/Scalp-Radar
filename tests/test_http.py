@@ -1,4 +1,5 @@
 """Offline HTTP integration smoke test with a mocked Binance transport."""
+import gzip
 import json
 import tempfile
 import threading
@@ -14,6 +15,37 @@ from scanner.research_history import ResearchHistory
 from tests.test_app import fake_market
 
 class HttpApiTests(unittest.TestCase):
+    def test_compact_dashboard_and_history_stay_on_selected_preset(self):
+        from stream_engine import StreamEngine
+        from scanner import experimental as exp
+        from tests.test_experimental import NOW, bars
+
+        candles = {tf: bars(tf) for tf in exp.FRAMES}
+        alternate = exp.load_formula(selection='experimental')
+        rows = [exp.score(f'S{i}', candles, NOW, alternate) for i in range(12)]
+        state = dict(app.SCAN_STATE, rows=[{'symbol':r['symbol']} for r in rows], errors=[])
+        snap = dict(formula=alternate, version=alternate['version'], rows=rows,
+                    history=[{'symbol':'ONLY_ALT'}], observedAt=NOW)
+        with ThreadingHTTPServer(('127.0.0.1',0),app.Handler) as srv, \
+             patch.object(app, 'COMPACT', True), patch.object(app, 'STREAM', StreamEngine()), \
+             patch.object(app, 'EXPERIMENTAL', snap), patch.object(app, 'FUTURES_SCORE', {}), \
+             patch.object(app, 'schedule_scan', return_value=(state,False,'all',NOW)):
+            threading.Thread(target=srv.serve_forever,daemon=True).start()
+            base = f'http://127.0.0.1:{srv.server_port}/api/'
+            try:
+                req = urllib.request.Request(base+'scan?preset=experimental', headers={'Accept-Encoding':'gzip'})
+                with urllib.request.urlopen(req,timeout=5) as r:
+                    self.assertEqual(r.headers['Content-Encoding'], 'gzip')
+                    payload = json.loads(gzip.decompress(r.read()))
+                self.assertEqual(payload['preset'], 'experimental')
+                self.assertEqual(payload['signals'][0]['filterId'], alternate['version'])
+                with urllib.request.urlopen(base+'events?preset=experimental',timeout=5) as r:
+                    self.assertEqual(json.load(r)['events'], snap['history'])
+                with urllib.request.urlopen(base+'events',timeout=5) as r:
+                    self.assertEqual(json.load(r)['events'], [])
+            finally:
+                srv.shutdown()
+
     def test_health_and_scanner_end_to_end(self):
         with tempfile.TemporaryDirectory() as td:
             old_store=app.STORE

@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 
 from candle_recovery import valid_kline
-from scan_math import PERIODS, experimental_values, parse_klines, price_return, relative_volume, ema, regime
+from scan_math import PERIODS, experimental_values, parse_klines, price_return, indicator_value, price_zones, ema, regime
 from stream_engine import TF, close_at
 
 CONFIG = Path(__file__).resolve().parents[1] / 'formulas.json'
 FRAMES = ('1m', '5m', '15m')
+SWING_FRAMES = ('15m', '1h', '4h')
 WINDOW = 99  # Same complete history length on every timeframe.
 
 
@@ -21,6 +22,8 @@ def load_formula(path=None, *, selection='active', data=None):
     data = json.loads(path.read_text(encoding='utf-8-sig')) if data is None else data
     name = data[selection]
     preset = data['formulas'][name]
+    if selection == 'experimental' and name == data.get('active'):
+        raise ValueError('Experimental must use a distinct preset')
     if not isinstance(name, str) or not name.strip() or set(preset) != {'primary', 'secondary'}:
         raise ValueError('Formula aktif tidak valid')
     slots, seen = [], set()
@@ -55,11 +58,12 @@ def load_formula(path=None, *, selection='active', data=None):
     return result
 
 
-def frame_score(rows, slots):
+def frame_score(rows, slots, cache):
     """One axis, SHORT 0 / neutral 50 / LONG 100. Volume never picks a side."""
-    signed, support = experimental_values(rows, slots)
-    if any(x is None or not math.isfinite(x) for x in (*signed.values(), *support.values())):
+    readings = experimental_values(rows, slots, cache)
+    if readings is None:
         return None
+    signed, support, raw = readings
     weights = {s['id']: s['weight'] for s in slots}
     bias = sum(weights[k] * v for k, v in signed.items()) / sum(weights[k] for k in signed)
     values = {**signed, **{k: bias * min(1, v) for k, v in support.items()}}
@@ -67,14 +71,14 @@ def frame_score(rows, slots):
     for s in slots:
         w, key = s['weight'], s['id']
         points = w * (1 + max(-1, min(1, values[key]))) / 2
-        factors.append(dict(id=key, label=s['label'], group=s['group'], max=w, points=points))
+        factors.append(dict(id=key, label=s['label'], group=s['group'], max=w, points=points, value=raw[key]))
     return {'factors': factors, 'score': sum(x['points'] for x in factors), 'closeTime': rows[-1]['closeTime']}
 
 
-def prepare_frames(candles, asof):
+def prepare_frames(candles, asof, frames=FRAMES):
     """Validate and parse each complete, causally aligned candle window once."""
     prepared = {}
-    for tf in FRAMES:
+    for tf in frames:
         step = TF[tf]
         raw = candles.get(tf)
         if not raw:
@@ -89,36 +93,43 @@ def prepare_frames(candles, asof):
     return prepared
 
 
-def score(symbol, candles, asof, formula):
+def score(symbol, candles, asof, formula, *, frames=FRAMES):
     """Use only a complete, aligned window. Missing data isn't a neutral score."""
-    return score_prepared(symbol, prepare_frames(candles, asof), asof, formula)
+    if frames not in (FRAMES, SWING_FRAMES):
+        raise ValueError('Unsupported timeframe combination')
+    return score_prepared(symbol, prepare_frames(candles, asof, frames), asof, formula)
 
 
-def score_prepared(symbol, prepared, asof, formula):
+def score_prepared(symbol, prepared, asof, formula, caches=None):
     missing = {'symbol': symbol, 'status': 'WARMUP'}
-    if prepared is None:
+    if not prepared or tuple(prepared) not in (FRAMES, SWING_FRAMES):
         return missing
+    if caches is None:
+        caches = {tf: {} for tf in prepared}
     frames = {}
     for tf, rows in prepared.items():
-        frame = frame_score(rows, formula['slots'])
+        frame = frame_score(rows, formula['slots'], caches[tf])
         if frame is None:
             return missing
         frames[tf] = frame
-    average = sum(f['score'] for f in frames.values()) / len(FRAMES)
+    average = sum(f['score'] for f in frames.values()) / len(frames)
     side = 'UP' if average > 50 else 'DOWN' if average < 50 else 'NEUTRAL'
     aligned = all((f['score'] - 50) * (average - 50) > 0 for f in frames.values())
-    payload = dict(schema=1, version=formula['version'], mode='SCALPING', symbol=symbol,
-                   direction=side, cutoff=frames['1m']['closeTime'], frames=frames, average=average)
-    m5 = prepared['5m']
-    context = dict(pct15m=price_return(m5,3), pct60m=price_return(m5,12),
-                   relVolume5m=relative_volume(m5))
+    swing = '1h' in frames
+    payload = dict(schema=1, version=formula['version'], mode='SWING' if swing else 'SCALPING', symbol=symbol,
+                   direction=side, cutoff=frames['15m' if swing else '1m']['closeTime'], frames=frames, average=average)
+    context = {}
+    if not swing:
+        m5 = prepared['5m']
+        context = dict(pct15m=price_return(m5,3), pct60m=price_return(m5,12),
+                       relVolume5m=indicator_value(m5, 'RVOL', [20], caches['5m']))
     return dict(symbol=symbol, direction=side, status='ALIGNED' if aligned else 'MIXED',
                 final=average, lastSeen=asof, mtfScore=payload, **context)
 
 
 def snapshot(stream, asof):
     """One immutable result per WebSocket minute, shared by every browser."""
-    formula = load_formula()
+    formula = load_formula(selection='experimental')
     with stream.lock:
         symbols = sorted(stream.symbols)
     results = []
@@ -128,8 +139,7 @@ def snapshot(stream, asof):
             results.append(score(symbol, bars, asof, formula))
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
-    return dict(version=formula['version'], observedAt=asof, rows=results,
-                **({'formula': formula} if 'evaluation' in formula else {}))
+    return dict(version=formula['version'], observedAt=asof, rows=results, formula=formula)
 
 def snapshot_pair(stream, asof):
     """Read one configuration and one aligned candle window per symbol for both presets."""
@@ -148,8 +158,6 @@ def snapshot_pair(stream, asof):
             output[key] = {'rows': [], 'status': 'NO_PRESET'}
             continue
         try:
-            if key == 'experimental' and data.get(selection) == data.get('active'):
-                raise ValueError('Experimental must use a distinct preset')
             formulas[key] = load_formula(path, selection=selection, data=data)
         except (ValueError, TypeError, KeyError, ArithmeticError):
             output[key] = {'rows': [], 'status': 'CONFIG_ERROR'}
@@ -158,16 +166,23 @@ def snapshot_pair(stream, asof):
     with stream.lock:
         symbols = sorted(stream.symbols)
     for key, formula in formulas.items():
-        output[key] = dict(version=formula['version'], observedAt=asof, rows=[],
-                           **({'formula': formula} if 'evaluation' in formula else {}))
+        output[key] = dict(version=formula['version'], observedAt=asof, rows=[], formula=formula)
+    research = any('evaluation' in f for f in formulas.values())
     for symbol in symbols:
         try:
             candles = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
             prepared = prepare_frames(candles, asof)
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
-            candles = None
+            candles = prepared = None
+        caches = {tf: {} for tf in FRAMES}
         context = {}
-        if candles is not None and prepared is not None:
+        if prepared is not None:
+            if research:
+                volatility = indicator_value(prepared['5m'], 'ATR', [14], caches['5m'])
+                reference = prepared['1m'][-1]['close']
+                zones = price_zones(prepared, reference, volatility)
+                context['sr'] = dict(atr=volatility, reference=reference,
+                                     support=zones['support'], resistance=zones['resistance'])
             for tf in ('1h','4h'):
                 try:
                     raw = stream.candles(symbol,tf,220,asof,observed_at=asof)
@@ -179,8 +194,43 @@ def snapshot_pair(stream, asof):
                     pass
         for key, formula in formulas.items():
             try:
-                row = score_prepared(symbol, prepared, asof, formula) if candles is not None else None
+                row = score_prepared(symbol, prepared, asof, formula, caches) if candles is not None else None
             except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                 row = None
             output[key]['rows'].append(dict(row, **context) if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
     return output
+
+
+def dashboard_rows(market, snapshot, now):
+    """Use the original dashboard contract without inventing entry/price/outcome."""
+    fresh = 0 <= now-snapshot.get("observedAt", 0) <= 90000
+    scored = {r["symbol"]: r for r in snapshot.get("rows", []) if fresh and "mtfScore" in r}
+    quotes = {r["symbol"]: r for r in market}
+    ranked = sorted((r for r in scored.values() if r["symbol"] in quotes and r["direction"] != "NEUTRAL"),
+                    key=lambda r: (-abs(r["final"]-50), r["symbol"]))[:10]
+    events = {}
+    top = []
+    for r in ranked:
+        e = dict(r, candidate=True, status="PENDING", setupActive=True,
+                 startedAt=r["lastSeen"], lastScore=r["final"], filterId=snapshot.get("version"),
+                 lastPrice=quotes[r["symbol"]].get("livePrice"))
+        e.pop("sr", None)
+        top.append(e)
+        events.setdefault(r["symbol"], []).append(e)
+    for e in snapshot.get("targets", []):
+        if 0 <= now-e["lastSeen"] <= 6*3600000:
+            events.setdefault(e["symbol"], []).append(e)
+    result = []
+    for m in market:
+        r = scored.get(m["symbol"])
+        journeys = events.get(m["symbol"], [])
+        categories = list(dict.fromkeys(("POTENSI_" if e["status"] == "PENDING" else "SUDAH_") +
+                                        ("NAIK" if e["direction"]=="UP" else "TURUN") for e in journeys))
+        result.append(dict(m, **(dict(score=r["final"], final=r["final"], mtfScore=r["mtfScore"],
+                                     direction=r["direction"], lastSeen=r["lastSeen"],
+                                     pct15m=r.get("pct15m"), pct60m=r.get("pct60m"), relVolume5m=r.get("relVolume5m"),
+                                     trend1h=r.get("trend1h"), trend4h=r.get("trend4h"),
+                                     lastClosed5m=r["mtfScore"]["frames"]["5m"]["closeTime"]) if r else {}),
+                           journeys=journeys, categories=categories,
+                           category=categories[0] if categories else "NETRAL"))
+    return result, top

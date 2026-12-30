@@ -2,7 +2,7 @@
 
 Satu scanner Binance USDⓈ-M. Launcher Windows **START.bat** memakai profil compact dengan engine 3+3 sebagai skor utama **Futures**. Tab **Experimental** memakai mesin dan candle yang sama, tetapi preset pembanding berbeda. R8 tetap tersedia untuk riset historis, bukan ranking compact. Pada profil Fresh, skor dan hasilnya tersimpan terpisah dari data pasar.
 
-[Ubah formula](formulas.json) · [Panduan Windows](docs/README-START.txt) · [Persiapan VPS](docs/VPS.md) · [Handoff](docs/knowledge/CURRENT_HANDOFF.md) · [Audit dan hasil riset](docs/audit/README.md)
+[Audit dua preset dan uji S/R](docs/audit/COMPACT_3PLUS3.md) · [Ubah formula](formulas.json) · [Panduan Windows](docs/README-START.txt) · [Persiapan VPS](docs/VPS.md) · [Handoff](docs/knowledge/CURRENT_HANDOFF.md) · [Audit dan hasil riset](docs/audit/README.md)
 
 ## Peta kode
 
@@ -31,6 +31,12 @@ Gunakan **START.bat** di `D:\ScalpRadar` setelah scanner lama dihentikan. Ini sa
 Fresh menghentikan pencatatan research R10/R11/R12, Spot flow dan arsip derivatif lama; tab dan tampilan tetap sama. Tidak ada pengambilan REST tambahan demi pencatatan Experimental. Satu scanner, satu sumber candle. Jika candle belum lengkap, tidak ada skor palsu.
 
 Kedua preset menggunakan 3 indikator utama + 3 indikator sekunder. Di `formulas.json`, bagian `evaluation` terpisah dari skor dan bisa diganti. Default sementara: target 3%, stop 1,5%, horizon 1m/5m/15m sesuai TF dan AVG 15m. Ini bukan parameter teruji. Setiap candle/timeframe dicatat sekali per versi formula + evaluasi + revisi mesin skor; arah dihitung dari skor timeframe sendiri (50 netral). Entry adalah open 1m berikutnya setelah keputusan aktual; data harga yang lebih awal tidak boleh menjadi hasil. Sesudah horizon selesai, status menunjukkan TARGET, STOP, AMBIGUOUS (keduanya di satu menit), TIMEOUT, NEUTRAL, atau UNOBSERVED (data tidak lengkap setelah masa tunggu satu jam). Return, MFE dan MAE diukur atas horizon utuh, bukan P&L eksekusi. Fee tidak mengubah skor.
+
+Dashboard compact menggunakan satu tabel, Top 3, empat kategori, dan panel detail untuk dua preset. Tab Experimental memilih `/api/scan?preset=experimental` dan `/api/events?preset=experimental`. Hasil AVG pada panel formula menghitung observasi untuk revisi evaluasi aktif. Satu koin bisa muncul tiap menit. Angka ini tidak menunjukkan jumlah transaksi independen.
+
+Pada grafik 1m/5m/15m, S/R memakai trio Scalping. Grafik 1h/4h memakai trio Swing. S/R tidak menambah poin. `sr-v1` menyimpan simulasi pembanding di baris observasi yang sama. Profil compact belum memasok candle Spot untuk ini.
+
+**Ekspor Windows** menggunakan [EXPORT.bat](EXPORT.bat). Ambil ZIP beserta semua bagian `.partNNN.zip` dengan nama dasar sama dari `exports/`. Setiap bagian maksimal 100 MB dan dapat dibuka terpisah. Gabungkan CSV bernama sama dengan satu header. Untuk VPS gunakan `python -m scanner.screening_history /path/to/database/signals.sqlite3 comparison.zip`. Sediakan ruang untuk salinan kerja sementara SQLite, indeks dan ZIP. Lihat [kontrak kolom dan batas interpretasi](docs/audit/COMPACT_3PLUS3.md).
 
 Riwayat ringkas dapat dibaca di [API history](http://127.0.0.1:8765/api/experimental/history). Untuk ekspor CSV dari direktori kode, gunakan interpreter runtime:
 

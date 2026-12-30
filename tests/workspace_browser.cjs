@@ -21,6 +21,14 @@ const frame={score:80,factors:[25,25,20,10,10,10].map((max,i)=>({
 const example={symbol:'ADAUSDT',direction:'UP',status:'ALIGNED',lastSeen:now,final:80,
  mtfScore:{schema:1,symbol:'ADAUSDT',mode:'SCALPING',direction:'UP',version:'test',cutoff:now-1000,
  frames:{'1m':frame,'5m':frame,'15m':frame},average:80}};
+const candidate={...example,candidate:true,lastScore:80,status:'PENDING',setupActive:true,startedAt:now};
+const experiment={...scan,engine:'3+3',preset:'experimental',signals:[candidate],
+ rows:[{...row('ADAUSDT',[candidate],['POTENSI_NAIK']),...example,score:80},{symbol:'XYZUSDT',categories:[],journeys:[]}],
+ formula:{version:'test-v1',slots:frame.factors.map(f=>({...f,periods:[14],weight:f.max})),evaluation:{targetPct:3,stopPct:1.5,horizons:{AVG:15}}},
+ counts:{TARGET:7,STOP:9,AMBIGUOUS:2,TIMEOUT:20,PENDING:5}};
+const zone={strength:3,frames:['1m','5m']};
+const zones={scalping:{reference:100,quote:true,support:[{...zone,price:99,distancePct:-1}],
+ resistance:[{...zone,price:101,distancePct:1}]}};
 (async()=>{
  const browser=await chromium.launch({headless:true,...(process.env.SCANNER_BROWSER_EXE?{executablePath:process.env.SCANNER_BROWSER_EXE}:{}),args:['--no-sandbox','--disable-gpu']});
  for(const [width,height,theme] of [[320,720,'dark'],[390,844,'dark'],[768,1024,'light'],[1024,768,'dark'],[1366,768,'dark'],[1440,900,'dark'],[1920,1080,'light']]){
@@ -31,9 +39,8 @@ const example={symbol:'ADAUSDT',direction:'UP',status:'ALIGNED',lastSeen:now,fin
    if(p==='/')return route.fulfill({contentType:'text/html',body:html});
    if(p==='/ui.js')return route.fulfill({contentType:'application/javascript',body:js});
    let body={};
-   if(p==='/api/scan')body=scan;
-   else if(p==='/api/experimental')body={observedAt:now,version:'test',rows:[example,{symbol:'XYZUSDT',status:'WARMUP'}]};
-   else if(p==='/api/snapshot'){snapshots++;body=data;}
+   if(p==='/api/scan')body=u.searchParams.get('preset')==='experimental'?experiment:scan;
+   else if(p==='/api/snapshot'){snapshots++;body={...data,zones};}
    else if(p==='/api/movement/held')body={...moves,minutes:Number(u.searchParams.get('minutes'))};
    else if(p==='/api/movement')body={enabled:true,covered1m:500,covered5m:500,universe:520,moves:[{symbol:'AVAXUSDT',at:now,pct1m:.9,pct5m:2.2}]};
    else if(p==='/api/events')body={events:[]};
@@ -92,15 +99,33 @@ const example={symbol:'ADAUSDT',direction:'UP',status:'ALIGNED',lastSeen:now,fin
   await page.keyboard.press('Escape');
   if(width>=1440){await page.locator('#fullTable').click();assert.equal(await page.locator('#signalWorkspace').evaluate(e=>e.classList.contains('wide-table')),true);await page.locator('#rows tr[data-symbol="AVAXUSDT"]').click();assert.equal(await page.locator('#detail').getAttribute('aria-modal'),'true');await page.keyboard.press('Escape')}
   await page.locator('#navExperimental').click();
-  await page.locator('#experimentalTop .live-card').first().click({timeout:3000});
-  assert.equal(await page.locator('#experimentalDetails .mtf-factors tbody tr').count(),7);
-  assert.equal(await page.locator('#experimentalRows .spot-feed-row').count(),2);
-  await page.locator('#experimentalSearch').fill('xyz');
-  assert.match(await page.locator('#experimentalRows').innerText(),/Menunggu data/);
+  await page.locator('#topLiveCards .live-card').first().click({timeout:3000});
+  await page.locator('#chart .sr-tag').first().waitFor({timeout:3000});
+  assert.equal(await page.locator('#detailSymbol').innerText().then(t=>t.startsWith('ADAUSDT')),true);
+  assert.equal(await page.locator('#scoreBreakdown .mtf-factors tbody tr').count(),7);
+  assert.equal(await page.locator('#topLiveCards .mtf-chip').count(),3);
+  assert.match(await page.locator('#topLiveCards').innerText(),/AVG 80/);
+  assert.ok(await page.locator('#topLiveCards .mtf-chip').evaluateAll(chips=>chips.every(c=>c.scrollWidth<=c.clientWidth+1)));
+  assert.equal(await page.locator('.hybrid-pulse').isVisible(),false);
+  assert.equal(await page.locator('#hybridRadarTitle').isVisible(),false);
+  assert.equal(await page.locator('#formulaPrimary b,#formulaSecondary b').count(),6);
+  assert.match(await page.locator('#formulaSample').innerText(),/43 observasi/);
+  assert.equal(await page.locator('#chart .sr-line').count(),2);
+  assert.match(await page.locator('#zonePanel').innerText(),/3 pivot/);
+  await page.getByRole('button',{name:'S/R',exact:true}).click();
+  assert.equal(await page.locator('#chart .sr-line').count(),0);
+  await page.locator('#closeDetail').click();
+  assert.equal(await page.locator('#rows tr[data-symbol]').count(),2);
+  await page.locator('#search').fill('xyz');
+  assert.match(await page.locator('#rows').innerText(),/Menunggu data/);
+  assert.equal(await page.locator('#tabs [data-category]').count(),4);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),'Experimental overflows at '+width);
   await page.locator('#navFutures').click();
   assert.equal(await page.locator('#scalpingPanel').isVisible(),true);
   assert.equal(await page.locator('#experimentalPanel').isVisible(),false);
+  await page.locator('#rows tr[data-symbol="AVAXUSDT"]').waitFor({timeout:3000});
+  assert.equal(await page.locator('.hybrid-pulse').isVisible(),true);
+  assert.equal(await page.locator('#rows tr[data-symbol="ADAUSDT"]').count(),0);
   assert.deepEqual(errors,[]);console.log('PASS',width,theme,'mocked snapshots',snapshots,over);
   await page.close();
  }

@@ -130,6 +130,57 @@ class ExperimentalTests(unittest.TestCase):
             self.assertEqual(ledger.record.call_count, 2)
             self.assertNotEqual(app.FUTURES_SCORE['version'], app.EXPERIMENTAL['version'])
 
+    def test_identical_indicators_computed_once_and_scores_unchanged(self):
+        import scan_math
+        stream = StreamEngine()
+        stream.set_symbols({'A'})
+        for tf, rows in self.raw.items():
+            stream.seed('A', tf, rows, NOW)
+        expected = [exp.score('A', self.raw, NOW, exp.load_formula(selection=key))
+                    for key in ('active', 'experimental')]
+        with patch('scan_math.rsi', wraps=scan_math.rsi) as rsi, \
+             patch('scan_math.atr', wraps=scan_math.atr) as atr, \
+             patch('scan_math.relative_volume', wraps=scan_math.relative_volume) as volume, \
+             patch('scan_math.directional_movement', wraps=scan_math.directional_movement) as adx:
+            pair = exp.snapshot_pair(stream, NOW)
+        self.assertEqual([f.call_count for f in (rsi, atr, volume, adx)], [3]*4)
+        for result, ref in zip(pair.values(), expected):
+            self.assertEqual(result['rows'][0]['mtfScore'], ref['mtfScore'])
+
+    def test_dashboard_isolates_experimental_and_filters_before_ranking(self):
+        stream = StreamEngine()
+        state = dict(app.SCAN_STATE, rows=[{'symbol':'A'}], universe=12, errors=[])
+        alternate = exp.score('A', self.raw, NOW, exp.load_formula(selection='experimental'))
+        hidden = [dict(alternate, symbol=str(i), final=100) for i in range(11)]
+        with patch.object(app, 'COMPACT', True), patch.object(app, 'STREAM', stream), \
+             patch.object(app, 'EXPERIMENTAL', dict(observedAt=NOW, rows=hidden+[alternate])), \
+             patch.object(app, 'schedule_scan', return_value=(state, False, 'all', NOW)):
+            result = app.read_scanner(preset='experimental')
+            self.assertEqual([r['symbol'] for r in result['signals']], ['A'])
+            self.assertEqual(result['signals'][0]['mtfScore'], alternate['mtfScore'])
+            self.assertEqual(result['successful'], 1)
+
+    def test_zones_need_two_confirmations_and_ignore_future_candles(self):
+        from scan_math import price_zones
+        for frames in (exp.FRAMES, exp.SWING_FRAMES):
+            raw = {tf: bars(tf, 0) for tf in frames}
+            for i, tf in enumerate(frames):
+                raw[tf][-3][2] = 101 + i * .1
+                raw[tf][-5][3] = 99 - i * .1
+                raw[tf][-1][2] = 100.9
+                raw[tf].append([NOW, 100, 200, 30, 100, 5, NOW+TF[tf]])
+            prepared = exp.prepare_frames(raw, NOW, frames)
+            result = exp.score_prepared('A', prepared, NOW, self.formula)
+            self.assertEqual(set(result['mtfScore']['frames']), set(frames))
+            self.assertEqual(result['final'], 50)
+            levels = price_zones(prepared, 100, 1)
+            self.assertEqual(levels['support'][0]['strength'], 3)
+            self.assertEqual(levels['resistance'][0]['frames'], list(frames))
+            self.assertAlmostEqual(levels['resistance'][0]['distancePct'], 1.1)
+            self.assertAlmostEqual(levels['support'][0]['price'], 98.9)
+            self.assertEqual(price_zones({frames[0]:prepared[frames[0]]},100,1)['support'], [])
+            self.assertEqual(price_zones(prepared,100,0)['resistance'], [])
+
     def test_invalid_alternate_does_not_break_primary(self):
         stream = StreamEngine()
         stream.set_symbols({'A'})

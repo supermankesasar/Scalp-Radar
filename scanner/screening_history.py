@@ -10,6 +10,7 @@ from pathlib import Path
 from candle_recovery import valid_kline
 
 SCORING_REVISION = "score-v1"  # Bump when indicator/scoring semantics change.
+SR_POLICY = "sr-v1"
 MINUTE = 60000
 GRACE = 60 * MINUTE
 DEFAULT_POLICY = {"targetPct": 3.0, "stopPct": 1.5,
@@ -18,12 +19,12 @@ DEFAULT_POLICY = {"targetPct": 3.0, "stopPct": 1.5,
 
 def policy(data):
     p = data.get("evaluation", DEFAULT_POLICY)
-    if set(p) != {"targetPct", "stopPct", "horizons"}:
+    if not isinstance(p, dict) or set(p) != {"targetPct", "stopPct", "horizons"}:
         raise ValueError("Invalid evaluation settings")
     if any(type(p[k]) not in (int, float) or not 0 < p[k] < 100
            for k in ("targetPct", "stopPct")):
         raise ValueError("Invalid evaluation target/stop")
-    if p["horizons"].keys() != DEFAULT_POLICY["horizons"].keys() or any(
+    if not isinstance(p["horizons"], dict) or p["horizons"].keys() != DEFAULT_POLICY["horizons"].keys() or any(
             type(n) is not int or not 1 <= n <= 60 for n in p["horizons"].values()):
         raise ValueError("Invalid evaluation horizons")
     return p
@@ -50,45 +51,31 @@ def evaluate(bars, entered, side, horizon, target, stop):
     return result, entry, float(rows[-1][4]), ret(rows[-1][4]), best, worst
 
 
+def sr_levels(sr, side):
+    """Freeze nearest confirmed levels at decision. The entry can only veto them."""
+    if side == "NEUTRAL" or not sr or not sr["support"] or not sr["resistance"]:
+        return None, None
+    low, high = sr["support"][0]["price"], sr["resistance"][0]["price"]
+    tp, sl = (high, low) if side == "UP" else (low, high)
+    if not viable(sr["reference"], side, tp, sl, sr["atr"]):
+        return None, None
+    return tp, sl
+
+
+def viable(entry, side, tp, sl, atr):
+    sign = 1 if side == "UP" else -1
+    reward, risk = sign * (tp-entry), sign * (entry-sl)
+    return 0 < 0.5 * atr <= risk <= reward <= 4 * atr
+
+
 def evaluation_revision(formula):
     encoded = json.dumps(formula["evaluation"], sort_keys=True, separators=(",", ":"))
     return formula["version"] + "-" + SCORING_REVISION + "-" + hashlib.sha256(encoded.encode()).hexdigest()[:10]
 
 
-def dashboard_rows(market, snapshot, now):
-    """Use the original dashboard contract without inventing entry/price/outcome."""
-    fresh = 0 <= now-snapshot.get("observedAt", 0) <= 90000
-    scored = {r["symbol"]: r for r in snapshot.get("rows", []) if fresh and "mtfScore" in r}
-    ranked = sorted((r for r in scored.values() if r["direction"] != "NEUTRAL"),
-                    key=lambda r: (-abs(r["final"]-50), r["symbol"]))[:10]
-    quotes = {r["symbol"]: r for r in market}
-    events = {}
-    top = []
-    for r in ranked:
-        if r["symbol"] not in quotes:
-            continue
-        e = dict(r, candidate=True, status="PENDING", setupActive=True,
-                 startedAt=r["lastSeen"], lastScore=r["final"], filterId=snapshot.get("version"),
-                 lastPrice=quotes[r["symbol"]].get("livePrice"))
-        top.append(e)
-        events.setdefault(r["symbol"], []).append(e)
-    for e in snapshot.get("targets", []):
-        if 0 <= now-e["lastSeen"] <= 6*3600000:
-            events.setdefault(e["symbol"], []).append(e)
-    result = []
-    for m in market:
-        r = scored.get(m["symbol"])
-        journeys = events.get(m["symbol"], [])
-        categories = list(dict.fromkeys(("POTENSI_" if e["status"] == "PENDING" else "SUDAH_") +
-                                        ("NAIK" if e["direction"]=="UP" else "TURUN") for e in journeys))
-        result.append(dict(m, **(dict(score=r["final"], final=r["final"], mtfScore=r["mtfScore"],
-                                     direction=r["direction"], lastSeen=r["lastSeen"],
-                                     pct15m=r.get("pct15m"), pct60m=r.get("pct60m"), relVolume5m=r.get("relVolume5m"),
-                                     trend1h=r.get("trend1h"), trend4h=r.get("trend4h"),
-                                     lastClosed5m=r["mtfScore"]["frames"]["5m"]["closeTime"]) if r else {}),
-                           journeys=journeys, categories=categories,
-                           category=categories[0] if categories else "NETRAL"))
-    return result, top
+# Nullable additions keep old observations intact and distinguish pre-policy rows.
+EXTRA_COLUMNS = {"indicator_values": "TEXT", "sr_version": "TEXT", "sr_tp": "REAL",
+                 "sr_sl": "REAL", "sr_atr": "REAL", "sr_state": "TEXT"}
 
 
 class ScreeningHistory:
@@ -114,7 +101,16 @@ class ScreeningHistory:
                     WHERE state='PENDING';
                 CREATE INDEX IF NOT EXISTS screening_report ON screening_results(revision,timeframe,state);
                 CREATE INDEX IF NOT EXISTS screening_recent ON screening_results(revision,timeframe,observed_at);
+                CREATE TABLE IF NOT EXISTS screening_coverage(
+                    revision TEXT NOT NULL, observed_at INTEGER NOT NULL,
+                    total INTEGER NOT NULL, scored INTEGER NOT NULL,
+                    PRIMARY KEY(revision,observed_at)
+                ) WITHOUT ROWID;
             """)
+            existing = {r["name"] for r in db.execute("PRAGMA table_info(screening_results)")}
+            for column, kind in EXTRA_COLUMNS.items():
+                if column not in existing:
+                    db.execute(f"ALTER TABLE screening_results ADD COLUMN {column} {kind}")
 
     @contextmanager
     def db(self):
@@ -138,10 +134,13 @@ class ScreeningHistory:
         # Entry is the first full minute beginning strictly after the real score decision.
         entry_at = (decision // MINUTE + 1) * MINUTE
         records = []
+        scored = 0
         for row in snapshot["rows"]:
             if "mtfScore" not in row:
                 continue
+            scored += 1
             mtf = row["mtfScore"]
+            sr = row.get("sr")
             frames = dict(mtf["frames"], AVG={"score": mtf["average"],
                                              "closeTime": mtf["cutoff"]})
             for tf, f in frames.items():
@@ -149,16 +148,25 @@ class ScreeningHistory:
                 side = "UP" if score > 50 else "DOWN" if score < 50 else "NEUTRAL"
                 points = json.dumps([round(i["points"], 5) for i in f["factors"]],
                                     separators=(",", ":")) if "factors" in f else None
+                values = (json.dumps([i["value"] for i in f["factors"]], separators=(",", ":"))
+                          if f.get("factors") and "value" in f["factors"][0] else None)
+                tp, sl = sr_levels(sr, side)
+                state = "NEUTRAL" if side == "NEUTRAL" else "PENDING"
+                sr_state = state if tp is not None or side == "NEUTRAL" else "NO_SETUP"
                 records.append((revision, row["symbol"], tf, f["closeTime"], decision,
                                 score, side, points, entry_at,
                                 entry_at + MINUTE * p["horizons"][tf],
-                                "NEUTRAL" if side == "NEUTRAL" else "PENDING"))
+                                state, values, SR_POLICY if sr else None, tp, sl,
+                                sr["atr"] if sr else None, sr_state if sr else None))
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO screening_formulas VALUES(?,?,?,?)",
                        (revision, formula["version"], json.dumps(formula["slots"],separators=(",", ":")), encoded))
+            db.execute("INSERT OR IGNORE INTO screening_coverage VALUES(?,?,?,?)",
+                       (revision, decision, len(snapshot["rows"]), scored))
             cur = db.executemany("""INSERT OR IGNORE INTO screening_results
                 (revision,symbol,timeframe,candle_time,observed_at,score,direction,
-                 points,entry_at,due_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", records)
+                 points,entry_at,due_at,state,indicator_values,sr_version,sr_tp,sr_sl,sr_atr,sr_state)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", records)
             return cur.rowcount
 
     def resolve(self, archive, now):
@@ -181,7 +189,7 @@ class ScreeningHistory:
                 updates.extend(self._resolve_batch(archive, symbol, active, now))
         with self.db() as db:
             db.executemany("""UPDATE screening_results SET state=?,entry_price=?,horizon_price=?,
-                return_pct=?,mfe_pct=?,mae_pct=?,evaluated_at=?
+                return_pct=?,mfe_pct=?,mae_pct=?,sr_state=?,evaluated_at=?
                 WHERE revision=? AND symbol=? AND timeframe=? AND candle_time=? AND state='PENDING'""", updates)
         return len(updates)
 
@@ -204,7 +212,17 @@ class ScreeningHistory:
                 if now < r["due_at"] + GRACE:
                     continue
                 out = ("UNOBSERVED", None, None, None, None, None)
-            updates.append((*out, now, r["revision"], symbol, r["timeframe"], r["candle_time"]))
+            sr_state = r["sr_state"]
+            if sr_state == "PENDING" and r["sr_version"] == SR_POLICY:
+                entry, tp, sl = out[1], r["sr_tp"], r["sr_sl"]
+                if entry is None:
+                    sr_state = "UNOBSERVED"
+                elif not viable(entry, r["direction"], tp, sl, r["sr_atr"]):
+                    sr_state = "ENTRY_GAP"
+                else:
+                    sr_state = evaluate(bars, r["entry_at"], r["direction"], p["horizons"][r["timeframe"]],
+                                        abs(tp/entry-1)*100, abs(sl/entry-1)*100)[0]
+            updates.append((*out, sr_state, now, r["revision"], symbol, r["timeframe"], r["candle_time"]))
         return updates
 
     def recent_events(self, formula, now, *, targets_only):
@@ -233,6 +251,12 @@ class ScreeningHistory:
                                filterId=formula["version"], endReason=state))
         return result
 
+    def avg_counts(self, formula):
+        # Once per snapshot, served from memory for every browser.
+        with self.db() as db:
+            return dict(db.execute("""SELECT state, count(*) FROM screening_results
+                WHERE revision=? AND timeframe='AVG' GROUP BY state""", (evaluation_revision(formula),)))
+
     def summary(self):
         with self.db() as db:
             return {"enabled": True, "groups": [dict(r) for r in db.execute("""
@@ -254,35 +278,109 @@ def export_csv(path, destination):
             writer.writerows(cursor)
 
 
-def export_zip(path, destination):
+def export_queries(db):
+    # Materialize once in SQLite temporary storage. Release the WAL reader before sorting/compressing.
+    db.execute("PRAGMA temp_store=FILE")
+    db.execute("BEGIN")
+    db.execute("CREATE TEMP TABLE presets AS SELECT * FROM screening_formulas")
+    coverage = db.execute("SELECT 1 FROM sqlite_master WHERE name='screening_coverage'").fetchone()
+    if coverage:
+        db.execute("CREATE TEMP TABLE coverage AS SELECT * FROM screening_coverage")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(screening_results)")}
+    missing = "".join(f", NULL AS {name}" for name in EXTRA_COLUMNS if name not in columns)
+    db.execute(f"""CREATE TEMP TABLE obs AS
+        SELECT r.*{missing}, (due_at-entry_at)/60000 AS horizon_min,
+          min(90, CAST(score/10 AS INTEGER)*10) AS score_band_start,
+          state IN ('TARGET','STOP','TIMEOUT') AS valid,
+          CASE direction WHEN 'UP' THEN 1 WHEN 'DOWN' THEN -1 END AS sign
+        FROM screening_results r""")
+    db.commit()
+    db.execute("CREATE UNIQUE INDEX temp.preset_id ON presets(id)")
+    db.execute("""CREATE INDEX temp.matched ON obs
+        (symbol,timeframe,candle_time,observed_at,entry_at,due_at,revision)""")
+    yield "formulas.csv", "SELECT * FROM presets"
+    if coverage:
+        yield "coverage.csv", """SELECT *,total-scored AS unavailable FROM coverage
+                                  ORDER BY observed_at,revision"""
+    yield "summary.csv", """SELECT revision,timeframe,horizon_min,direction,score_band_start,
+        state,sr_version,sr_state,count(*) AS count,sum(valid) AS valid_count,
+        avg(return_pct) AS mean_horizon_return_pct,avg(mfe_pct) AS mean_mfe_pct,
+        avg(mae_pct) AS mean_mae_pct FROM obs
+        GROUP BY revision,timeframe,horizon_min,direction,score_band_start,state,sr_version,sr_state"""
+    yield "matched_summary.csv", """SELECT a.revision AS formula_a,b.revision AS formula_b,
+        a.timeframe,a.horizon_min,a.direction AS direction_a,b.direction AS direction_b,
+        a.score_band_start AS band_a,b.score_band_start AS band_b,
+        a.state AS state_a,b.state AS state_b,a.sr_version AS sr_version_a,b.sr_version AS sr_version_b,
+        a.sr_state AS sr_state_a,b.sr_state AS sr_state_b,count(*) AS matched_count,
+        sum(a.valid AND b.valid) AS valid_pairs,
+        sum(a.valid AND b.valid AND (a.candle_time+1) % (60000*a.horizon_min)=0
+            AND a.entry_at=a.candle_time+60001) AS aligned_nonoverlap_pairs,
+        avg(CASE WHEN a.valid AND b.valid THEN a.return_pct END) AS mean_horizon_return_a,
+        avg(CASE WHEN a.valid AND b.valid THEN b.return_pct END) AS mean_horizon_return_b
+        FROM obs a JOIN obs b USING(symbol,timeframe,candle_time,observed_at,entry_at,due_at)
+        WHERE a.revision<b.revision
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12,13,14"""
+    yield "screening_results.csv", """SELECT r.*,f.formula,
+        entry_price*(1+sign*json_extract(f.evaluation,'$.targetPct')/100.0) AS tp_price,
+        entry_price*(1-sign*json_extract(f.evaluation,'$.stopPct')/100.0) AS sl_price,
+        entry_price*(1+sign*(CASE sign WHEN 1 THEN mfe_pct ELSE mae_pct END)/100) AS high_price,
+        entry_price*(1+sign*(CASE sign WHEN 1 THEN mae_pct ELSE mfe_pct END)/100) AS low_price
+        FROM obs r JOIN presets f ON r.revision=f.id"""
+
+
+EXPORT_NOTE = """Join formulas.csv on revision=id for parameters, horizons and indicator order.
+points and indicator_values are JSON arrays in slot order. AVG uses the latest closed
+1m/5m/15m scores. Older rows have no raw readings or sr-v1. Times are Unix ms.
+Compare only same symbol, timeframe, candle_time, observed_at, entry_at and due_at.
+Score bands start at the lower decile, 90 includes 100. UP=LONG, DOWN=SHORT.
+state = fixed barriers, sr_state = frozen nearest zones (NO_SETUP or ENTRY_GAP skips).
+TARGET/STOP are first touches. AMBIGUOUS, NEUTRAL, PENDING, UNOBSERVED are not losses.
+valid_pairs requires both fixed outcomes TARGET, STOP or TIMEOUT. Filter both sr_state
+columns to those same three states before comparing S/R on the same eligible sample.
+Aligned nonoverlap counts use horizon-grid closes and on-time next-minute entries
+within each symbol/timeframe. Do not sum across timeframes or assume independence.
+return_pct, mfe_pct, mae_pct are directional over the full horizon, not realized P&L.
+No fees or slippage. CSV headers repeat in each ZIP part. Combine all parts.
+"""
+
+
+def export_zip(path, destination, *, max_bytes=100_000_000):
     import io
     import zipfile
-    with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True)) as db:
-        db.execute("BEGIN")
-        with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-            for name, query in (
-                ("screening_results.csv", """SELECT r.*, f.formula, f.config, f.evaluation
-                  FROM screening_results r JOIN screening_formulas f ON r.revision=f.id"""),
-                ("summary.csv", """SELECT revision,timeframe,direction,state,count(*) AS count,
-                  avg(return_pct) AS mean_horizon_return_pct,avg(mfe_pct) AS mean_mfe_pct,
-                  avg(mae_pct) AS mean_mae_pct FROM screening_results
-                  GROUP BY revision,timeframe,direction,state"""),
-                ("matched_summary.csv", """SELECT a.revision AS formula_a,b.revision AS formula_b,
-                  a.timeframe,a.direction AS direction_a,b.direction AS direction_b,
-                  a.state AS state_a,b.state AS state_b,count(*) AS matched_count,
-                  avg(a.return_pct) AS mean_horizon_return_a,avg(b.return_pct) AS mean_horizon_return_b
-                  FROM screening_results a JOIN screening_results b
-                    ON a.symbol=b.symbol AND a.timeframe=b.timeframe
-                    AND a.candle_time=b.candle_time AND a.entry_at=b.entry_at AND a.revision<b.revision
-                  GROUP BY a.revision,b.revision,a.timeframe,a.direction,b.direction,a.state,b.state"""),
-                ("formulas.csv", "SELECT * FROM screening_formulas")):
-                cursor = db.execute(query)
+    from contextlib import ExitStack
+
+    destination = Path(destination)
+    parts = []
+    with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True)) as db, ExitStack() as files:
+        archive = None
+        for name, query in export_queries(db):
+            cursor = db.execute(query)
+            header = [col[0] for col in cursor.description]
+            row = next(cursor, None)
+            while True:
+                if archive is None:
+                    part = destination if not parts else destination.with_suffix(f".part{len(parts)+1:03}.zip")
+                    archive = files.enter_context(zipfile.ZipFile(part, "x", compression=zipfile.ZIP_DEFLATED))
+                    parts.append(part)
+                    archive.writestr("README.txt", EXPORT_NOTE)
+                # Leave room for the deflate buffer, one row and ZIP directory.
                 with archive.open(name, "w", force_zip64=True) as member:
-                    with io.TextIOWrapper(member,encoding="utf-8",newline="") as output:
+                    with io.TextIOWrapper(member, encoding="utf-8", newline="") as output:
                         writer = csv.writer(output)
-                        writer.writerow([col[0] for col in cursor.description])
-                        writer.writerows(cursor)
-            archive.writestr("README.txt", "Compare identical symbol, timeframe, candle_time and entry_at across revisions. PENDING, NEUTRAL, AMBIGUOUS and UNOBSERVED are not wins or losses. TARGET/STOP are hypothetical first touches; return_pct is the horizon close return, not realized exit return. No live orders.\n")
+                        writer.writerow(header)
+                        while row is not None:
+                            writer.writerow(row)
+                            row = next(cursor, None)
+                            if archive.fp.tell() >= max_bytes - 131072:
+                                break
+                if archive.fp.tell() >= max_bytes - 131072:
+                    files.close()
+                    archive = None
+                if row is None:
+                    break
+    if any(p.stat().st_size > max_bytes for p in parts):
+        raise ValueError("ZIP part exceeds upload limit")
+    return parts
 
 
 if __name__ == "__main__":
@@ -292,6 +390,7 @@ if __name__ == "__main__":
     parser.add_argument("output")
     args = parser.parse_args()
     if args.output.lower().endswith(".zip"):
-        export_zip(args.database, args.output)
+        for part in export_zip(args.database, args.output):
+            print(part, part.stat().st_size, "bytes")
     else:
         export_csv(args.database, args.output)
