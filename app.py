@@ -1513,7 +1513,8 @@ def serve():
         except Exception as exc:print('SSE unavailable; HTTP polling retained:',str(exc)[:120],flush=True)
     if os.getenv('SCANNER_BACKGROUND', '1') == '1':
         worker('scan-scheduler',scheduler_loop)
-        if not COMPACT: worker('fast-watch',fast_watch_loop)
+        # Settle existing legacy events without admitting any new R8 event in compact.
+        worker('fast-watch',fast_watch_loop)
     if ARCHIVE is not None:
         if STREAM is not None:ARCHIVE.stream=STREAM
         if RUNTIME:ARCHIVE.heartbeat=lambda **kw:RUNTIME.beat('all-pair-archive',**kw)
