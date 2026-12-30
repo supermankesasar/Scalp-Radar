@@ -2,6 +2,10 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
+
+from scan_math import research_frame
+from scanner.experimental import load_formula
 from pathlib import Path
 
 from scanner import episodes as ep
@@ -22,6 +26,23 @@ def profile():
 
 def candles():
     return {T+i*MINUTE:bar(T+i*MINUTE,100,101,99) for i in range(60)}
+
+
+class ScoreResearch(unittest.TestCase):
+    def test_scale_support_and_di_do_not_create_direction(self):
+        slots = load_formula(selection="experimental")["slots"]
+        def value(vol=.1, rvol=1, adx=25, di=(20,10), gap=.5, move=0):
+            rows = [dict(close=100-vol*move),dict(close=100)]
+            raw = dict(EMA=vol*gap,ROC=0,ATR=vol,ADX=adx,RVOL=rvol)
+            with patch("scan_math.experimental_values",return_value=(dict(EMA=0,ROC=0,RSI=0),{},raw)):
+                return research_frame(rows,slots,{("DMI",14):(adx,*di)})
+        self.assertAlmostEqual(value(),value(vol=1))
+        self.assertGreater(value(rvol=5),value())
+        self.assertGreater(value(adx=50),value())
+        self.assertLess(value(di=(10,20)),value())
+        self.assertLess(value(move=3),value())
+        self.assertEqual(value(gap=0,rvol=5,adx=90),50)
+        self.assertLess(value(gap=-1),50)
 
 
 class Episodes(unittest.TestCase):

@@ -301,7 +301,8 @@ def indicator_value(rows, key, periods, cache):
     elif key == 'ATR':
         value = atr(rows, n)
     elif key == 'ADX':
-        value = directional_movement(rows, n)[0]
+        cache[("DMI", n)] = directional_movement(rows, n)
+        value = cache[("DMI", n)][0]
     else:
         raise ValueError('Unknown indicator ' + key)
     cache[token] = value
@@ -333,6 +334,39 @@ def experimental_values(rows, slots, cache):
         elif key == 'ADX':
             support[key] = v / 25
     return signed, support, raw
+
+
+def research_frame(rows, slots, cache):
+    """score-v2-flow, offline only. Same six slots and weights; replace OBV by taker imbalance."""
+    readings = experimental_values(rows, slots, cache)
+    if not readings:
+        return None
+    signed, _, raw = readings
+    price, volatility = rows[-1]["close"], raw["ATR"]
+    periods = {s["id"]: s["periods"] for s in slots}
+    for key in ("EMA", "MACD", "ROC"):
+        if key in signed:
+            # ROC is percent over n bars. Scale the one-bar range to the same horizon.
+            unit = volatility if key != "ROC" else volatility / price * 100 * math.sqrt(periods[key][0])
+            signed[key] = raw[key] / (abs(raw[key])+unit)
+    if "OBV" in signed:
+        recent = rows[-periods["OBV"][0]:]
+        amount = sum(b["quoteVolume"] for b in recent)
+        bought = sum(b["takerBuyQuote"] for b in recent)
+        if not amount or not 0 <= bought <= amount:
+            return None
+        signed["OBV"] = 2*bought/amount-1
+    weights = {s["id"]:s["weight"] for s in slots}
+    bias = sum(weights[k]*v for k,v in signed.items()) / sum(weights[k] for k in signed)
+    _, plus, minus = cache[("DMI", *periods["ADX"])]
+    aligned = (plus-minus)*bias > 0
+    # No second momentum reward. Only damp an unusually extended close.
+    impulse = abs(price-rows[-2]["close"])/volatility
+    quality = {"RVOL":raw["RVOL"]/(1+raw["RVOL"]),
+               "ATR":1/max(1,impulse),
+               "ADX":raw["ADX"]/(25+raw["ADX"]) if aligned else 0}
+    gain = sum(weights[k]*v for k,v in quality.items())/sum(weights[k] for k in quality)
+    return 50+50*bias*gain
 
 
 def price_zones(frames, price, volatility):

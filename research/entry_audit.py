@@ -11,7 +11,7 @@ from statistics import median, mean
 import time
 
 from candle_recovery import valid_kline
-from scan_math import indicator_value, price_zones
+from scan_math import indicator_value, price_zones, research_frame
 from scanner import episodes as ep, experimental as exp
 from scanner.screening_history import evaluation_revision, sr_levels, viable, MINUTE
 from stream_engine import TF
@@ -96,18 +96,40 @@ def reconstruct(path, counts, universe=None):
                     c["neutral"] += 1
                     continue
                 c["usable"] += 1
+                m5 = prepared["5m"]
+                def flow(end):
+                    bars = m5[end-3:end]
+                    q = sum(b["quoteVolume"] for b in bars)
+                    return 2*sum(b["takerBuyQuote"] for b in bars)/q-1 if q else None
+                obv = indicator_value(m5,"OBV",[3],cache["5m"])
+                before = indicator_value(m5[:-1],"OBV",[3],{})
+                diagnostics = dict(impulse=abs(m5[-1]["close"]-m5[-2]["close"])/atr,
+                                   obv=obv,prevObv=before,taker=flow(len(m5)),prevTaker=flow(len(m5)-1))
                 for row,rev in zip(rows,versions):
-                    side = row["direction"]
-                    result = ep.path_result(future,entry,side,3,1.5,30)
-                    prev = ep.path_result(future,entry,side,3,1.5,15)
-                    legacy = "TIMEOUT" if prev["state"]=="PENDING" else prev["state"]
-                    if legacy != saved[rev]["state"] or result["entry"] != saved[rev]["entry_price"]:
-                        c["legacy_disagreement"] += 1
-                    x = ep.inputs(row,atr/reference*100,None)
-                    yield dict(x,**result["checkpoints"]["30"], formula=row["mtfScore"]["version"], decision=decision,
-                               symbol=symbol, entry=entry, known=known, bars=future, old=legacy,
-                               scores={k:f["score"] for k,f in row["mtfScore"]["frames"].items()},
-                               avg=row["final"])
+                    scores = {k:f["score"] for k,f in row["mtfScore"]["frames"].items()}
+                    shadow = {tf:research_frame(bars,versions[rev]["slots"],cache[tf])
+                              for tf,bars in prepared.items()}
+                    if None in shadow.values():
+                        c["invalid_shadow"] += 1
+                        continue
+                    for variant, frames in (("",scores),("-v2",shadow)):
+                        avg = mean(frames.values())
+                        side = "UP" if avg > 50 else "DOWN" if avg < 50 else "NEUTRAL"
+                        if side == "NEUTRAL":
+                            c["neutral_shadow"] += 1
+                            continue
+                        aligned = all((v-50)*(avg-50)>0 for v in frames.values())
+                        trial = dict(row,direction=side,final=avg,status="ALIGNED" if aligned else "MIXED")
+                        result = ep.path_result(future,entry,side,3,1.5,30)
+                        legacy = result["checkpoints"]["15"]["state"]
+                        if legacy == "PENDING":
+                            legacy = "TIMEOUT"
+                        if not variant and (legacy != saved[rev]["state"] or result["entry"] != saved[rev]["entry_price"]):
+                            c["legacy_disagreement"] += 1
+                        x = ep.inputs(trial,atr/reference*100,None)
+                        yield dict(x,**result["checkpoints"]["30"], formula=row["mtfScore"]["version"]+variant,
+                                   decision=decision,symbol=symbol,entry=entry,known=known,bars=future,
+                                   old=legacy,scores=frames,avg=avg,**diagnostics)
 
 
 def performance(rows, profiles, start, finish):
