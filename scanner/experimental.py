@@ -218,6 +218,7 @@ def snapshot_pair(stream, asof):
             if research and row and 'mtfScore' in row and volatility and row['relVolume5m'] is not None:
                 quote_at = quotes.get(symbol, (None,None))[1]
                 x = episodes.inputs(row, volatility/reference*100, quote_at)
+                x["reference"] = reference
                 gate = episodes.select(x, output[key]['profile'], asof)
                 if not gate['reasons']:
                     if sr is None:

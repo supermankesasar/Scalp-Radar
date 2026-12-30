@@ -34,6 +34,14 @@ def usdt_perpetual_metadata(info):
         and s.get('contractType') in PERPETUAL_TYPES
         and s.get('quoteAsset')=='USDT' and s.get('marginAsset')=='USDT'}
 
+def signal_symbols(info):
+    """Strict, positive Binance classification for compact coin signals."""
+    return {symbol for symbol, item in usdt_perpetual_metadata(info).items()
+            if item["contractType"] == "PERPETUAL" and item["underlyingType"] == "COIN"
+            and "Crypto" in item["underlyingSubType"]
+            and not {"TradFi","Index","Pre-IPO"}.intersection(item["underlyingSubType"])}
+
+
 def crypto_universe(info):
     # Historical function name retained for compatibility; scope expanded P13.
     return set(usdt_perpetual_metadata(info))

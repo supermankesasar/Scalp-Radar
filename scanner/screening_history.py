@@ -79,6 +79,36 @@ EXTRA_COLUMNS = {"indicator_values": "TEXT", "sr_version": "TEXT", "sr_tp": "REA
                  "sr_sl": "REAL", "sr_atr": "REAL", "sr_state": "TEXT", "profile": "TEXT", "gate": "TEXT"}
 
 
+def share_readings(pair):
+    """Union by ID and periods, never by display position or rounded value."""
+    a, b = (pair[k] for k in ("futures","experimental"))
+    if not all("formula" in s for s in (a,b)):
+        return
+    slots, layout = {}, {}
+    for snap in (a,b):
+        order = []
+        for slot in snap["formula"]["slots"]:
+            key = (slot["id"],*slot["periods"])
+            order.append(slots.setdefault(key,len(slots)))
+        layout[evaluation_revision(snap["formula"])] = order
+    if len(slots) >= sum(map(len,layout.values())):
+        return
+    schema = episodes.encode(layout)
+    for left,right in zip(a["rows"], b["rows"]):
+        if left["symbol"] != right["symbol"] or "mtfScore" not in left or "mtfScore" not in right:
+            continue
+        shared = {}
+        for tf, frame in left["mtfScore"]["frames"].items():
+            if frame["closeTime"] != left["mtfScore"]["cutoff"]:
+                continue  # Already recorded earlier, or first observation after a gap.
+            values = [None]*len(slots)
+            for r, indices in zip((left,right), layout.values()):
+                for i,factor in zip(indices,r["mtfScore"]["frames"][tf]["factors"]):
+                    values[i] = factor["value"]
+            shared[tf] = (schema,episodes.encode(values))
+        left["_shared"] = right["_shared"] = shared
+
+
 class ScreeningHistory:
     def __init__(self, path, lock):
         self.path = Path(path)
@@ -102,6 +132,17 @@ class ScreeningHistory:
                     WHERE state='PENDING';
                 CREATE INDEX IF NOT EXISTS screening_report ON screening_results(revision,timeframe,state);
                 CREATE INDEX IF NOT EXISTS screening_recent ON screening_results(revision,timeframe,observed_at);
+                CREATE TABLE IF NOT EXISTS reading_layouts(id INTEGER PRIMARY KEY, layout TEXT UNIQUE);
+                CREATE TABLE IF NOT EXISTS shared_readings(
+                    symbol TEXT, timeframe TEXT, candle_time INTEGER, observed_at INTEGER,
+                    layout INTEGER, readings TEXT,
+                    PRIMARY KEY(symbol,timeframe,candle_time,observed_at)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS entry_inputs(
+                    symbol TEXT, observed_at INTEGER, quote_at INTEGER, reference REAL,
+                    atr_pct REAL, volume REAL, change15 REAL, change60 REAL, zones TEXT,
+                    PRIMARY KEY(observed_at,symbol)
+                ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS screening_coverage(
                     revision TEXT NOT NULL, observed_at INTEGER NOT NULL,
                     total INTEGER NOT NULL, scored INTEGER NOT NULL,
@@ -136,6 +177,7 @@ class ScreeningHistory:
         # Entry is the first full minute beginning strictly after the real score decision.
         entry_at = (decision // MINUTE + 1) * MINUTE
         records = []
+        shared_rows, features = defaultdict(list), []
         scored = 0
         for row in snapshot["rows"]:
             if "mtfScore" not in row:
@@ -143,6 +185,11 @@ class ScreeningHistory:
             scored += 1
             mtf = row["mtfScore"]
             sr = row.get("sr")
+            shared = row.pop("_shared",{})
+            if "features" in row:
+                x = row["features"]
+                features.append((row["symbol"], decision, x["quoteAt"], x.get("reference"), x["atr"],
+                                 x["volume"],row.get("pct15m"),row.get("pct60m"),episodes.encode(sr) if sr else None))
             frames = dict(mtf["frames"], AVG={"score": mtf["average"],
                                              "closeTime": mtf["cutoff"]})
             for tf, f in frames.items():
@@ -152,6 +199,10 @@ class ScreeningHistory:
                                     separators=(",", ":")) if "factors" in f else None
                 values = (json.dumps([i["value"] for i in f["factors"]], separators=(",", ":"))
                           if f.get("factors") and "value" in f["factors"][0] else None)
+                if tf in shared:
+                    layout, readings = shared[tf]
+                    shared_rows[layout].append((row["symbol"],tf,f["closeTime"],decision,readings))
+                    values = None
                 tp, sl = sr_levels(sr, side)
                 state = "NEUTRAL" if side == "NEUTRAL" else "PENDING"
                 sr_state = state if tp is not None or side == "NEUTRAL" else "NO_SETUP"
@@ -165,6 +216,15 @@ class ScreeningHistory:
                        (revision, formula["version"], json.dumps(formula["slots"],separators=(",", ":")), encoded))
             db.execute("INSERT OR IGNORE INTO screening_coverage VALUES(?,?,?,?)",
                        (revision, decision, len(snapshot["rows"]), scored))
+            for layout, readings in shared_rows.items():
+                db.execute("INSERT OR IGNORE INTO reading_layouts(layout) VALUES(?)",(layout,))
+                lid = db.execute("SELECT id FROM reading_layouts WHERE layout=?",(layout,)).fetchone()[0]
+                db.executemany("""INSERT OR IGNORE INTO shared_readings
+                    (symbol,timeframe,candle_time,observed_at,readings,layout) VALUES(?,?,?,?,?,?)""",
+                    [(*v,lid) for v in readings])
+            db.executemany("""INSERT INTO entry_inputs VALUES(?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(observed_at,symbol) DO UPDATE SET zones=excluded.zones
+                WHERE entry_inputs.zones IS NULL AND excluded.zones IS NOT NULL""",features)
             cur = db.executemany("""INSERT OR IGNORE INTO screening_results
                 (revision,symbol,timeframe,candle_time,observed_at,score,direction,
                  points,entry_at,due_at,state,indicator_values,sr_version,sr_tp,sr_sl,sr_atr,sr_state)
@@ -276,22 +336,27 @@ class ScreeningHistory:
 def export_csv(path, destination):
     # Read-only, streaming CSV, including the historical indicator definitions.
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro', uri=True)) as db:
-        cursor = db.execute("""SELECT r.*,f.formula,f.config,f.evaluation
-            FROM screening_results r JOIN screening_formulas f ON r.revision=f.id""")
+        queries = export_queries(db)
+        next(queries)  # Same captured revisions and restored readings as ZIP.
+        names = [r[1] for r in db.execute("PRAGMA table_info(screening_results)")]
+        fields = ",".join('r."'+name+'"' for name in names)
+        cursor = db.execute(f"""SELECT {fields},f.formula,f.config,f.evaluation
+            FROM obs r JOIN presets f ON r.revision=f.id""")
         with open(destination, "x", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
             writer.writerow([col[0] for col in cursor.description])
             writer.writerows(cursor)
 
 
-def export_queries(db):
+def export_queries(db, before=None):
     # Materialize once in SQLite temporary storage. Release the WAL reader before sorting/compressing.
+    limit = before if before is not None else 2**63-1
     db.execute("PRAGMA temp_store=FILE")
     db.execute("BEGIN")
     db.execute("CREATE TEMP TABLE presets AS SELECT * FROM screening_formulas")
     coverage = db.execute("SELECT 1 FROM sqlite_master WHERE name='screening_coverage'").fetchone()
     if coverage:
-        db.execute("CREATE TEMP TABLE coverage AS SELECT * FROM screening_coverage")
+        db.execute("CREATE TEMP TABLE coverage AS SELECT * FROM screening_coverage WHERE observed_at<?",(limit,))
     columns = {r[1] for r in db.execute("PRAGMA table_info(screening_results)")}
     missing = "".join(f", NULL AS {name}" for name in EXTRA_COLUMNS if name not in columns)
     db.execute(f"""CREATE TEMP TABLE obs AS
@@ -299,12 +364,31 @@ def export_queries(db):
           min(90, CAST(score/10 AS INTEGER)*10) AS score_band_start,
           state IN ('TARGET','STOP','TIMEOUT') AS valid,
           CASE direction WHEN 'UP' THEN 1 WHEN 'DOWN' THEN -1 END AS sign
-        FROM screening_results r""")
+        FROM screening_results r WHERE r.observed_at<?""",(limit,))
+    additions = []
+    for name in ("entry_inputs","entry_profiles","entry_episodes","entry_windows"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone():
+            field = {"entry_inputs":"observed_at","entry_episodes":"decision","entry_windows":"entry_at"}.get(name)
+            clause = f" WHERE {field}<?" if field else ""
+            db.execute(f"CREATE TEMP TABLE export_{name} AS SELECT * FROM {name}"+clause,(limit,) if field else ())
+            additions.append(name)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='shared_readings'").fetchone() and "indicator_values" in columns:
+        layouts = {i:json.loads(raw) for i,raw in db.execute("SELECT * FROM reading_layouts")}
+        def restore(lid, values, revision):
+            v = json.loads(values)
+            return episodes.encode([v[i] for i in layouts[lid][revision]])
+        db.create_function("restore_values",3,restore)
+        db.execute("""UPDATE obs AS o SET indicator_values=restore_values(s.layout,s.readings,o.revision)
+            FROM shared_readings AS s WHERE o.timeframe!='AVG' AND o.indicator_values IS NULL
+            AND (s.symbol,s.timeframe,s.candle_time,s.observed_at) =
+                (o.symbol,o.timeframe,o.candle_time,o.observed_at)""")
     db.commit()
     db.execute("CREATE UNIQUE INDEX temp.preset_id ON presets(id)")
     db.execute("""CREATE INDEX temp.matched ON obs
         (symbol,timeframe,candle_time,observed_at,entry_at,due_at,revision)""")
     yield "formulas.csv", "SELECT * FROM presets"
+    for name in additions:
+        yield name+".csv", "SELECT * FROM export_"+name
     if coverage:
         yield "coverage.csv", """SELECT *,total-scored AS unavailable FROM coverage
                                   ORDER BY observed_at,revision"""
@@ -346,11 +430,14 @@ columns to those same three states before comparing S/R on the same eligible sam
 Aligned nonoverlap counts use horizon-grid closes and on-time next-minute entries
 within each symbol/timeframe. Do not sum across timeframes or assume independence.
 return_pct, mfe_pct, mae_pct are directional over the full horizon, not realized P&L.
+AVG gate uses profile=entry_profiles.id. Join entry_inputs by symbol,observed_at.
+Join entry_episodes by revision,symbol,decision=observed_at. Separate continuation from scalp.
+entry_windows contains shared 30-minute OHLC arrays from entry_at, on the UTC grid only.
 No fees or slippage. CSV headers repeat in each ZIP part. Combine all parts.
 """
 
 
-def export_zip(path, destination, *, max_bytes=100_000_000):
+def export_zip(path, destination, *, max_bytes=100_000_000, before=None):
     import io
     import zipfile
     from contextlib import ExitStack
@@ -359,7 +446,7 @@ def export_zip(path, destination, *, max_bytes=100_000_000):
     parts = []
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True)) as db, ExitStack() as files:
         archive = None
-        for name, query in export_queries(db):
+        for name, query in export_queries(db, before):
             cursor = db.execute(query)
             header = [col[0] for col in cursor.description]
             row = next(cursor, None)
@@ -386,6 +473,10 @@ def export_zip(path, destination, *, max_bytes=100_000_000):
                     break
     if any(p.stat().st_size > max_bytes for p in parts):
         raise ValueError("ZIP part exceeds upload limit")
+    for part in parts:
+        with zipfile.ZipFile(part) as archive:
+            if archive.testzip() is not None:
+                raise ValueError("CRC mismatch: "+part.name)
     return parts
 
 
@@ -394,9 +485,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Export saved scores and outcomes as CSV")
     parser.add_argument("database")
     parser.add_argument("output")
+    parser.add_argument("--archive-30d",action="store_true",help="Verified ZIP of older detail only. No deletion.")
     args = parser.parse_args()
+    if args.archive_30d and not args.output.lower().endswith(".zip"):
+        parser.error("archive requires ZIP")
     if args.output.lower().endswith(".zip"):
-        for part in export_zip(args.database, args.output):
+        import time
+        cutoff = (int(time.time()*1000)-30*86400000)//1800000*1800000 if args.archive_30d else None
+        for part in export_zip(args.database, args.output, before=cutoff):
             print(part, part.stat().st_size, "bytes")
     else:
         export_csv(args.database, args.output)

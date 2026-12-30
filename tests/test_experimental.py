@@ -182,6 +182,53 @@ class ExperimentalTests(unittest.TestCase):
             self.assertEqual(price_zones({frames[0]:prepared[frames[0]]},100,1)['support'], [])
             self.assertEqual(price_zones(prepared,100,0)['resistance'], [])
 
+    def test_coin_filter_and_last_good_list(self):
+        from market_archive import signal_symbols
+        base = dict(contractType="PERPETUAL",underlyingType="COIN",underlyingSubType=["Crypto"],
+                    quoteAsset="USDT",marginAsset="USDT",status="TRADING")
+        info = dict(symbols=[dict(base,symbol="GOOD"),dict(base,symbol="INDEX",underlyingType="INDEX"),
+                             dict(base,symbol="ETF",contractType="TRADIFI_PERPETUAL"),
+                             dict(base,symbol="FX",underlyingSubType=["TradFi"]),
+                             dict(base,symbol="UNKNOWN",underlyingType=None)])
+        self.assertEqual(signal_symbols(info),{"GOOD"})
+        with patch.object(app,"COMPACT",True), patch.object(app,"LAST_COIN_EXCHANGE",None), \
+             patch.object(app,"request_market",side_effect=[info,{},TimeoutError()]):
+            good = app.scanner_exchange()
+            self.assertEqual([s["symbol"] for s in good["symbols"]],["GOOD"])
+            self.assertEqual(app.scanner_exchange(),good)
+            self.assertEqual(app.scanner_exchange(),good)
+
+    def test_shared_indicator_export_round_trip(self):
+        import csv, io, sqlite3, threading, zipfile
+        from scanner.screening_history import ScreeningHistory, export_zip, share_readings
+        stream = StreamEngine()
+        stream.set_symbols({"A"})
+        for tf, rows in self.raw.items():
+            stream.seed("A",tf,rows,NOW)
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{"SCANNER_COMPACT":"1"}):
+            path = Path(root)/"signals.sqlite3"
+            sqlite3.connect(path).close()
+            h = ScreeningHistory(path,threading.RLock())
+            pair = exp.snapshot_pair(stream,NOW)
+            share_readings(pair)
+            expected = {}
+            for snap in pair.values():
+                h.record(snap,NOW+100)
+                frames = snap["rows"][0]["mtfScore"]["frames"]
+                for tf, frame in frames.items():
+                    expected[snap["version"],tf] = [f["value"] for f in frame["factors"]]
+            with h.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM entry_inputs").fetchone()[0],1)
+                raw = db.execute("SELECT readings FROM shared_readings WHERE timeframe='1m'").fetchone()[0]
+                self.assertEqual(len(json.loads(raw)),8)
+            part, = export_zip(path,Path(root)/"result.zip")
+            with zipfile.ZipFile(part) as z:
+                self.assertIn("entry_episodes.csv",z.namelist())
+                rows = csv.DictReader(io.StringIO(z.read("screening_results.csv").decode()))
+                actual = {(r["formula"],r["timeframe"]):json.loads(r["indicator_values"])
+                          for r in rows if r["timeframe"]!="AVG"}
+                self.assertEqual(actual,expected)
+
     def test_invalid_alternate_does_not_break_primary(self):
         stream = StreamEngine()
         stream.set_symbols({'A'})

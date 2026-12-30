@@ -38,7 +38,8 @@ class HttpApiTests(unittest.TestCase):
                     self.assertEqual(r.headers['Content-Encoding'], 'gzip')
                     payload = json.loads(gzip.decompress(r.read()))
                 self.assertEqual(payload['preset'], 'experimental')
-                self.assertEqual(payload['signals'][0]['filterId'], alternate['version'])
+                self.assertEqual(payload['signals'], [])  # score observations with no admitted episode
+                self.assertEqual(payload['rows'][0]['mtfScore']['version'], alternate['version'])
                 with urllib.request.urlopen(base+'events?preset=experimental',timeout=5) as r:
                     self.assertEqual(json.load(r)['events'], snap['history'])
                 with urllib.request.urlopen(base+'events',timeout=5) as r:

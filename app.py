@@ -381,6 +381,27 @@ def validate_scan_options(mode, min_turnover):
         raise ValueError('Volume minimum LIQUID harus $10M, $30M, atau $100M.')
 
 
+LAST_COIN_EXCHANGE = None
+
+
+def scanner_exchange():
+    global LAST_COIN_EXCHANGE
+    if not COMPACT:
+        return request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
+    from market_archive import signal_symbols
+    try:
+        exchange = request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
+        allowed = signal_symbols(exchange)
+        if not allowed:
+            raise ValueError("No confirmed crypto perpetuals")
+        LAST_COIN_EXCHANGE = dict(symbols=[s for s in exchange["symbols"] if s["symbol"] in allowed])
+    except (OSError, RuntimeError, KeyError, ValueError, TypeError, AttributeError):
+        if LAST_COIN_EXCHANGE is None:
+            raise
+        print("exchangeInfo unavailable, retaining last verified coin list",flush=True)
+    return LAST_COIN_EXCHANGE
+
+
 def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=None):
     """Return selected perpetual contracts and transparent counts for each scan mode.
 
@@ -388,7 +409,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
     outside the LIQUID/TOP80 cut, so potential->reached history is not lost.
     """
     validate_scan_options(mode, min_turnover)
-    exchange=request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
+    exchange=scanner_exchange()
     metadata=usdt_perpetual_metadata(exchange)
     available=set(metadata)
     if STREAM is not None:
@@ -435,7 +456,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
         row['_universe_size']=len(available)
         row['contractType']=metadata[row['symbol']]['contractType']
         row['underlyingType']=metadata[row['symbol']]['underlyingType']
-        row['universeVersion']='USDT_PERP_ALL_V2'
+        row['universeVersion']='COIN_PERP_V1' if COMPACT else 'USDT_PERP_ALL_V2'
     all_tickers.sort(key=lambda r:(-r['turnover24h'], r['symbol']))
     if mode == 'all':
         selected = list(all_tickers)
@@ -1270,10 +1291,12 @@ def refresh_experimental(now):
     global EXPERIMENTAL, FUTURES_SCORE
     if COMPACT:
         paired = experimental.snapshot_pair(STREAM, now)
+        from scanner.screening_history import share_readings
+        from scanner.episodes import check_time
+        share_readings(paired)
         decision = int(time.time()*1000)
         for key, snapshot in paired.items():
             if SCREEN_HISTORY is not None and 'formula' in snapshot:
-                from scanner.episodes import check_time
                 for row in snapshot['rows']:
                     if 'gate' in row:
                         check_time(row['gate'], row['features'], decision)

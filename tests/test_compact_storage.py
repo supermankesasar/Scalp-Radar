@@ -113,6 +113,18 @@ class CompactTests(unittest.TestCase):
             self.assertEqual(sum(int(r["matched_count"]) for r in pairs),4)
         self.assertEqual(len(self.history.recent_events(snapshot(version="first")["formula"],T+6000,targets_only=True)),0)
 
+    def test_verified_archive_boundary_keeps_all_source_rows(self):
+        import csv, io, zipfile
+        from scanner.screening_history import export_zip
+        self.history.record(snapshot(version="old"),T-1)
+        self.history.record(snapshot(version="recent"),T)
+        part, = export_zip(self.store.path,self.root/"old.zip",before=T)
+        with zipfile.ZipFile(part) as z:
+            rows = list(csv.DictReader(io.StringIO(z.read("screening_results.csv").decode())))
+            self.assertEqual([r["formula"] for r in rows], ["old"]*4)
+        with self.history.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM screening_results").fetchone()[0],8)
+
     def test_match_requires_same_decision_and_horizon(self):
         import csv, io, zipfile
         from scanner.screening_history import export_zip
