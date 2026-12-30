@@ -1,0 +1,180 @@
+"""Offline paired research. Run from repository root with python -m research.entry_audit."""
+import argparse
+from collections import Counter, defaultdict
+import csv
+import gzip
+import json
+import os
+from pathlib import Path
+import sqlite3
+from statistics import median, mean
+import time
+
+from candle_recovery import valid_kline
+from scan_math import indicator_value, price_zones
+from scanner import episodes as ep, experimental as exp
+from scanner.screening_history import evaluation_revision, sr_levels, viable, MINUTE
+from stream_engine import TF
+
+GRID = 30*MINUTE
+
+
+def capture(root, destination):
+    """Release the SQLite read lock after each short range. No feed or DB writes."""
+    market, ledger = [sqlite3.connect((root/(name+".sqlite3")).resolve().as_uri()+"?mode=ro",uri=True,timeout=.3)
+                      for name in ("market","signals")]
+    ledger.row_factory = sqlite3.Row
+    now = int(time.time()*1000)
+    end = (now-31*MINUTE)//GRID*GRID
+    start = end-7*GRID
+    symbols = defaultdict(list)
+    try:
+        for t in range(start,end+1,GRID):
+            for rev, in ledger.execute("SELECT id FROM screening_formulas").fetchall():
+                rows = ledger.execute("""SELECT * FROM screening_results WHERE revision=? AND timeframe='AVG'
+                    AND observed_at BETWEEN ? AND ? AND candle_time=? AND entry_at=? AND due_at=?""",
+                    (rev,t,t+MINUTE-1,t-1,t+MINUTE,t+16*MINUTE)).fetchall()
+                for r in rows:
+                    symbols[r["symbol"]].append(dict(r))
+        with gzip.open(destination,"xt",compresslevel=1) as out:
+            for s, records in sorted(symbols.items()):
+                windows = {}
+                for tf in exp.FRAMES:
+                    windows[tf] = market.execute("""SELECT received_at,payload FROM market_observations
+                     WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND source_ts<received_at
+                     AND received_at<=? ORDER BY source_ts""",
+                     ("kline_"+tf,s,start-99*TF[tf]-1,end+(61*MINUTE if tf=="1m" else 0),now)).fetchall()
+                out.write(ep.encode([s,records,windows])+"\n")
+    finally:
+        market.close()
+        ledger.close()
+
+
+def reconstruct(path, counts, universe=None):
+    formulas = [exp.load_formula(selection=k) for k in ("active","experimental")]
+    versions = {evaluation_revision(f):f for f in formulas}
+    with gzip.open(path,"rt") as stream:
+        for line in stream:
+            symbol, records, raw = json.loads(line)
+            windows = {k:[(t,json.loads(b)) for t,b in v] for k,v in raw.items()}
+            minute = {int(b[0]):(t,b) for t,b in windows["1m"] if valid_kline(b,MINUTE)}
+            groups = defaultdict(dict)
+            for r in records:
+                if r["revision"] in versions:
+                    groups[r["candle_time"],r["observed_at"],r["entry_at"],r["due_at"]][r["revision"]] = r
+            for (cut, decision, entry, due), saved in groups.items():
+                c = counts[cut+1]
+                for revision in saved:
+                    c[revision[:8]] += 1
+                if len(saved) != 2:
+                    c["unmatched"] += 1
+                    continue
+                c["matched"] += 1
+                if universe is not None and symbol not in universe:
+                    c["excluded"] += 1
+                    continue
+                bars = {tf:[b for t,b in rows if t<=decision and b[6]<=cut] for tf,rows in windows.items()}
+                prepared = exp.prepare_frames(bars,decision)
+                if not prepared:
+                    c["gap_features"] += 1
+                    continue
+                cache = {tf:{} for tf in exp.FRAMES}
+                rows = [exp.score_prepared(symbol,prepared,decision,f,cache) for f in formulas]
+                if any("final" not in r or round(r["final"],5) != saved[rev]["score"]
+                       for r,rev in zip(rows,versions)):
+                    c["mismatch"] += 1
+                    continue
+                c["parity"] += 1
+                future = {k:bar for k,(t,bar) in minute.items() if entry<=k<entry+60*MINUTE}
+                if any(entry+i*MINUTE not in future for i in range(30)):
+                    c["gap_outcome"] += 1
+                    continue
+                known = max(minute[entry+i*MINUTE][0] for i in range(30))
+                reference = prepared["1m"][-1]["close"]
+                atr = indicator_value(prepared["5m"],"ATR",[14],cache["5m"])
+                if any(r["direction"]=="NEUTRAL" for r in rows):
+                    c["neutral"] += 1
+                    continue
+                c["usable"] += 1
+                for row,rev in zip(rows,versions):
+                    side = row["direction"]
+                    result = ep.path_result(future,entry,side,3,1.5,30)
+                    prev = ep.path_result(future,entry,side,3,1.5,15)
+                    legacy = "TIMEOUT" if prev["state"]=="PENDING" else prev["state"]
+                    if legacy != saved[rev]["state"] or result["entry"] != saved[rev]["entry_price"]:
+                        c["legacy_disagreement"] += 1
+                    x = ep.inputs(row,atr/reference*100,None)
+                    yield dict(x,**result["checkpoints"]["30"], formula=row["mtfScore"]["version"], decision=decision,
+                               symbol=symbol, entry=entry, known=known, bars=future, old=legacy,
+                               scores={k:f["score"] for k,f in row["mtfScore"]["frames"].items()},
+                               avg=row["final"])
+
+
+def performance(rows, profiles, start, finish):
+    for r in rows:
+        if not start <= r["cutoff"]+1 <= finish:
+            continue
+        g = ep.select(r,profiles.get(r["formula"]),r["decision"],replay=True)
+        eligible = not g["reasons"]
+        large = r["mfe"] >= 3-1e-9 or r["mae"] <= -3+1e-9
+        detected = eligible and r["mfe"] >= 3-1e-9
+        yield dict(r, gate=",".join(g["reasons"]) or "ELIGIBLE", eligible=eligible, large=large,
+                   detected=detected, forecast=g.get("estimate"))
+
+
+def summary(rows):
+    count = Counter(r["state"] for r in rows)
+    eligible = [r for r in rows if r["eligible"]]
+    hits = [r["hitMinute"] for r in rows if r["state"]=="TARGET"]
+    return dict(n=len(rows),**{k:count[k] for k in ("TARGET","STOP","TIMEOUT","AMBIGUOUS")},
+                targetMinute=median(hits) if hits else None, large=sum(r["large"] for r in rows),
+                detected=sum(r["detected"] for r in rows),eligible=len(eligible),
+                ret=round(mean(r["closePct"] for r in rows),5),mfe=round(mean(r["mfe"] for r in rows),5),
+                mae=round(mean(r["mae"] for r in rows),5))
+
+
+def audit(path, output, universe=None, reference=None):
+    counts = defaultdict(Counter)
+    rows = list(reconstruct(path,counts,universe))
+    end = max(counts)
+    start = end-2*GRID
+    print("coverage",dict(sorted(counts.items())))
+    training = defaultdict(list)
+    for r in rows:
+        if r["known"] < start and r["cutoff"] < start-GRID-1:
+            training[r["formula"]].append(r)
+    profiles = reference or {f:ep.fit(v,start-1) for f,v in training.items()}
+    output.with_suffix(".json").write_text(ep.encode(profiles),encoding="utf8")
+    results = list(performance(rows,profiles,start,end))
+    with output.with_suffix(".csv").open("w",newline="",encoding="utf8") as file:
+        writer = csv.DictWriter(file,[k for k in results[0] if k not in ("bars","scores")]+list(exp.FRAMES))
+        writer.writeheader()
+        for r in results:
+            writer.writerow({**{k:v for k,v in r.items() if k in writer.fieldnames},**r["scores"]})
+    for f,profile in profiles.items():
+        group = [r for r in results if r["formula"]==f]
+        if not group:
+            continue
+        print(f,profile["n"],profile["thresholds"])
+        print("15",Counter(r["old"] for r in group),"30",summary(group))
+        print("gate",Counter(k for r in group for k in r["gate"].split(",")),
+              Counter(r["state"] for r in group if r["eligible"]))
+    return results,counts,profiles
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("sample",type=Path)
+    parser.add_argument("output",type=Path)
+    parser.add_argument("--capture",type=Path,help="read-only compact database directory")
+    parser.add_argument("--reference",type=Path)
+    parser.add_argument("--metadata",type=Path)
+    args = parser.parse_args()
+    os.environ["SCANNER_COMPACT"] = "1"
+    if args.capture:
+        capture(args.capture,args.sample)
+    allowed = None
+    if args.metadata:
+        from market_archive import signal_symbols
+        allowed = signal_symbols(json.loads(args.metadata.read_text(encoding="utf8")))
+    audit(args.sample,args.output,allowed,json.loads(args.reference.read_text()) if args.reference else None)

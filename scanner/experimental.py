@@ -141,6 +141,18 @@ def snapshot(stream, asof):
             results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
     return dict(version=formula['version'], observedAt=asof, rows=results, formula=formula)
 
+def research_profiles():
+    path = os.getenv("SCANNER_RESEARCH_PROFILE")
+    if path:
+        from scanner.episodes import validate_profile
+        try:
+            profiles = json.loads(Path(path).read_text(encoding="utf-8"))
+            return {k:v for k,v in profiles.items() if validate_profile(v)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            return {}
+    return {}
+
+
 def snapshot_pair(stream, asof):
     """Read one configuration and one aligned candle window per symbol for both presets."""
     path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
@@ -168,6 +180,13 @@ def snapshot_pair(stream, asof):
     for key, formula in formulas.items():
         output[key] = dict(version=formula['version'], observedAt=asof, rows=[], formula=formula)
     research = any('evaluation' in f for f in formulas.values())
+    if research:
+        from scanner import episodes
+        profiles = research_profiles()
+        with stream.lock:
+            quotes = dict(stream.quotes)
+        for key, formula in formulas.items():
+            output[key]['profile'] = profiles.get(formula["version"])
     for symbol in symbols:
         try:
             candles = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
@@ -197,6 +216,10 @@ def snapshot_pair(stream, asof):
                 row = score_prepared(symbol, prepared, asof, formula, caches) if candles is not None else None
             except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
                 row = None
+            if research and row and 'mtfScore' in row and volatility and row['relVolume5m'] is not None:
+                quote_at = quotes.get(symbol, (None,None))[1]
+                x = episodes.inputs(row, volatility/reference*100, quote_at)
+                row.update(features=x, gate=episodes.select(x, output[key]['profile'], asof))
             output[key]['rows'].append(dict(row, **context) if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
     return output
 
@@ -206,17 +229,31 @@ def dashboard_rows(market, snapshot, now):
     fresh = 0 <= now-snapshot.get("observedAt", 0) <= 90000
     scored = {r["symbol"]: r for r in snapshot.get("rows", []) if fresh and "mtfScore" in r}
     quotes = {r["symbol"]: r for r in market}
-    ranked = sorted((r for r in scored.values() if r["symbol"] in quotes and r["direction"] != "NEUTRAL"),
-                    key=lambda r: (-abs(r["final"]-50), r["symbol"]))[:10]
-    events = {}
-    top = []
-    for r in ranked:
-        e = dict(r, candidate=True, status="PENDING", setupActive=True,
-                 startedAt=r["lastSeen"], lastScore=r["final"], filterId=snapshot.get("version"),
-                 lastPrice=quotes[r["symbol"]].get("livePrice"))
-        e.pop("sr", None)
-        top.append(e)
-        events.setdefault(r["symbol"], []).append(e)
+    events, top, latest = {}, [], {}
+    if snapshot.get("episodes"):
+        from scanner.episodes import freshness
+        for e in snapshot["episodes"]:
+            s, plan = e["symbol"], e["plan"]
+            if s not in quotes or s in latest:
+                continue
+            status = freshness(e, now, quotes[s].get("quoteAt"))
+            latest[s] = dict(e, freshness=status)
+            if status != "FRESH" or s not in scored or scored[s].get("gate",{}).get("reasons"):
+                continue
+            mtf = plan["mtfScore"]
+            out = e["result"]
+            price = quotes[s].get("livePrice")
+            if not price or not min(out["tp"],out["sl"]) < price < max(out["tp"],out["sl"]):
+                latest[s]["freshness"] = "WAIT"
+                continue
+            top.append(dict(symbol=s, episode=latest[s], mtfScore=mtf, direction=mtf["direction"],
+                            candidate=True, status="PENDING", setupActive=True, lastSeen=scored[s]["lastSeen"],
+                            startedAt=e["decision"], lastScore=mtf["average"], final=mtf["average"],
+                            filterId=mtf["version"], lastPrice=price, baselinePrice=out["entry"]))
+        top.sort(key=lambda r: (-abs(r["final"]-50),r["symbol"]))
+        for e in top:
+            events.setdefault(e["symbol"], []).append(e)
+        top = top[:3]
     for e in snapshot.get("targets", []):
         if 0 <= now-e["lastSeen"] <= 6*3600000:
             events.setdefault(e["symbol"], []).append(e)
@@ -231,6 +268,7 @@ def dashboard_rows(market, snapshot, now):
                                      pct15m=r.get("pct15m"), pct60m=r.get("pct60m"), relVolume5m=r.get("relVolume5m"),
                                      trend1h=r.get("trend1h"), trend4h=r.get("trend4h"),
                                      lastClosed5m=r["mtfScore"]["frames"]["5m"]["closeTime"]) if r else {}),
+                           episode=latest.get(m["symbol"]), gate=r.get("gate") if r else None,
                            journeys=journeys, categories=categories,
                            category=categories[0] if categories else "NETRAL"))
     return result, top

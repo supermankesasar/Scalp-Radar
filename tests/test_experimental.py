@@ -156,8 +156,8 @@ class ExperimentalTests(unittest.TestCase):
              patch.object(app, 'EXPERIMENTAL', dict(observedAt=NOW, rows=hidden+[alternate])), \
              patch.object(app, 'schedule_scan', return_value=(state, False, 'all', NOW)):
             result = app.read_scanner(preset='experimental')
-            self.assertEqual([r['symbol'] for r in result['signals']], ['A'])
-            self.assertEqual(result['signals'][0]['mtfScore'], alternate['mtfScore'])
+            self.assertEqual(result['signals'], [])  # A score alone is never an entry.
+            self.assertEqual(result['rows'][0]['mtfScore'], alternate['mtfScore'])
             self.assertEqual(result['successful'], 1)
 
     def test_zones_need_two_confirmations_and_ignore_future_candles(self):
@@ -211,6 +211,5 @@ class ExperimentalTests(unittest.TestCase):
             output=app.read_scanner()
         self.assertEqual(output['engine'],'3+3')
         self.assertEqual(output['successful'],1)
-        self.assertEqual(len(output['signals']),1)
-        self.assertTrue(output['signals'][0]['candidate'])
-        self.assertNotIn('baselinePrice', output['signals'][0])
+        self.assertEqual(output['signals'], [])
+        self.assertNotIn('baselinePrice', output['rows'][0])

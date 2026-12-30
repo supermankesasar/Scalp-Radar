@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from candle_recovery import valid_kline
+from scanner import episodes
 
 SCORING_REVISION = "score-v1"  # Bump when indicator/scoring semantics change.
 SR_POLICY = "sr-v1"
@@ -75,7 +76,7 @@ def evaluation_revision(formula):
 
 # Nullable additions keep old observations intact and distinguish pre-policy rows.
 EXTRA_COLUMNS = {"indicator_values": "TEXT", "sr_version": "TEXT", "sr_tp": "REAL",
-                 "sr_sl": "REAL", "sr_atr": "REAL", "sr_state": "TEXT"}
+                 "sr_sl": "REAL", "sr_atr": "REAL", "sr_state": "TEXT", "profile": "TEXT", "gate": "TEXT"}
 
 
 class ScreeningHistory:
@@ -107,6 +108,7 @@ class ScreeningHistory:
                     PRIMARY KEY(revision,observed_at)
                 ) WITHOUT ROWID;
             """)
+            db.executescript(episodes.SCHEMA)
             existing = {r["name"] for r in db.execute("PRAGMA table_info(screening_results)")}
             for column, kind in EXTRA_COLUMNS.items():
                 if column not in existing:
@@ -167,9 +169,13 @@ class ScreeningHistory:
                 (revision,symbol,timeframe,candle_time,observed_at,score,direction,
                  points,entry_at,due_at,state,indicator_values,sr_version,sr_tp,sr_sl,sr_atr,sr_state)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", records)
+            if any("gate" in r for r in snapshot["rows"]):
+                episodes.record(db, revision, snapshot, decision, entry_at)
+                snapshot["episodes"] = episodes.recent(db, revision, decision)
             return cur.rowcount
 
     def resolve(self, archive, now):
+        episodes.resolve(self, archive, now)
         with self.db() as db:
             pending = db.execute("""SELECT r.*,f.evaluation FROM screening_results r
                 JOIN screening_formulas f ON r.revision=f.id

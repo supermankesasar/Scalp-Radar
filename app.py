@@ -953,7 +953,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
         rows, signals = experimental.dashboard_rows(rows, scores, now_ms)
         ready = sum('mtfScore' in row for row in rows)
         return dict(engine='3+3', preset=preset, formula=scores.get('formula'), counts=scores.get('counts'),
-                    status=scores.get('status'), rows=rows, signals=signals, activeSignals=len(signals), activeLimit=10,
+                    status=scores.get('status'), rows=rows, signals=signals, activeSignals=len(signals), activeLimit=3,
                     running=state['running'], mode=mode, total=total, universe=state['universe'] or total,
                     processed=total if observed else 0, successful=ready, cacheSkipped=max(0,total-ready),
                     completedAt=observed or None, startedAt=state['startedAt'],
@@ -1273,6 +1273,10 @@ def refresh_experimental(now):
         decision = int(time.time()*1000)
         for key, snapshot in paired.items():
             if SCREEN_HISTORY is not None and 'formula' in snapshot:
+                for row in snapshot['rows']:
+                    if 'gate' in row:
+                        from scanner.episodes import select
+                        row['gate'] = select(row['features'], snapshot.get('profile'), decision)
                 SCREEN_HISTORY.record(snapshot, decision)
                 if key == 'experimental':
                     snapshot['counts'] = SCREEN_HISTORY.avg_counts(snapshot['formula'])
