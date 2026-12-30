@@ -96,6 +96,8 @@ def reconstruct(path, counts, universe=None):
                     c["neutral"] += 1
                     continue
                 c["usable"] += 1
+                # Offline control deliberately evaluates all matched windows, once per symbol.
+                zones = dict(reference=reference,atr=atr,**price_zones(prepared,reference,atr))
                 m5 = prepared["5m"]
                 def flow(end):
                     bars = m5[end-3:end]
@@ -129,7 +131,7 @@ def reconstruct(path, counts, universe=None):
                         x = ep.inputs(trial,atr/reference*100,None)
                         yield dict(x,**result["checkpoints"]["30"], formula=row["mtfScore"]["version"]+variant,
                                    decision=decision,symbol=symbol,entry=entry,known=known,bars=future,
-                                   old=legacy,scores=frames,avg=avg,**diagnostics)
+                                   old=legacy,scores=frames,avg=avg,zones=zones,**diagnostics)
 
 
 def performance(rows, profiles, start, finish):
@@ -140,7 +142,19 @@ def performance(rows, profiles, start, finish):
         eligible = not g["reasons"]
         large = r["mfe"] >= 3-1e-9 or r["mae"] <= -3+1e-9
         detected = eligible and r["mfe"] >= 3-1e-9
-        yield dict(r, gate=",".join(g["reasons"]) or "ELIGIBLE", eligible=eligible, large=large,
+        plan = ep.dynamic(g,r,r["zones"])
+        def outcome(tp,sl):
+            return ep.path_result(r["bars"],r["entry"],r["side"],tp,sl,30)["state"]
+        tp, sl = sr_levels(r["zones"],r["side"])
+        entry = float(r["bars"][r["entry"]][1])
+        sr = "NO_SETUP"
+        if tp is not None:
+            sr = (outcome(abs(tp/entry-1)*100,abs(sl/entry-1)*100)
+                  if viable(entry,r["side"],tp,sl,r["zones"]["atr"]) else "ENTRY_GAP")
+        dyn = "WAIT" if plan["reasons"] else outcome(plan["target"],plan["stop"])
+        yield dict(r, sr=sr, dynamic=dyn, veto=",".join(plan["reasons"]), risk90=g.get("risk90"),
+                   wick90=g.get("wick90"), blocks=g.get("blocks"), history=g.get("n"),
+                   target=plan["target"],stop=plan["stop"],obstacle=plan.get("obstacle"), gate=",".join(g["reasons"]) or "ELIGIBLE", eligible=eligible, large=large,
                    detected=detected, forecast=g.get("estimate"))
 
 
@@ -169,7 +183,7 @@ def audit(path, output, universe=None, reference=None):
     output.with_suffix(".json").write_text(ep.encode(profiles),encoding="utf8")
     results = list(performance(rows,profiles,start,end))
     with output.with_suffix(".csv").open("w",newline="",encoding="utf8") as file:
-        writer = csv.DictWriter(file,[k for k in results[0] if k not in ("bars","scores")]+list(exp.FRAMES))
+        writer = csv.DictWriter(file,[k for k in results[0] if k not in ("bars","scores","zones")]+list(exp.FRAMES))
         writer.writeheader()
         for r in results:
             writer.writerow({**{k:v for k,v in r.items() if k in writer.fieldnames},**r["scores"]})
@@ -181,6 +195,7 @@ def audit(path, output, universe=None, reference=None):
         print("15",Counter(r["old"] for r in group),"30",summary(group))
         print("gate",Counter(k for r in group for k in r["gate"].split(",")),
               Counter(r["state"] for r in group if r["eligible"]))
+        print("sr",Counter(r["sr"] for r in group),"dynamic",Counter(r["dynamic"] for r in group))
     return results,counts,profiles
 
 

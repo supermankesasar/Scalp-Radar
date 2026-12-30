@@ -381,20 +381,20 @@ def price_zones(frames, price, volatility):
             for i in range(2, len(values)-2):
                 v = values[i]
                 if v > price * sign and v > max(values[i-2], values[i-1], values[i+1], values[i+2]):
-                    pivots.append((v, tf))
+                    pivots.append((v, tf, bars[i+2]["closeTime"]))
         # Bound the full cluster width, so a chain of near neighbours cannot span the chart.
         groups = []
-        for value, tf in sorted(pivots):
+        for value, tf, confirmed in sorted(pivots):
             if not groups or value - groups[-1][0][0] > volatility * 0.35:
                 groups.append([])
-            groups[-1].append((value, tf))
+            groups[-1].append((value, tf, confirmed))
         for group in groups:
             if len(group) < 2:
                 continue
-            level = sign * sum(x for x, _ in group) / len(group)
-            sources = {t for _, t in group}
+            level = sign * sum(x for x, _, _ in group) / len(group)
+            sources = {t for _, t, _ in group}
             zones[side].append(dict(price=level, distancePct=(level/price-1)*100,
-                                    strength=len(group), frames=[tf for tf in frames if tf in sources]))
+                                    strength=len(group), confirmedAt=max(t for _, _, t in group), frames=[tf for tf in frames if tf in sources]))
             if len(zones[side]) == 3:
                 break
     return zones

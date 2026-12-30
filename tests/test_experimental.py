@@ -117,7 +117,8 @@ class ExperimentalTests(unittest.TestCase):
         for tf, rows in self.raw.items():
             stream.seed('A', tf, rows, NOW)
         with patch.object(stream, 'candles', wraps=stream.candles) as read, patch.object(exp,'parse_klines',wraps=exp.parse_klines) as parse, patch.dict(os.environ, {'SCANNER_COMPACT':'1'}):
-            views = exp.snapshot_pair(stream, NOW)
+            with patch.object(exp,'price_zones',side_effect=AssertionError('zones before eligibility')):
+                views = exp.snapshot_pair(stream, NOW)
         self.assertEqual(read.call_count, len(exp.FRAMES)+2) # display-only native 1h/4h context
         self.assertEqual(parse.call_count, len(exp.FRAMES))
         primary, alternate = views['futures'], views['experimental']

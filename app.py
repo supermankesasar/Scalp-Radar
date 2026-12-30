@@ -1273,10 +1273,10 @@ def refresh_experimental(now):
         decision = int(time.time()*1000)
         for key, snapshot in paired.items():
             if SCREEN_HISTORY is not None and 'formula' in snapshot:
+                from scanner.episodes import check_time
                 for row in snapshot['rows']:
                     if 'gate' in row:
-                        from scanner.episodes import select
-                        row['gate'] = select(row['features'], snapshot.get('profile'), decision)
+                        check_time(row['gate'], row['features'], decision)
                 SCREEN_HISTORY.record(snapshot, decision)
                 if key == 'experimental':
                     snapshot['counts'] = SCREEN_HISTORY.avg_counts(snapshot['formula'])

@@ -8,7 +8,7 @@ from statistics import median
 from candle_recovery import valid_kline
 
 MINUTE = 60000
-POLICY = "gate-v1"
+POLICY = "gate-v2-dynamic"
 CHECKPOINTS = (5, 15, 30)
 CONTINUATION = 60
 GRACE = 60 * MINUTE
@@ -44,6 +44,12 @@ def fit(samples, known):
         blocks = [median(values) for values in by_time.values()]
         estimates[key] = dict(n=len(rows), blocks=len(blocks), multiple=median(blocks),
                               low=min(blocks), high=max(blocks))
+        # At least one observation per decile for a descriptive nearest-rank P90.
+        if len(rows) >= 10:
+            def p90(values):
+                return sorted(values)[math.ceil(.9*len(rows))-1]
+            estimates[key].update(risk=p90(abs(r["mae"])/r["atr"] for r in rows),
+                                  wick=p90(r["wick"]/r["atr"] for r in rows))
     return dict(policy=POLICY, known=known, n=len(samples), thresholds=thresholds, cells=estimates)
 
 
@@ -52,19 +58,27 @@ def cell(r, thresholds):
         "H" if r[k] >= thresholds[k] else "L" for k in ("volume", "atr", "momentum")])
 
 
+def check_time(gate, x, decision, replay=False):
+    reasons = gate["reasons"]
+    if not 0 < decision-x["cutoff"] <= MINUTE and "STALE_CANDLE" not in reasons:
+        reasons.append("STALE_CANDLE")
+    if not replay and (not x["quoteAt"] or not 0 <= decision-x["quoteAt"] <= 10000):
+        if "STALE_QUOTE" not in reasons:
+            reasons.append("STALE_QUOTE")
+    if reasons:
+        gate.update(target=None, stop=None)
+
+
 def select(x, profile, decision, *, replay=False):
     reasons = []
     if x["side"] == "NEUTRAL":
         reasons.append("NEUTRAL")
     if not x["aligned"]:
         reasons.append("MIXED_TF")
-    if not 0 < decision-x["cutoff"] <= MINUTE:
-        reasons.append("STALE_CANDLE")
-    if not replay and (not x["quoteAt"] or not 0 <= decision-x["quoteAt"] <= 10000):
-        reasons.append("STALE_QUOTE")
     if x["momentum"] <= 0:
         reasons.append("COUNTER_MOVE")
     out = dict(reasons=reasons, target=None, stop=None)
+    check_time(out,x,decision,replay)
     if not profile or profile["policy"] != POLICY or profile["known"] >= decision:
         reasons.append("NO_PROFILE")
         return out
@@ -76,10 +90,39 @@ def select(x, profile, decision, *, replay=False):
         return out
     out.update(estimate=ref["multiple"]*x["atr"], n=ref["n"], blocks=ref["blocks"],
                range=[ref[k]*x["atr"] for k in ("low", "high")])
+    if "risk" in ref and "wick" in ref:
+        out.update(risk90=ref["risk"]*x["atr"], wick90=ref["wick"]*x["atr"])
     if out["estimate"] < 3:
         reasons.append("BELOW_3")
     if not reasons:
         out.update(target=3., stop=1.5)
+    return out
+
+
+def dynamic(gate, x, sr):
+    """Hypothesis only. A distant zone never stretches the estimated move."""
+    if gate["reasons"]:
+        return gate
+    out = dict(gate, reasons=[])
+    upside = x["side"] == "UP"
+    barrier = sr["resistance" if upside else "support"]
+    invalidation = sr["support" if upside else "resistance"]
+    target = gate["estimate"]
+    if target < 3 or (not upside and target >= 100):
+        out["reasons"].append("TARGET_RANGE")
+    if barrier:
+        out["obstacle"] = abs(barrier[0]["distancePct"]) < target
+    if gate.get("risk90") is None:
+        out["reasons"].append("NO_RISK_SAMPLE")
+    else:
+        structure = abs(invalidation[0]["distancePct"]) if invalidation else 0.
+        stop = max(x["atr"], structure+gate["wick90"], gate["risk90"] if not structure else 0.)
+        if stop > target or (upside and stop >= 100):
+            out["reasons"].append("WIDE_STOP")
+        if not out["reasons"]:
+            out.update(target=target, stop=stop)
+    if out["reasons"]:
+        out.update(target=None, stop=None)
     return out
 
 
@@ -223,6 +266,7 @@ def validate_profile(profile):
     if set(limits) != {"volume","atr","strength","momentum"} or not all(map(math.isfinite, limits.values())):
         return False
     return all(r["blocks"] >= 2 and r["n"] >= r["blocks"] and
+               all(math.isfinite(r.get(k,0)) and r.get(k,0) >= 0 for k in ("risk","wick")) and
                0 <= r["low"] <= r["multiple"] <= r["high"] < math.inf
                for r in profile["cells"].values())
 

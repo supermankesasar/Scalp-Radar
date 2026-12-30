@@ -199,9 +199,8 @@ def snapshot_pair(stream, asof):
             if research:
                 volatility = indicator_value(prepared['5m'], 'ATR', [14], caches['5m'])
                 reference = prepared['1m'][-1]['close']
-                zones = price_zones(prepared, reference, volatility)
-                context['sr'] = dict(atr=volatility, reference=reference,
-                                     support=zones['support'], resistance=zones['resistance'])
+                # Scoped to this Futures symbol and exact closed frame cutoffs.
+                sr = None
             for tf in ('1h','4h'):
                 try:
                     raw = stream.candles(symbol,tf,220,asof,observed_at=asof)
@@ -219,7 +218,14 @@ def snapshot_pair(stream, asof):
             if research and row and 'mtfScore' in row and volatility and row['relVolume5m'] is not None:
                 quote_at = quotes.get(symbol, (None,None))[1]
                 x = episodes.inputs(row, volatility/reference*100, quote_at)
-                row.update(features=x, gate=episodes.select(x, output[key]['profile'], asof))
+                gate = episodes.select(x, output[key]['profile'], asof)
+                if not gate['reasons']:
+                    if sr is None:
+                        sr = dict(atr=volatility, reference=reference,
+                                  **price_zones(prepared,reference,volatility))
+                    row['sr'] = sr
+                    gate = episodes.dynamic(gate,x,sr)
+                row.update(features=x, gate=gate)
             output[key]['rows'].append(dict(row, **context) if row is not None else {'symbol': symbol, 'status': 'INVALID_DATA'})
     return output
 

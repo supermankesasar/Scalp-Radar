@@ -58,6 +58,15 @@ class Episodes(unittest.TestCase):
         with self.assertRaises(ValueError):
             ep.fit([dict(x,known=T+1)],T)
 
+    def test_zone_is_not_a_forecast(self):
+        g = dict(reasons=[],estimate=4,risk90=2,wick90=.4,n=50)
+        sr = dict(support=[dict(distancePct=-8)],resistance=[dict(distancePct=1)])
+        self.assertEqual(ep.dynamic(g,dict(setup(),side="DOWN"),sr)["target"],4)
+        sr["resistance"][0]["distancePct"] = 19
+        self.assertIsNone(ep.dynamic(dict(g,estimate=2),setup(),sr)["target"])
+        self.assertIn("WIDE_STOP",ep.dynamic(g,setup(),sr)["reasons"])
+        self.assertIn("NO_RISK_SAMPLE",ep.dynamic(dict(g,risk90=None),setup(),sr)["reasons"])
+
     def test_touch_after_expiry_recovery_and_gap(self):
         b = candles()
         b[T+24*MINUTE][2] = 103
