@@ -90,7 +90,7 @@ RECOVERY_AUDIT = None
 MOVE_WATCH = MoveWatch()
 # Research cohort is a historical experiment only; live shadow rules apply to all scanned crypto pairs.
 BASE = "https://fapi.binance.com"
-MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','XAGUSDT','PAXGUSDT','XAUTUSDT')
+MAJOR_SYMBOLS=('BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','XAUUSDT','PAXGUSDT','XAUTUSDT')
 SCAN_MODES = ('all', 'liquid', 'top80')
 DEFAULT_MODE = 'all'
 DEFAULT_TURNOVER = 30000000
@@ -370,8 +370,7 @@ SCAN_STATE = {
 
 def active_symbols():
     """USDT-margined perpetual in TRADING status; no predefined watchlist."""
-    exchange = request_market('/fapi/v1/exchangeInfo', {}, ttl=3600)
-    return crypto_universe(exchange)
+    return crypto_universe(scanner_exchange())
 
 
 def validate_scan_options(mode, min_turnover):
@@ -393,12 +392,12 @@ def scanner_exchange():
         exchange = request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
         allowed = signal_symbols(exchange)
         if not allowed:
-            raise ValueError("No confirmed crypto perpetuals")
+            raise ValueError("No confirmed crypto or XAUUSDT perpetuals")
         LAST_COIN_EXCHANGE = dict(symbols=[s for s in exchange["symbols"] if s["symbol"] in allowed])
     except (OSError, RuntimeError, KeyError, ValueError, TypeError, AttributeError):
         if LAST_COIN_EXCHANGE is None:
             raise
-        print("exchangeInfo unavailable, retaining last verified coin list",flush=True)
+        print("exchangeInfo unavailable, retaining last verified crypto and gold list",flush=True)
     return LAST_COIN_EXCHANGE
 
 
@@ -456,7 +455,7 @@ def active_tickers(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, tracked=Non
         row['_universe_size']=len(available)
         row['contractType']=metadata[row['symbol']]['contractType']
         row['underlyingType']=metadata[row['symbol']]['underlyingType']
-        row['universeVersion']='COIN_PERP_V1' if COMPACT else 'USDT_PERP_ALL_V2'
+        row['universeVersion']='COIN_XAU_PERP_V2' if COMPACT else 'USDT_PERP_ALL_V2'
     all_tickers.sort(key=lambda r:(-r['turnover24h'], r['symbol']))
     if mode == 'all':
         selected = list(all_tickers)

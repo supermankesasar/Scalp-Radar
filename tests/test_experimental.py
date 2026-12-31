@@ -210,14 +210,32 @@ class ExperimentalTests(unittest.TestCase):
         info = dict(symbols=[dict(base,symbol="GOOD"),dict(base,symbol="INDEX",underlyingType="INDEX"),
                              dict(base,symbol="ETF",contractType="TRADIFI_PERPETUAL"),
                              dict(base,symbol="FX",underlyingSubType=["TradFi"]),
-                             dict(base,symbol="UNKNOWN",underlyingType=None)])
-        self.assertEqual(signal_symbols(info),{"GOOD"})
+                             dict(base,symbol="UNKNOWN",underlyingType=None),
+                             dict(base,symbol="XAUUSDT",contractType="TRADIFI_PERPETUAL",underlyingType="COMMODITY",underlyingSubType=["TradFi"]),
+                             dict(base,symbol="XAGUSDT",contractType="TRADIFI_PERPETUAL",underlyingType="COMMODITY",underlyingSubType=["TradFi"]),
+                             dict(base,symbol="TSLAUSDT",contractType="TRADIFI_PERPETUAL",underlyingType="EQUITY",underlyingSubType=["TradFi"])])
+        self.assertEqual(signal_symbols(info),{"GOOD","XAUUSDT"})
+        self.assertEqual(signal_symbols(info,include_gold=False),{"GOOD"})
+        gold = info["symbols"][-3]
+        for invalid in (dict(status="BREAK"),dict(marginAsset="USDC"),dict(quoteAsset="USDC"),dict(contractType="CURRENT_QUARTER")):
+            self.assertEqual(signal_symbols(dict(symbols=[dict(gold,**invalid)])),set())
         with patch.object(app,"COMPACT",True), patch.object(app,"LAST_COIN_EXCHANGE",None), \
              patch.object(app,"request_market",side_effect=[info,{},TimeoutError()]):
             good = app.scanner_exchange()
-            self.assertEqual([s["symbol"] for s in good["symbols"]],["GOOD"])
+            self.assertEqual([s["symbol"] for s in good["symbols"]],["GOOD","XAUUSDT"])
             self.assertEqual(app.scanner_exchange(),good)
             self.assertEqual(app.scanner_exchange(),good)
+
+        # Test the actual scanner path, including the shared WebSocket universe.
+        stream = StreamEngine()
+        ticker = [dict(symbol=s["symbol"],quoteVolume="100000000",lastPrice="100",priceChangePercent="0")
+                  for s in info["symbols"]]
+        with patch.object(app,"COMPACT",True), patch.object(app,"STREAM",stream),              patch.object(app,"LAST_COIN_EXCHANGE",None), patch.object(app,"request_market",side_effect=[info,ticker,info]):
+            rows, coverage = app.active_tickers("all",30000000,tracked={"TSLAUSDT"})
+            self.assertEqual({r["symbol"] for r in rows},{"GOOD","XAUUSDT"})
+            self.assertEqual(stream.symbols,{"GOOD","XAUUSDT"})
+            self.assertEqual(coverage["universe"],2)
+            self.assertEqual(app.active_symbols(),{"GOOD","XAUUSDT"})
 
     def test_shared_indicator_export_round_trip(self):
         import csv, io, sqlite3, threading, zipfile

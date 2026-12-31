@@ -4,6 +4,8 @@ Satu scanner Binance USDⓈ-M. Launcher Windows **START.bat** memakai profil com
 
 [Audit dua preset dan uji S/R](docs/audit/COMPACT_3PLUS3.md) · [Ubah formula](formulas.json) · [Panduan Windows](docs/README-START.txt) · [Persiapan VPS](docs/VPS.md) · [Handoff](docs/knowledge/CURRENT_HANDOFF.md) · [Audit dan hasil riset](docs/audit/README.md)
 
+Universe compact: seluruh kontrak perpetual USDT Binance yang terverifikasi sebagai crypto, ditambah **XAUUSDT** saja. Saham, indeks, dan kontrak TradFi lain tidak masuk kolektor/scanner; histori lama tidak dihapus. Audit historis crypto-only tetap memakai universe semula.
+
 ## Peta kode
 
 | Kebutuhan | Lokasi |

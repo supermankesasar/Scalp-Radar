@@ -34,12 +34,17 @@ def usdt_perpetual_metadata(info):
         and s.get('contractType') in PERPETUAL_TYPES
         and s.get('quoteAsset')=='USDT' and s.get('marginAsset')=='USDT'}
 
-def signal_symbols(info):
-    """Strict, positive Binance classification for compact coin signals."""
+def signal_symbols(info, *, include_gold=True):
+    """Verified crypto USDT perpetuals and the single XAUUSDT exception.
+
+    The common metadata filter still requires TRADING, perpetual, and USDT margin/quote.
+    Historical crypto-only replay can explicitly exclude the gold exception.
+    """
     return {symbol for symbol, item in usdt_perpetual_metadata(info).items()
-            if item["contractType"] == "PERPETUAL" and item["underlyingType"] == "COIN"
-            and "Crypto" in item["underlyingSubType"]
-            and not {"TradFi","Index","Pre-IPO"}.intersection(item["underlyingSubType"])}
+            if (include_gold and symbol == "XAUUSDT") or (
+                item["contractType"] == "PERPETUAL" and item["underlyingType"] == "COIN"
+                and "Crypto" in item["underlyingSubType"]
+                and not {"TradFi","Index","Pre-IPO"}.intersection(item["underlyingSubType"]))}
 
 
 def crypto_universe(info):

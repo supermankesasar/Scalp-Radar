@@ -268,5 +268,5 @@ if __name__ == "__main__":
     allowed = None
     if args.metadata:
         from market_archive import signal_symbols
-        allowed = signal_symbols(json.loads(args.metadata.read_text(encoding="utf8")))
+        allowed = signal_symbols(json.loads(args.metadata.read_text(encoding="utf8")), include_gold=False)
     audit(args.sample,args.output,allowed,json.loads(args.reference.read_text()) if args.reference else None)
