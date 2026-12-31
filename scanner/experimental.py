@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from candle_recovery import valid_kline
-from scan_math import PERIODS, experimental_values, parse_klines, price_return, indicator_value, price_zones, ema, regime
+from scan_math import PERIODS, experimental_values, directional_components, parse_klines, price_return, indicator_value, price_zones, ema, regime
 from stream_engine import TF, LIMIT, close_at
 
 CONFIG = Path(__file__).resolve().parents[1] / 'formulas.json'
@@ -36,8 +36,11 @@ def load_formula(path=None, *, selection='active', data=None):
     preset = data['formulas'][name]
     if selection == 'experimental' and name == data.get('active'):
         raise ValueError('Experimental must use a distinct preset')
-    if not isinstance(name, str) or not name.strip() or set(preset) not in ({'primary', 'secondary'}, {'primary', 'secondary', 'windows'}):
+    if not isinstance(name, str) or not name.strip() or not {'primary','secondary'} <= set(preset) <= {'primary','secondary','windows','scoring'}:
         raise ValueError('Formula aktif tidak valid')
+    scoring = preset.get('scoring','score-v1')
+    if scoring not in ('score-v1','directional-v2'):
+        raise ValueError('Unknown scoring method')
     windows = preset.get('windows')
     if windows is not None and (not isinstance(windows, dict) or set(windows) != set(FRAMES)
             or any(type(n) is not int or n < 2 or n >= LIMIT[tf] for tf,n in windows.items())):
@@ -65,8 +68,13 @@ def load_formula(path=None, *, selection='active', data=None):
             slots.append(dict(item, group=group.upper(), label=key if windows else key + ' (' + ','.join(map(str, periods)) + ')', **({'windows':windows} if windows else {})))
     if not math.isclose(sum(item['weight'] for item in slots), 100, abs_tol=1e-8):
         raise ValueError('Jumlah bobot harus 100')
+    if scoring == 'directional-v2':
+        if {s['id'] for s in slots if s['group']=='SECONDARY'} != {'RVOL','ATR','ADX'}:
+            raise ValueError('V2 requires RVOL, ATR and ADX as secondary indicators')
+        for slot in slots:
+            slot['scoring'] = scoring
     revision = hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()[:10]
-    result = {'version': name + '-' + revision, 'slots': slots}
+    result = {'version': name + '-' + revision, 'slots': slots, 'scoring': scoring}
     if windows is not None:
         result['windows'] = windows
     if os.environ.get('SCANNER_COMPACT') == '1':
@@ -75,15 +83,21 @@ def load_formula(path=None, *, selection='active', data=None):
     return result
 
 
-def frame_score(rows, slots, cache):
+def frame_score(rows, slots, cache, scoring='score-v1'):
     """One axis, SHORT 0 / neutral 50 / LONG 100. Volume never picks a side."""
-    readings = experimental_values(rows, slots, cache)
-    if readings is None:
-        return None
-    signed, support, raw = readings
-    weights = {s['id']: s['weight'] for s in slots}
-    bias = sum(weights[k] * v for k, v in signed.items()) / sum(weights[k] for k in signed)
-    values = {**signed, **{k: bias * min(1, v) for k, v in support.items()}}
+    if scoring == 'directional-v2':
+        readings = directional_components(rows,slots,cache)
+        if readings is None:
+            return None
+        values,raw = readings
+    else:
+        readings = experimental_values(rows, slots, cache)
+        if readings is None:
+            return None
+        signed, support, raw = readings
+        weights = {s['id']: s['weight'] for s in slots}
+        bias = sum(weights[k] * v for k, v in signed.items()) / sum(weights[k] for k in signed)
+        values = {**signed, **{k: bias * min(1, v) for k, v in support.items()}}
     factors = []
     for s in slots:
         w, key = s['weight'], s['id']
@@ -131,7 +145,7 @@ def score_prepared(symbol, prepared, asof, formula, caches=None):
         if len(rows) != windows[tf]:
             return missing
         slots = [dict(slot, periods=slot.get('periods15m',slot['periods'])) if tf=='15m' and not swing else slot for slot in formula['slots']]
-        frame = frame_score(rows, slots, caches[tf])
+        frame = frame_score(rows, slots, caches[tf], formula.get('scoring','score-v1'))
         if frame is None:
             return missing
         frames[tf] = frame

@@ -1200,12 +1200,12 @@ async function refreshUsdt(){
    const response=await fetch('/api/usdt',{signal:AbortSignal.timeout(9000)});
    if(response.ok)markets=(await response.json()).markets;
   }catch{}
-  for(const key of ['IDR','USD']){
+  for(const key of ['IDR','USD','BTC']){
    const feed=markets?.[key], section=$('usdt'+key), status=section.querySelector('small');
    if(!feed){status.textContent='Offline · dashboard tidak terhubung';status.className='down';continue}
    const points=feed.points, prices=points.map(p=>p[1]);
    const delta=feed.changePct, start=points[0]?.[0], span=feed.at-start;
-   section.querySelector('strong').textContent=key==='IDR'?feed.price?.toLocaleString('id-ID')??'—':nm(feed.price,5);
+   section.querySelector('strong').textContent=key==='IDR'?feed.price?.toLocaleString('id-ID')??'—':nm(feed.price,key==='BTC'?2:5);
    const line=section.querySelector('svg'), change=section.querySelector('b');
    change.className=dir(delta);change.textContent=pc(delta,3);
    const lo=Math.min(...prices), range=Math.max(...prices)-lo;

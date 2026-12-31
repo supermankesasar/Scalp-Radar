@@ -52,7 +52,7 @@ def capture(root, destination):
 
 def reconstruct(path, counts, universe=None):
     config = json.loads(exp.CONFIG.read_text(encoding="utf8"))
-    config.update(active="scalp-01",experimental="scalp-02")
+    config.update(active="scalp-01",experimental="scalp-02",evaluation={"targetPct":3.0,"stopPct":1.5,"horizons":{"1m":1,"5m":5,"15m":15,"AVG":15}})
     formulas = [exp.load_formula(selection=k,data=config) for k in ("active","experimental")]
     versions = {evaluation_revision(f):f for f in formulas}
     with gzip.open(path,"rt") as stream:

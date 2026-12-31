@@ -1,9 +1,9 @@
 {
   "active": "scalp-01-3h",
-  "experimental": "scalp-02-3h",
+  "experimental": "scalp-02-3h-v2",
   "evaluation": {
     "targetPct": 3.0, "stopPct": 1.5,
-    "horizons": {"1m": 1, "5m": 5, "15m": 15, "AVG": 15}
+    "horizons": {"1m": 1, "5m": 5, "15m": 15, "AVG": 30}
   },
   "formulas": {
     "scalp-01": {
@@ -45,6 +45,20 @@
     },
     "scalp-02-3h": {
       "windows": {"1m": 180, "5m": 36, "15m": 12},
+      "primary": [
+        {"id": "EMA", "periods": [9, 21], "weight": 23, "periods15m": [3, 8]},
+        {"id": "RSI", "periods": [14], "weight": 22, "periods15m": [6]},
+        {"id": "ROC", "periods": [5], "weight": 23, "periods15m": [5]}
+      ],
+      "secondary": [
+        {"id": "RVOL", "periods": [20], "weight": 11, "periods15m": [10]},
+        {"id": "ATR", "periods": [14], "weight": 10, "periods15m": [6]},
+        {"id": "ADX", "periods": [14], "weight": 11, "periods15m": [5]}
+      ]
+    },
+    "scalp-02-3h-v2": {
+      "windows": {"1m": 180, "5m": 36, "15m": 12},
+      "scoring": "directional-v2",
       "primary": [
         {"id": "EMA", "periods": [9, 21], "weight": 23, "periods15m": [3, 8]},
         {"id": "RSI", "periods": [14], "weight": 22, "periods15m": [6]},

@@ -12,6 +12,8 @@ class UsdtTest(unittest.TestCase):
         def feed(request, timeout):
             if 'indodax' in request.full_url:
                 rows = [dict(date=999, tid=2, price="102"), dict(date=999, tid=1, price="100")]
+            elif 'binance' in request.full_url:
+                rows = [dict(time=999000,id=2,price="91000"),dict(time=998000,id=1,price="90000")]
             else:
                 rows = [dict(time="1970-01-01T00:10:00Z", trade_id=1, price=".9972")]
             return io.BytesIO(json.dumps(rows).encode())
@@ -22,8 +24,10 @@ class UsdtTest(unittest.TestCase):
             self.assertIsNone(data['USD']['changePct'])
             self.assertEqual(data['IDR']['status'], 'FRESH')
             self.assertAlmostEqual(data['IDR']['changePct'], 2)
+            self.assertEqual((data['BTC']['price'],data['BTC']['status'],data['BTC']['at']),(91000,'FRESH',999000))
+            self.assertAlmostEqual(data['BTC']['changePct'],100/90)
             app.usdt_tracker()
-            self.assertEqual(remote.call_count, 2)
+            self.assertEqual(remote.call_count, 3)
             app.USDT_CACHE['next'] = 0
             remote.side_effect = TimeoutError
             old = app.usdt_tracker()['markets']['IDR']

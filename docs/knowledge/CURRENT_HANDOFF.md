@@ -1,3 +1,9 @@
+## 31 Desember 2026 - Experimental directional V2 dan tracker BTC
+
+Owner meminta uji saran Gemini pada Experimental saja. Futures tetap `scalp-01-3h` V1; Experimental `scalp-02-3h-v2`, tetap EMA/RSI/ROC + RVOL/ATR/ADX. V2 menormalisasi EMA dan ROC terhadap ATR lokal, RVOL memakai v/(1+v), impulse ATR diredam 1/max(1,impulse), ADX mendukung bias hanya jika +DI/-DI searah. Bobot dan lookback 3 jam sama. Skor V2 merupakan 50+50*bias*gain dengan kontribusi per indikator yang ekuivalen. TP 3%, SL 1,5%, AVG horizon 30m yang sama pada kedua preset untuk perbandingan adil. Skor arah bukan probabilitas, profil entry belum dikalibrasi (WAIT). Replay 42 pasangan sebelumnya: Futures V1 1 TARGET/3 STOP/38 TIMEOUT, Experimental 3h V1 1/5/36, V2 1/4/37. Tidak membuktikan edge.
+
+Tracker memakai USDT/IDR Indodax, USDT/USD Coinbase dan BTC/USDT Binance Spot, cache 60 detik, 100 trade aktual per pair, masing-masing timestamp, perubahan dari sampel dan status freshness/offline. Ketiga sumber berhasil dibaca pada 11:31 WIB.
+
 ## 31 Desember 2026 - Lookback scalping 3 jam
 
 Keputusan owner: 180/36/12 candle tertutup pada TF 1m/5m/15m. Bobot utama 23/22/23; sekunder RVOL 11, ATR 10, ADX 11. Periode 15m mengikuti keterbatasan 12 bar: MACD(3,7,3), EMA(3,8), RSI(6), OBV(3), ROC(5), RVOL(10), ATR(6), ADX(5). Periode 1m/5m dan perhitungan skor tidak diubah selain bobot; swing tetap memakai window 99. Dua preset lama tidak dihapus, ID versi baru mencakup window/parameter. TP/SL tetap 3%/1,5%; tidak ada aktivasi profil seleksi atau perubahan formula V2 berdasarkan hasil terbatas.

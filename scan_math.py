@@ -336,8 +336,8 @@ def experimental_values(rows, slots, cache):
     return signed, support, raw
 
 
-def research_frame(rows, slots, cache):
-    """score-v2-flow, offline only. Same six slots and weights; replace OBV by taker imbalance."""
+def directional_components(rows, slots, cache):
+    """Directional V2: scale momentum, temper extension, confirm bias with DI."""
     readings = experimental_values(rows, slots, cache)
     if not readings:
         return None
@@ -366,7 +366,18 @@ def research_frame(rows, slots, cache):
                "ATR":1/max(1,impulse),
                "ADX":raw["ADX"]/(25+raw["ADX"]) if aligned else 0}
     gain = sum(weights[k]*v for k,v in quality.items())/sum(weights[k] for k in quality)
-    return 50+50*bias*gain
+    # Both groups add their weighted share of the same direction and gain.
+    # This is algebraically identical to 50 + 50 * bias * gain, with honest points.
+    return {**{k:v*gain for k,v in signed.items()}, **{k:bias*v for k,v in quality.items()}}, raw
+
+
+def research_frame(rows, slots, cache):
+    """Historical offline V2 scorer, using the identical component math."""
+    result = directional_components(rows,slots,cache)
+    if result is None:
+        return None
+    values,_ = result
+    return sum(s['weight']*(1+values[s['id']])/2 for s in slots)
 
 
 def price_zones(frames, price, volatility):

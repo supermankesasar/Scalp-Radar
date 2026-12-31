@@ -67,6 +67,18 @@ class ExperimentalTests(unittest.TestCase):
         self.assertEqual(old['version'],'scalp-01-ac25c4f923')
         self.assertEqual(exp.frame_windows(old),dict.fromkeys(exp.FRAMES,99))
 
+    def test_directional_experimental_matches_research_math_without_changing_primary(self):
+        from scan_math import research_frame
+        formula=exp.load_formula(selection='experimental')
+        self.assertEqual(formula['scoring'],'directional-v2')
+        self.assertEqual(self.formula['scoring'],'score-v1')
+        prepared=exp.prepare_frames(self.raw,NOW,windows=exp.frame_windows(formula))
+        result=exp.score_prepared('A',prepared,NOW,formula)
+        for tf,rows in prepared.items():
+            slots=[dict(s,periods=s.get('periods15m',s['periods'])) if tf=='15m' else s for s in formula['slots']]
+            self.assertAlmostEqual(result['mtfScore']['frames'][tf]['score'],research_frame(rows,slots,{}))
+        self.assertEqual(exp.score('A',{tf:bars(tf,0) for tf in exp.FRAMES},NOW,formula)['final'],50)
+
     def test_support_has_no_direction_and_no_lookahead(self):
         raw = {tf: bars(tf, 0) for tf in exp.FRAMES}
         for rows in raw.values():

@@ -1040,6 +1040,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
 USDT_MARKETS = {
     "IDR": ("Indodax", "https://indodax.com/api/trades/usdtidr"),
     "USD": ("Coinbase", "https://api.exchange.coinbase.com/products/USDT-USD/trades?limit=100"),
+    "BTC": ("Binance Spot", "https://api.binance.com/api/v3/trades?symbol=BTCUSDT&limit=100"),
 }
 USDT_CACHE = {}
 USDT_LOCK = threading.Lock()
@@ -1056,6 +1057,8 @@ def usdt_trades(currency):
     for trade in trades[:100]:
         if currency == "IDR":
             stamp, sequence = int(trade["date"])*1000, int(trade["tid"])
+        elif currency == "BTC":
+            stamp, sequence = int(trade["time"]), int(trade["id"])
         else:
             stamp = int(datetime.fromisoformat(trade["time"].replace("Z", "+00:00")).timestamp()*1000)
             sequence = int(trade["trade_id"])
@@ -1070,7 +1073,7 @@ def usdt_tracker():
     # Demand only. One shared refresh for all dashboards, no background collector.
     with USDT_LOCK:
         if time.monotonic() >= USDT_CACHE.get("next", 0):
-            with ThreadPoolExecutor(max_workers=2) as pool:
+            with ThreadPoolExecutor(max_workers=len(USDT_MARKETS)) as pool:
                 pending = {k: pool.submit(usdt_trades, k) for k in USDT_MARKETS}
                 for key, future in pending.items():
                     try:
