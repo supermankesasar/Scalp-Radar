@@ -14,11 +14,12 @@ from stream_engine import StreamEngine, TF, close_at
 NOW = 1_800_000_067_000
 
 
-def bars(tf, slope=1):
+def bars(tf, slope=1, count=None):
     step = TF[tf]
-    start = close_at(NOW, step) + 1 - exp.WINDOW * step
+    count = count or max(exp.WINDOW, exp.frame_windows(exp.load_formula()).get(tf,exp.WINDOW))
+    start = close_at(NOW, step) + 1 - count * step
     result = []
-    for i in range(exp.WINDOW):
+    for i in range(count):
         price = 100 + slope * i * .05
         t = start + i * step
         result.append([t, price, price+.1, price-.1, price, 10, t+step-1, price*10, 8, 5, 5*price, '0'])
@@ -46,6 +47,26 @@ class ExperimentalTests(unittest.TestCase):
         self.raw['1m'] = bars('1m', -1)
         self.assertEqual(exp.score('A', self.raw, NOW, self.formula)['status'], 'MIXED')
 
+    def test_three_hour_windows_weights_and_periods(self):
+        windows = exp.frame_windows(self.formula)
+        self.assertEqual(windows, {'1m':180,'5m':36,'15m':12})
+        prepared = exp.prepare_frames(self.raw,NOW,windows=windows)
+        self.assertEqual({tf:len(rows) for tf,rows in prepared.items()},windows)
+        for selection in ('active','experimental'):
+            formula = exp.load_formula(selection=selection)
+            scored = exp.score('A',self.raw,NOW,formula)['mtfScore']
+            for tf,frame in scored['frames'].items():
+                self.assertEqual([f['max'] for f in frame['factors']],[23,22,23,11,10,11])
+                self.assertEqual([f['periods'] for f in frame['factors']],
+                    [s.get('periods15m',s['periods']) if tf=='15m' else s['periods'] for s in formula['slots']])
+        for tf,n in windows.items():
+            short = dict(self.raw,**{tf:self.raw[tf][-(n-1):]})
+            self.assertEqual(exp.score('A',short,NOW,self.formula),dict(symbol='A',status='WARMUP'))
+        cfg = json.loads(exp.CONFIG.read_text()); cfg['active']='scalp-01'
+        old = exp.load_formula(data=cfg)
+        self.assertEqual(old['version'],'scalp-01-ac25c4f923')
+        self.assertEqual(exp.frame_windows(old),dict.fromkeys(exp.FRAMES,99))
+
     def test_support_has_no_direction_and_no_lookahead(self):
         raw = {tf: bars(tf, 0) for tf in exp.FRAMES}
         for rows in raw.values():
@@ -62,7 +83,7 @@ class ExperimentalTests(unittest.TestCase):
         for mode in ('gap','stale','nan','zero'):
             raw = {tf: bars(tf) for tf in exp.FRAMES}
             if mode == 'gap':
-                raw['5m'][55] = raw['5m'][54]
+                raw['5m'][-5] = raw['5m'][-6]
             elif mode == 'stale':
                 raw['1m'].pop()
             elif mode == 'nan':
@@ -76,7 +97,7 @@ class ExperimentalTests(unittest.TestCase):
         preset = cfg['formulas'][cfg['active']]
         cfg['formulas']['second'] = preset
         cfg['active'] = 'second'
-        preset['primary'][0] = dict(id='EMA', periods=[9, 21], weight=29)
+        preset['primary'][0] = dict(id='EMA', periods=[9, 21], periods15m=[3,8], weight=27)
         preset['secondary'][1] = dict(id='ROC', periods=[4], weight=6)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'formulas.json'
@@ -84,10 +105,10 @@ class ExperimentalTests(unittest.TestCase):
             alt = exp.load_formula(path)
             mark = exp.score('A', self.raw, NOW, alt)['mtfScore']
             self.assertNotEqual(mark['version'], self.formula['version'])
-            self.assertEqual(mark['frames']['1m']['factors'][0]['max'], 29)
+            self.assertEqual(mark['frames']['1m']['factors'][0]['max'], 27)
             for invalid in [dict(weight=0),dict(id='ROC'),dict(id='CUSTOM'),
                             dict(periods=[22,9]),dict(periods=[False,21]),dict(weight=30)]:
-                preset['primary'][0] = dict(dict(id='EMA', periods=[9,21], weight=29), **invalid)
+                preset['primary'][0] = dict(dict(id='EMA', periods=[9,21], periods15m=[3,8], weight=27), **invalid)
                 path.write_text(json.dumps(cfg))
                 with self.assertRaises(ValueError):exp.load_formula(path)
             preset['secondary'].pop()
@@ -170,7 +191,7 @@ class ExperimentalTests(unittest.TestCase):
                 raw[tf][-5][3] = 99 - i * .1
                 raw[tf][-1][2] = 100.9
                 raw[tf].append([NOW, 100, 200, 30, 100, 5, NOW+TF[tf]])
-            prepared = exp.prepare_frames(raw, NOW, frames)
+            prepared = exp.prepare_frames(raw, NOW, frames, exp.frame_windows(self.formula, frames))
             result = exp.score_prepared('A', prepared, NOW, self.formula)
             self.assertEqual(set(result['mtfScore']['frames']), set(frames))
             self.assertEqual(result['final'], 50)

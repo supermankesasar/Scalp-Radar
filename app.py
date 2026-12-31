@@ -335,8 +335,12 @@ def snapshot(symbol):
     if COMPACT:
         obj['zones'] = {}
         for name, frames in (('scalping', experimental.FRAMES), ('swing', experimental.SWING_FRAMES)):
-            windows = {tf: kline[tf][-experimental.WINDOW:] for tf in frames
-                       if len(kline[tf]) >= experimental.WINDOW and
+            try:
+                limits = experimental.frame_windows(experimental.load_formula(), frames)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            windows = {tf: kline[tf][-limits[tf]:] for tf in frames
+                       if len(kline[tf]) >= limits[tf] and
                        kline[tf][-1]['closeTime'] == close_at(now_ms, WS_TF[tf])}
             if len(windows) == len(frames):
                 reference = current or windows[frames[0]][-1]['close']

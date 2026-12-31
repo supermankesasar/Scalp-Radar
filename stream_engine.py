@@ -15,7 +15,7 @@ from candle_recovery import GRACE_MS, valid_kline
 
 BASE='wss://fstream.binance.com'
 TF={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000}
-LIMIT={'1m':100,'5m':310,'15m':230,'1h':230,'4h':230}
+LIMIT={'1m':181,'5m':310,'15m':230,'1h':230,'4h':230}
 MAX_FINAL_LEAD_MS=2000
 def ms():return int(time.time()*1000)
 def close_at(now,step):return now//step*step-1

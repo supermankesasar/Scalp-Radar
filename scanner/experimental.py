@@ -7,12 +7,24 @@ from pathlib import Path
 
 from candle_recovery import valid_kline
 from scan_math import PERIODS, experimental_values, parse_klines, price_return, indicator_value, price_zones, ema, regime
-from stream_engine import TF, close_at
+from stream_engine import TF, LIMIT, close_at
 
 CONFIG = Path(__file__).resolve().parents[1] / 'formulas.json'
 FRAMES = ('1m', '5m', '15m')
 SWING_FRAMES = ('15m', '1h', '4h')
-WINDOW = 99  # Same complete history length on every timeframe.
+WINDOW = 99  # Legacy and swing windows; active scalp presets can specify exact lookbacks.
+
+
+def frame_windows(formula, frames=FRAMES):
+    return formula.get("windows", {tf: WINDOW for tf in frames}) if frames == FRAMES else {tf: WINDOW for tf in frames}
+
+
+def valid_periods(key, periods, window):
+    return (isinstance(periods, list) and len(periods) == PERIODS[key]
+            and all(type(n) is int and 1 <= n < window for n in periods)
+            and not (len(periods) > 1 and periods[0] >= periods[1])
+            and not (key == "MACD" and periods[1] + periods[2] - 1 > window)
+            and not (key == "ADX" and periods[0] * 2 > window))
 
 
 def load_formula(path=None, *, selection='active', data=None):
@@ -24,34 +36,39 @@ def load_formula(path=None, *, selection='active', data=None):
     preset = data['formulas'][name]
     if selection == 'experimental' and name == data.get('active'):
         raise ValueError('Experimental must use a distinct preset')
-    if not isinstance(name, str) or not name.strip() or set(preset) != {'primary', 'secondary'}:
+    if not isinstance(name, str) or not name.strip() or set(preset) not in ({'primary', 'secondary'}, {'primary', 'secondary', 'windows'}):
         raise ValueError('Formula aktif tidak valid')
+    windows = preset.get('windows')
+    if windows is not None and (not isinstance(windows, dict) or set(windows) != set(FRAMES)
+            or any(type(n) is not int or n < 2 or n >= LIMIT[tf] for tf,n in windows.items())):
+        raise ValueError('Lookback timeframe tidak valid')
     slots, seen = [], set()
     for group in ('primary', 'secondary'):
         entries = preset[group]
         if not isinstance(entries, list) or len(entries) != 3:
             raise ValueError('Butuh 3 indikator per grup')
         for item in entries:
-            if set(item) != {'id', 'periods', 'weight'}:
+            if set(item) not in ({'id', 'periods', 'weight'}, {'id', 'periods', 'weight', 'periods15m'}):
                 raise ValueError('Gunakan id, periods dan weight')
             key, periods, weight = item['id'], item['periods'], item['weight']
             if key not in PERIODS or key in seen:
                 raise ValueError('Indikator tidak dikenal atau ganda')
-            if not isinstance(periods, list) or len(periods) != PERIODS[key] or any(
-                    type(n) is not int or not 1 <= n < WINDOW for n in periods):
+            if not valid_periods(key, periods, min(windows['1m'], windows['5m'], WINDOW) if windows else WINDOW):
                 raise ValueError('Periode tidak valid untuk ' + key)
-            if ((len(periods) > 1 and periods[0] >= periods[1])
-                    or (key == 'MACD' and periods[1] + periods[2] - 1 > WINDOW)
-                    or (key == 'ADX' and periods[0] * 2 > WINDOW)):
-                raise ValueError('Periode di luar jendela untuk ' + key)
+            if not valid_periods(key, item.get('periods15m',periods), windows['15m'] if windows else WINDOW):
+                raise ValueError('Periode 15m di luar jendela untuk ' + key)
+            if 'periods15m' in item and windows is None:
+                raise ValueError('Periode 15m memerlukan lookback eksplisit')
             if type(weight) not in (float, int) or not 0 < weight <= 100:
                 raise ValueError('Bobot harus positif')
             seen.add(key)
-            slots.append(dict(item, group=group.upper(), label=key + ' (' + ','.join(map(str, periods)) + ')'))
+            slots.append(dict(item, group=group.upper(), label=key if windows else key + ' (' + ','.join(map(str, periods)) + ')', **({'windows':windows} if windows else {})))
     if not math.isclose(sum(item['weight'] for item in slots), 100, abs_tol=1e-8):
         raise ValueError('Jumlah bobot harus 100')
     revision = hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()[:10]
     result = {'version': name + '-' + revision, 'slots': slots}
+    if windows is not None:
+        result['windows'] = windows
     if os.environ.get('SCANNER_COMPACT') == '1':
         from scanner.screening_history import policy
         result['evaluation'] = policy(data)
@@ -71,11 +88,11 @@ def frame_score(rows, slots, cache):
     for s in slots:
         w, key = s['weight'], s['id']
         points = w * (1 + max(-1, min(1, values[key]))) / 2
-        factors.append(dict(id=key, label=s['label'], group=s['group'], max=w, points=points, value=raw[key]))
+        factors.append(dict(id=key, label=s['label'], group=s['group'], max=w, points=points, value=raw[key], **({'periods':s['periods']} if 'windows' in s else {})))
     return {'factors': factors, 'score': sum(x['points'] for x in factors), 'closeTime': rows[-1]['closeTime']}
 
 
-def prepare_frames(candles, asof, frames=FRAMES):
+def prepare_frames(candles, asof, frames=FRAMES, windows=None):
     """Validate and parse each complete, causally aligned candle window once."""
     prepared = {}
     for tf in frames:
@@ -84,8 +101,9 @@ def prepare_frames(candles, asof, frames=FRAMES):
         if not raw:
             return None
         end = close_at(asof, step)
-        closed = [bar for bar in raw if int(bar[6]) <= end][-WINDOW:]
-        if len(closed) != WINDOW or any(
+        window = (windows or {}).get(tf, WINDOW)
+        closed = [bar for bar in raw if int(bar[6]) <= end][-window:]
+        if len(closed) != window or any(
                 not valid_kline(bar, step) or int(bar[6]) != end - i * step
                 for i, bar in enumerate(reversed(closed))):
             return None
@@ -97,7 +115,7 @@ def score(symbol, candles, asof, formula, *, frames=FRAMES):
     """Use only a complete, aligned window. Missing data isn't a neutral score."""
     if frames not in (FRAMES, SWING_FRAMES):
         raise ValueError('Unsupported timeframe combination')
-    return score_prepared(symbol, prepare_frames(candles, asof, frames), asof, formula)
+    return score_prepared(symbol, prepare_frames(candles, asof, frames, frame_windows(formula, frames)), asof, formula)
 
 
 def score_prepared(symbol, prepared, asof, formula, caches=None):
@@ -107,8 +125,13 @@ def score_prepared(symbol, prepared, asof, formula, caches=None):
     if caches is None:
         caches = {tf: {} for tf in prepared}
     frames = {}
+    swing = '1h' in prepared
+    windows = frame_windows(formula, SWING_FRAMES if swing else FRAMES)
     for tf, rows in prepared.items():
-        frame = frame_score(rows, formula['slots'], caches[tf])
+        if len(rows) != windows[tf]:
+            return missing
+        slots = [dict(slot, periods=slot.get('periods15m',slot['periods'])) if tf=='15m' and not swing else slot for slot in formula['slots']]
+        frame = frame_score(rows, slots, caches[tf])
         if frame is None:
             return missing
         frames[tf] = frame
@@ -135,7 +158,7 @@ def snapshot(stream, asof):
     results = []
     for symbol in symbols:
         try:
-            bars = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
+            bars = {tf: stream.candles(symbol, tf, frame_windows(formula)[tf], asof, observed_at=asof) for tf in FRAMES}
             results.append(score(symbol, bars, asof, formula))
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             results.append({'symbol': symbol, 'status': 'INVALID_DATA'})
@@ -175,6 +198,12 @@ def snapshot_pair(stream, asof):
             output[key] = {'rows': [], 'status': 'CONFIG_ERROR'}
     if not formulas:
         return output
+    primary = next(iter(formulas.values()))
+    windows = frame_windows(primary)
+    for key in list(formulas):
+        if frame_windows(formulas[key]) != windows:
+            output[key] = {'rows': [], 'status': 'CONFIG_ERROR'}
+            del formulas[key]
     with stream.lock:
         symbols = sorted(stream.symbols)
     for key, formula in formulas.items():
@@ -189,8 +218,8 @@ def snapshot_pair(stream, asof):
             output[key]['profile'] = profiles.get(formula["version"])
     for symbol in symbols:
         try:
-            candles = {tf: stream.candles(symbol, tf, WINDOW, asof, observed_at=asof) for tf in FRAMES}
-            prepared = prepare_frames(candles, asof)
+            candles = {tf: stream.candles(symbol, tf, windows[tf], asof, observed_at=asof) for tf in FRAMES}
+            prepared = prepare_frames(candles, asof, windows=windows)
         except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
             candles = prepared = None
         caches = {tf: {} for tf in FRAMES}

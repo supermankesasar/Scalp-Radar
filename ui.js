@@ -125,7 +125,7 @@ function mtfInspector(event){
   const line=el('tr'),label=el('td',a.label);
   label.append(el('small',a.group==='PRIMARY'?'UTAMA':'TAMBAHAN','mtf-factor-kind'));
   line.append(label);
-  for(const f of model.frames){const b=f.factors.find(x=>x.id===a.id);line.append(el('td',mtfNumber(b.points)+'/'+mtfNumber(b.max)));}
+  for(const f of model.frames){const b=f.factors.find(x=>x.id===a.id);const cell=el('td',mtfNumber(b.points)+'/'+mtfNumber(b.max));if(Array.isArray(b.periods))cell.append(el('small',' ('+b.periods.join('/')+')','mtf-factor-kind'));line.append(cell);}
   tbody.append(line);
  }
  const total=el('tr',undefined,'mtf-total');total.append(el('th','Total TF'));
@@ -552,14 +552,14 @@ function renderFormula(st){
  const version=f?.version||'',cut=version.lastIndexOf('-');
  $('formulaName').textContent=(cut>0?version.slice(0,cut):version)||'—';
  $('formulaVersion').textContent=cut>0?'Versi '+version.slice(cut+1):'';
- $('formulaFrames').textContent=f?MTF_MODES.SCALPING.join(' / '):'';
+ $('formulaFrames').textContent=f?MTF_MODES.SCALPING.map(tf=>tf+(f.windows?' ('+f.windows[tf]+')':'')).join(' / '):'';
  for(const [group,id] of [['PRIMARY','formulaPrimary'],['SECONDARY','formulaSecondary']]){
   const box=$(id);box.replaceChildren();
   for(const slot of f?.slots||[]){
    if(slot.group!==group)continue;
    const cell=el('div'),label=el('b',slot.id);
    label.append(el('span',slot.weight+'%'));
-   cell.append(label,el('small',slot.periods.join(' / ')));box.append(cell);
+   cell.append(label,el('small',slot.periods.join(' / ')+(slot.periods15m?' | 15m: '+slot.periods15m.join('/') : '')));box.append(cell);
   }
  }
  const total=counts?Object.values(counts).reduce((a,b)=>a+b,0):null;

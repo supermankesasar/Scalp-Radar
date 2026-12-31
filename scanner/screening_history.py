@@ -84,16 +84,20 @@ def share_readings(pair):
     a, b = (pair[k] for k in ("futures","experimental"))
     if not all("formula" in s for s in (a,b)):
         return
-    slots, layout = {}, {}
-    for snap in (a,b):
-        order = []
-        for slot in snap["formula"]["slots"]:
-            key = (slot["id"],*slot["periods"])
-            order.append(slots.setdefault(key,len(slots)))
-        layout[evaluation_revision(snap["formula"])] = order
-    if len(slots) >= sum(map(len,layout.values())):
+    if a["formula"].get("windows") != b["formula"].get("windows"):
         return
-    schema = episodes.encode(layout)
+    layouts = {}
+    for tf in ("1m","5m","15m"):
+        slots, layout = {}, {}
+        for snap in (a,b):
+            order = []
+            for slot in snap["formula"]["slots"]:
+                periods = slot.get("periods15m",slot["periods"]) if tf=="15m" else slot["periods"]
+                key = (slot["id"],*periods)
+                order.append(slots.setdefault(key,len(slots)))
+            layout[evaluation_revision(snap["formula"])] = order
+        if len(slots) < sum(map(len,layout.values())):
+            layouts[tf] = (len(slots),layout,episodes.encode(layout))
     for left,right in zip(a["rows"], b["rows"]):
         if left["symbol"] != right["symbol"] or "mtfScore" not in left or "mtfScore" not in right:
             continue
@@ -101,7 +105,10 @@ def share_readings(pair):
         for tf, frame in left["mtfScore"]["frames"].items():
             if frame["closeTime"] != left["mtfScore"]["cutoff"]:
                 continue  # Already recorded earlier, or first observation after a gap.
-            values = [None]*len(slots)
+            if tf not in layouts:
+                continue
+            n, layout, schema = layouts[tf]
+            values = [None]*n
             for r, indices in zip((left,right), layout.values()):
                 for i,factor in zip(indices,r["mtfScore"]["frames"][tf]["factors"]):
                     values[i] = factor["value"]
