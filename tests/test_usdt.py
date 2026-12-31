@@ -34,6 +34,19 @@ class UsdtTest(unittest.TestCase):
             self.assertEqual((old['status'], old['price'], old['at']), ('OFFLINE', 102, 999000))
 
     @patch.dict(app.USDT_CACHE, clear=True)
+    def test_small_clock_skew_keeps_source_timestamp_but_rejects_future_data(self):
+        def feed(request, timeout):
+            if 'binance' in request.full_url:
+                return io.BytesIO(json.dumps([dict(time=1000500,id=1,price='90000')]).encode())
+            return io.BytesIO(b'[]')
+        with patch.object(app,'urlopen',side_effect=feed), patch('time.time',return_value=1000):
+            data=app.usdt_tracker()['markets']['BTC']
+            self.assertEqual((data['status'],data['at']),('FRESH',1000500))
+            app.USDT_CACHE.clear()
+            with patch.object(app,'urlopen',return_value=io.BytesIO(b'[{"time":1003000,"id":2,"price":"90001"}]')):
+                self.assertEqual(app.usdt_tracker()['markets']['BTC']['status'],'OFFLINE')
+
+    @patch.dict(app.USDT_CACHE, clear=True)
     def test_no_price_when_source_invalid(self):
         with patch.object(app, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(b'[]')):
             for data in app.usdt_tracker()['markets'].values():

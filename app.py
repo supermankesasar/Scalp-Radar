@@ -1044,6 +1044,7 @@ USDT_MARKETS = {
 }
 USDT_CACHE = {}
 USDT_LOCK = threading.Lock()
+TRACKER_CLOCK_SKEW_MS = 2000  # Small exchange/local clock offset; preserve source timestamp.
 
 
 def usdt_trades(currency):
@@ -1063,7 +1064,7 @@ def usdt_trades(currency):
             stamp = int(datetime.fromisoformat(trade["time"].replace("Z", "+00:00")).timestamp()*1000)
             sequence = int(trade["trade_id"])
         price = float(trade["price"])
-        if not math.isfinite(price) or price <= 0 or not 0 < stamp <= time.time()*1000:
+        if not math.isfinite(price) or price <= 0 or not 0 < stamp <= time.time()*1000 + TRACKER_CLOCK_SKEW_MS:
             raise ValueError("invalid trade")
         points.append((stamp, sequence, price))
     return [[stamp, price] for stamp, _, price in sorted(points)]
@@ -1092,7 +1093,7 @@ def usdt_tracker():
             points = feed["points"]
             stamp, price = points[-1] if points else (None, None)
             change = (price / points[0][1] - 1)*100 if len(points) > 1 else None
-            status = "OFFLINE" if feed["error"] else "FRESH" if 0 <= now-stamp <= 180000 else "STALE"
+            status = "OFFLINE" if feed["error"] else "FRESH" if -TRACKER_CLOCK_SKEW_MS <= now-stamp <= 180000 else "STALE"
             markets[key] = dict(feed, source=source, status=status, at=stamp, price=price, changePct=change)
         return dict(asOf=now, markets=markets)
 
