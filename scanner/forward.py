@@ -1,0 +1,420 @@
+"""Paper lifecycle. Decisions immutable, terminal states determined from closed native bars only."""
+import copy
+import datetime as dt
+import json
+import time
+import zlib
+from pathlib import Path
+
+from scanner import momentum as m
+from scanner.momentum import M
+from stream_engine import TF, close_at
+from candle_recovery import valid_kline
+from spot_flow import SwingFeed
+
+WIB=dt.timezone(dt.timedelta(hours=7))
+SIGNALS={'LONG','SHORT','BELI'}
+LIVE={'OPEN','WAIT_ENTRY'}
+def encode(obj):
+    return json.dumps(obj,separators=(',',':'),sort_keys=True,allow_nan=False)
+
+def pack(obj):
+    return zlib.compress(encode(obj).encode(),1)
+
+def episode(row,formula,now,experiment):
+    spot=formula['market']=='spot'
+    step=15*M if spot else M
+    first=(now//step+1)*step
+    return dict(id=f"{formula['id']}/{row['symbol']}/{now}",version=formula['id'],
+                symbol=row['symbol'],market=formula['market'],code=formula['code'],decision=now,
+                experiment=experiment,plan=copy.deepcopy(row),state='WAIT_ENTRY',next=first,
+                expires=now+formula['expiry']*M if spot else first+M,
+                step=step,updates=[],mfe=0.,mae=0.)
+
+def invalidate(e,row,now):
+    if e['state'] not in LIVE or e.get('invalidAt'):return
+    if row['state']==e['plan']['state']:return
+    if e['market']=='spot' and row.get('reason')=='Menunggu close 1h':return
+    e.update(invalidAt=now,invalidReason=row['reason'],newState=row['state'])
+    if e['state']=='WAIT_ENTRY' and now<=e['next']:
+        e['state']='CANCELLED'
+
+def settle(e,bars,now):
+    """Never skip a gap to find a later winner. bars keyed by open time."""
+    plan=e['plan'];step=e['step'];u=-1 if plan['state']=='SHORT' else 1
+    while e['state'] in LIVE:
+        t=e['next']
+        if e['state']=='WAIT_ENTRY' and t+step>e['expires']:
+            e['state']='UNFILLED';break
+        if t+step>now:break
+        rec=bars.get(t)
+        if not rec or rec[0]>now or not valid_kline(rec[1],step) or rec[1][0]!=t:
+            if now>=t+step+5*M:e['state']='MISSING'
+            break
+        at,b=rec
+        op,hi,lo,c=map(float,b[1:5])
+        e['next']+=step
+        if e['state']=='WAIT_ENTRY':
+            if e.get('invalidAt',t+1)<=t:
+                e['state']='CANCELLED';break
+            low,high=plan['zone']
+            # Only a verified full-bar open inside the zone can start this proxy.
+            if not low<=op<=high:
+                if e['market']=='spot' and hi>=low and lo<=high:
+                    e['wickOnly']=True
+                continue
+            e.update(state='OPEN',entry=op,entryAt=t,confirmedAt=at,
+                     tpPrice=op*(1+u*plan['tp']/100),slPrice=op*(1-u*plan['sl']/100),
+                     due=t+plan['horizon']*M)
+        fav=100*u*((hi if u>0 else lo)/e['entry']-1)
+        adv=100*u*((lo if u>0 else hi)/e['entry']-1)
+        e.update(mfe=max(e['mfe'],fav),mae=min(e['mae'],adv),lastClose=c,
+                 signedClose=100*u*(c/e['entry']-1),lastBar=t,lastReceipt=at)
+        hit=fav>=plan['tp']-1e-9
+        loss=adv<=-plan['sl']+1e-9
+        if hit or loss:
+            e['state']='AMBIGUOUS' if hit and loss else 'TP_FIRST' if hit else 'SL_FIRST'
+        elif t+step>=e['due']:
+            e['state']='TIMEOUT'
+    if e['state'] not in LIVE:e['endedAt']=now
+    return e
+
+def register(db,formulas):
+    for f in formulas.values():
+        values=(f['id'],f['name'],encode(f['slots']),encode({k:v for k,v in f.items() if k!='slots'}))
+        db.execute('INSERT OR IGNORE INTO screening_formulas VALUES (?,?,?,?)',values)
+        stored=db.execute('SELECT * FROM screening_formulas WHERE id=?',(f['id'],)).fetchone()
+        if tuple(stored)!=values:raise ValueError('Conflicting immutable formula '+f['id'])
+
+
+def watch(row,f,now):
+    start=(now//M+1)*M
+    return dict(id=f"watch/{f['id']}/{row['symbol']}/{now}",version=f['id'],code=f['code'],
+        symbol=row['symbol'],decision=now,market='futures',experiment=True,state='WATCH',
+        plan=copy.deepcopy(row),start=start,due=start+f['horizon']*M,next=start,
+        mfe=0.,mae=0.,transition=None)
+
+def track(w,bars,now):
+    # Fixed first full open anchor. Keep measuring after transition, never award TP/SL.
+    while w['next']<w['due'] and w['next']+M<=now:
+        t=w['next'];rec=bars.get(t)
+        if not rec or rec[0]>now or rec[1][0]!=t or not valid_kline(rec[1],M):
+            if now>=t+6*M:w.update(state='WATCH_MISSING',endedAt=now)
+            return
+        seen,b=rec
+        p=w.setdefault('anchor',float(b[1]))
+        hi=100*(float(b[2])/p-1);lo=100*(float(b[3])/p-1)
+        w.update(mfe=max(w['mfe'],hi),mae=min(w['mae'],lo),next=t+M,lastReceipt=seen)
+        for k,yes in [('up',hi>=3-1e-9),('down',lo<=-3+1e-9)]:
+            if yes:w.setdefault(k,t)
+        if 'touch' not in w and ('up' in w or 'down' in w):
+            w.update(touch=t,side='BOTH' if 'up' in w and 'down' in w else 'UP' if 'up' in w else 'DOWN',
+                     leadToTouchMs=t-w['decision'])
+    if w['next']>=w['due']:
+        w.update(state='WATCH_END',endedAt=now)
+
+def prior_impulse(w,archive,now):
+    # Retrospective label only. Extremum of <=30 opens before first causal touch.
+    t=w['touch']
+    with archive.read_db() as db:
+        rows=db.execute("""SELECT source_ts,payload FROM market_observations
+            WHERE kind='kline_1m' AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?
+            ORDER BY source_ts""",(w['symbol'],t-29*M,t+M-1,now)).fetchall()
+    if len(rows)!=30 or w['side']=='BOTH':return
+    values=[float(json.loads(r[1])[1]) for r in rows]
+    ext=(min if w['side']=='UP' else max)(values)
+    onset=t-values[::-1].index(ext)*M
+    w.update(onset=onset,beforeOnset=w['decision']<onset,leadMs=onset-w['decision'])
+
+def gross(e):
+    if e['state']=='TP_FIRST':return e['plan']['tp']
+    if e['state']=='SL_FIRST':return -e['plan']['sl']
+    if e['state']=='TIMEOUT':return e['signedClose']
+    return None
+
+class Paper:
+    def __init__(self,history,archive,stream,home=False,config=None):
+        root=json.loads(m.old.CONFIG.read_text(encoding='utf-8-sig')) if config is None else config
+        policy=root['paper']
+        self.home=home
+        self.history=history
+        self.archive=archive
+        self.streams={'futures':stream}
+        self.spot=SwingFeed(stream.stop)
+        self.streams['spot']=self.spot.stream
+        self.formulas=m.registry(root)
+        self.main=policy['main']
+        codes=policy['experimental']
+        if len(codes)>10 or len(set(codes))!=len(codes) or not set(codes)<=self.formulas.keys():
+            raise ValueError('Experimental slots invalid')
+        if any(self.formulas[self.main[k]]['market']!=k for k in self.streams):
+            raise ValueError('Main market mismatch')
+        self.codes=[] if home else codes
+        self.cut=int(dt.datetime.fromisoformat(policy['until']).astimezone(WIB).timestamp()*1000)
+        self.cache=m.Windows(tuple(f['id'] for f in self.formulas.values()))
+        self.last={};self.views={};self.events={};self.watches={};self.recent=[]
+        self.metrics={};self.error=None
+        now=int(time.time()*1000)
+        if not home:
+            with archive.db() as db:
+                db.execute("""CREATE TABLE IF NOT EXISTS paper_receipts(
+                    tf TEXT,symbol TEXT,source_ts INTEGER,received_at INTEGER,available_at INTEGER,route TEXT,
+                    exchange_at INTEGER,PRIMARY KEY(tf,symbol,source_ts)) WITHOUT ROWID""")
+        with history.db() as db:
+            db.executescript("""
+              CREATE TABLE IF NOT EXISTS paper_runs(cut INTEGER PRIMARY KEY, started INTEGER, config TEXT);
+              CREATE TABLE IF NOT EXISTS paper_ticks(market TEXT, at INTEGER, decision INTEGER, payload BLOB,
+                  PRIMARY KEY(market,at)) WITHOUT ROWID;
+              CREATE TABLE IF NOT EXISTS paper_events(id TEXT PRIMARY KEY, version TEXT, symbol TEXT,
+                  decision INTEGER, state TEXT, payload TEXT);
+              CREATE UNIQUE INDEX IF NOT EXISTS paper_active ON paper_events(version,symbol)
+                  WHERE state IN ('OPEN','WAIT_ENTRY');
+            """)
+            register(db,self.formulas)
+            if not home:
+                db.execute('INSERT OR IGNORE INTO paper_runs VALUES (?,?,?)',(self.cut,now,encode(policy)))
+                start=db.execute('SELECT started FROM paper_runs WHERE cut=?',(self.cut,)).fetchone()[0]
+                if start<self.cut:archive.paper_window=(start-200*M,self.cut+62*M)
+            for row in db.execute("SELECT payload FROM paper_events WHERE state='WATCH'"):
+                w=json.loads(row[0])
+                self.watches[w['version'],w['symbol']]=w
+            for row in db.execute("SELECT payload FROM paper_events WHERE state IN ('OPEN','WAIT_ENTRY')"):
+                e=json.loads(row[0])
+                self.events[e['version'],e['symbol']]=e
+            for market,t in db.execute('SELECT market,max(at) FROM paper_ticks GROUP BY market'):
+                self.last[market]=t
+            self.recent=[json.loads(r[0]) for r in db.execute("SELECT payload FROM paper_events WHERE state NOT LIKE 'WATCH%' AND state NOT IN ('OPEN','WAIT_ENTRY') ORDER BY decision DESC LIMIT 80")]
+
+    def frames(self,market,s,now,legacy=False):
+        sizes=m.SPOT if market=='spot' else m.FUT
+        feed=self.streams[market]
+        out={}
+        for tf,n in sizes.items():
+            frame=self.cache.frame(feed,market,s,tf,180 if legacy and tf=='1m' else n,now)
+            if not frame and tf=='1m' and legacy:
+                frame=self.cache.frame(feed,market,s,tf,n,now)
+            if not frame:return None
+            out[tf]=frame
+        return out
+
+    def analyze(self,market,s,now,codes,quote):
+        spot=market=='spot'
+        frames=self.frames(market,s,now,any(k.startswith('V') for k in codes))
+        rows={};g={}
+        if frames:
+            try:
+                g=m.spot_features(frames) if spot else m.futures(frames)
+                g.update(known=max(x[2] for x in frames.values()),receipt=max(x[3] for x in frames.values()),
+                         quote=quote[0],quoteAt=quote[1])
+                if not spot:
+                    g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
+                for k in codes:
+                    f=self.formulas[k]
+                    if k.startswith('V'):m.legacy(frames,f,g)
+                    r=m.buy(f,g) if spot else m.decide(f,g)
+                    rows[k]=r
+            except (ValueError,TypeError,ArithmeticError,IndexError) as exc:
+                g['error']=str(exc)[:100]
+        for k in codes:
+            r=rows.setdefault(k,dict(code=k,state='WAIT',reason=g.get('error','Candle belum lengkap')))
+            r.update(symbol=s,quoteAt=quote[1],livePrice=quote[0],observedAt=now)
+            if not spot and g:
+                r.update(pct60m=g.get('r60'),pct15m=g.get('r15'),relVolume5m=g.get('rv5'),
+                         lastClosed5m=close_at(now,TF['5m']))
+        return rows,g
+
+    def recover(self,e,now):
+        t=e['next'];step=e['step']
+        if t+step>now:return
+        key='spot_kline_15m' if e['market']=='spot' else 'kline_1m'
+        end=min(now,e.get('due',e['expires']+e['plan']['horizon']*M))
+        with self.archive.read_db() as db:
+            raw=db.execute('SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?',
+                        (key,e['symbol'],t,end-1,now)).fetchall()
+        settle(e,{k+1-step:(at,json.loads(p)) for k,at,p in raw},now)
+
+    def tick(self,market,asof):
+        started=time.perf_counter()
+        feed=self.streams[market]
+        spot=market=='spot'
+        at=asof//M*M
+        if at<=self.last.get(market,0):return
+        with feed.lock:
+            symbols=sorted(feed.symbols-m.GOLD)
+            quotes=dict(feed.quotes)
+        codes=[k for k in dict.fromkeys(self.codes+[self.main[market]])
+               if self.formulas[k]['market']==market and (spot or asof<self.cut or k==self.main[market])]
+        # Non-main alerts issued before cutoff still receive invalidation updates.
+        active={} if spot else copy.deepcopy(self.events)
+        for e in active.values():
+            if e['market']==market:
+                self.recover(e,asof)
+                if e['code'] not in codes and self.formulas[e['code']]['id']==e['version']:
+                    codes.append(e['code'])
+        selected={k:[] for k in codes}
+        pending={};inputs={}
+        for s in symbols:
+            pending[s],inputs[s]=self.analyze(market,s,asof,codes,quotes.get(s,(None,0)))
+        now=int(time.time()*1000)
+        testing=not self.home and not spot and now<self.cut
+        changes=[];ended=[]
+        watches=copy.deepcopy(self.watches) if not spot else self.watches
+        if not spot and watches:
+            with self.archive.read_db() as db:
+                grouped={}
+                for w in watches.values():
+                    s=w['symbol']
+                    grouped[s]=min(grouped.get(s,w['next']),w['next'])
+                data={}
+                for s,t in grouped.items():
+                    data[s]={k+1-M:(at0,json.loads(b)) for k,at0,b in db.execute(
+                        "SELECT source_ts,received_at,payload FROM market_observations WHERE kind='kline_1m' AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?",
+                        (s,t,now-1,now))}
+            for key,w in list(watches.items()):
+                track(w,data[w['symbol']],now)
+                if w.get('touch') and not self.watches[key].get('touch'):
+                    prior_impulse(w,self.archive,now)
+                if w['state']!='WATCH':del watches[key]
+                if w!=self.watches[key]:changes.append(w)
+        for key,e in list(active.items()):
+            if e['market']!=market:continue
+            if e['state'] not in LIVE:
+                ended.append(e);del active[key]
+            elif e['symbol'] not in pending:
+                invalidate(e,{'state':'WAIT','reason':'Pasar tidak tersedia'},now)
+            if e.get('state')=='CANCELLED':
+                ended.append(e)
+                active.pop(key,None)
+            if e!=self.events.get(key):changes.append(e)
+        for s,rows in pending.items():
+            zones=None
+            g=inputs[s]
+            for k,r in rows.items():
+                f=self.formulas[k];key=(f['id'],s)
+                e=active.get(key)
+                authorized=spot or k==self.main[market] or testing
+                age=now-r['quoteAt']
+                reason=None
+                if not authorized and not e:reason='Eksperimen selesai'
+                elif not 0<=age<=10000:reason='Quote kedaluwarsa'
+                elif now-at>15000:reason='Keputusan terlambat'
+                elif spot and at%TF['1h']!=0 and not e:reason='Menunggu close 1h'
+                elif r['state'] in SIGNALS and not spot and not r['zone'][0]<=r['livePrice']<=r['zone'][1]:
+                    reason='Jangan kejar · di luar zona'
+                if reason:
+                    r.update(state='PANTAU' if reason.startswith('Jangan') else 'WAIT',reason=reason)
+                    for field in ('zone','tp','sl'):r.pop(field,None)
+                if spot:
+                    selected[k].append(r)
+                    continue
+                if r.get('candidate') and not e:
+                    if zones is None:
+                        frames=self.frames(market,s,asof,False)
+                        if frames:
+                            zones=m.price_zones({tf:x[0] for tf,x in frames.items()},g['p'],g['atr'])
+                    if zones:
+                        r['zones']=zones
+                        side='support' if r['candidate']['side']=='SHORT' else 'resistance'
+                        front=zones[side]
+                        r['structure']='Belum ada zona' if not front else ('Hambatan dekat' if abs(front[0]['distancePct'])<(r['candidate']['tp'] or 3) else 'Ruang cukup')
+                        if (front and front[0]['strength']>=3 and
+                            abs(front[0]['distancePct'])<g['wick']+.1*g['A'] and
+                            (g.get('rng') or 0)<1.5 and r['state'] in SIGNALS):
+                            r.update(state='PANTAU',reason='Hambatan kuat dalam rentang wick')
+                            for field in ('zone','tp','sl'):r.pop(field,None)
+                    c=r['candidate']
+                    c.update(id=f"{f['id']}/{s}/{now}",decision=now,version=f['id'],expiry=at+2*M,
+                             structure=r.get('structure','Belum ada zona'),reject=None if r['state'] in SIGNALS else r['reason'])
+                elif r.get('candidate'):
+                    r['candidate'].update(id=e['id'],reject='EPISODE_ACTIVE')
+                if r['state'] in SIGNALS and not e:
+                    e=episode(r,f,now,testing and k in self.codes)
+                    active[key]=e;changes.append(e)
+                elif e:
+                    before=len(e['updates'])
+                    if authorized or e['experiment']:
+                        invalidate(e,r,now)
+                    if r.get('continuation') and r['state']==e['plan']['state'] and not e.get('continued'):
+                        e['continued']=now
+                        e['updates'].append(dict(at=now,label='CONTINUATION',remaining=r['capacity']))
+                    if len(e['updates'])!=before or e.get('invalidAt')==now:changes.append(e)
+                    if e['state'] not in LIVE:
+                        ended.append(e);del active[key];e=None
+                if e:
+                    r['episode']=e
+                    w=watches.get(key)
+                    if w and not w['transition'] and e['decision']>=w['decision']:
+                        w.update(transition=e['id'],transitionAt=e['decision'])
+                        changes.append(w)
+                elif testing and k in self.codes and r['state']=='PANTAU' and key not in watches:
+                    watches[key]=watch(r,f,now)
+                    changes.append(watches[key])
+                selected[k].append(r)
+        for e in ended:
+            e.update(grossPct=gross(e),netPct=None,cost='UNKNOWN')
+        record=testing
+        payload=None
+        if record:
+            payload=pack(dict(asof=asof,versions={k:self.formulas[k]['id'] for k in codes},inputs=inputs,
+                              rows={s:{k:{a:b for a,b in r.items() if a!='episode'} for k,r in rs.items()} for s,rs in pending.items()}))
+        if spot:
+            self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
+            self.last[market]=at
+            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,misses=self.cache.misses)
+            return
+        with self.history.db() as db:
+            if record:
+                db.execute('INSERT INTO paper_ticks VALUES (?,?,?,?)',(market,at,now,payload))
+            db.executemany('''INSERT INTO paper_events VALUES(?,?,?,?,?,?) ON CONFLICT(id)
+                            DO UPDATE SET state=excluded.state,payload=excluded.payload''',
+                           [(e['id'],e['version'],e['symbol'],e['decision'],e['state'],encode(e)) for e in changes])
+            if self.home:
+                db.execute("DELETE FROM paper_events WHERE state NOT IN ('OPEN','WAIT_ENTRY')")
+        self.watches=watches
+        self.events=active;self.recent=(ended+self.recent)[:80]
+        self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
+        self.last[market]=at
+        self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,
+                                  misses=self.cache.misses,windows=len(self.cache.items),bytes=len(payload or b''))
+
+    def inspect(self,code,s):
+        f=self.formulas[code];market=f['market']
+        view=self.views.get(code,{})
+        row=next((r for r in view.get('rows',[]) if r['symbol']==s),None)
+        if row is None:return {'status':'UNAVAILABLE'}
+        result=dict(row)
+        frames=self.frames(market,s,row['observedAt'])
+        if frames and not row.get('zones') and row.get('reference'):
+            tf='1h' if market=='spot' else '5m'
+            result['zones']=m.price_zones({k:v[0] for k,v in frames.items()},row['reference'],m.atr(frames[tf][0]))
+        return result
+
+    def dashboard(self,preset,now):
+        codes=self.codes if preset=='experimental' else [self.main[preset]]
+        items=[]
+        for k in codes:
+            f=self.formulas[k]
+            snap=self.views.get(k,{})
+            rows=snap.get('rows',[])
+            closed=preset=='experimental' and f['market']=='futures' and now>=self.cut
+            fresh=0<=now-snap.get('decision',0)<=90000
+            valid=[];watching=[];tracking=[]
+            for r in rows:
+                e=r.get('episode')
+                if e and (not closed or e['experiment']):tracking.append(e)
+                if closed or not fresh:continue
+                if e and not e.get('invalidAt') and e['state']=='WAIT_ENTRY' and now<e['next']:
+                    valid.append(dict(e['plan'],episode=e))
+                elif r['state']=='BELI':valid.append(r)
+                elif r['state']=='PANTAU' and not e:watching.append(r)
+            valid.sort(key=lambda x:(-x['score'],x['symbol']))
+            watching.sort(key=lambda x:-x['capacity'])
+            item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),
+                      scored=sum(x.get('score')!=None for x in rows),signals=valid,watch=watching,
+                      tracking=tracking,history=[e for e in self.recent if e['version']==f['id'] and (not closed or e['experiment'])][:10])
+            if preset!='experimental':item['rows']=rows
+            items.append(item)
+        return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
+                    until=self.cut,serverTime=now,metrics=self.metrics,errors=self.error,
+                    spotStatus=dict(online=self.spot.online,recovered=self.spot.recovered,error=self.spot.error),
+                    active=len(self.events),watching=len(self.watches))

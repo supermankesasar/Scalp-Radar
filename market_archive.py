@@ -131,6 +131,7 @@ class MarketArchive(MarketContextReader):
     def __init__(self,path,lock,*,max_bytes=None):
         super().__init__(path)
         self.max_bytes=max_bytes
+        self.paper_window=None
         self.page_limit=None
         self.initializing=True
         self.lock=lock
@@ -265,8 +266,9 @@ class MarketArchive(MarketContextReader):
         used=lambda: db.execute('PRAGMA page_count').fetchone()[0]-db.execute('PRAGMA freelist_count').fetchone()[0]
         if used() < self.page_limit*.85:return
         while used()>self.page_limit*.70:
+            filt="WHERE NOT (kind IN ('kline_1m','kline_5m','kline_15m') AND source_ts BETWEEN ? AND ?)" if self.paper_window else ""
             cur=db.execute("DELETE FROM market_observations WHERE rowid IN "
-                           "(SELECT rowid FROM market_observations ORDER BY source_ts LIMIT 10000)")
+                           f"(SELECT rowid FROM market_observations {filt} ORDER BY source_ts LIMIT 10000)",self.paper_window or ())
             if not cur.rowcount:break
 
     def capture(self,stream,now):
@@ -276,6 +278,7 @@ class MarketArchive(MarketContextReader):
         with stream.lock:
             symbols=sorted(stream.symbols)
         from itertools import islice
+        provenance=[]
         def rows():
             for symbol in symbols:
                 for tf in TF:
@@ -284,17 +287,27 @@ class MarketArchive(MarketContextReader):
                         key=(symbol,tf); end=now//TF[tf]*TF[tf]-1
                         data=stream.bars.get(key,{})
                         origins=stream.candle_origins.get(key,{})
-                        recent=[(data[t],origins[t][1]) for t in range(end-2*TF[tf],end+1,TF[tf])
+                        events=getattr(stream,'exchange_closes',{}).get(key,{})
+                        recent=[(data[t],origins[t],events.get(t)) for t in range(end-2*TF[tf],end+1,TF[tf])
                                 if t in data and t in origins]
-                    for bar,seen in recent:
+                    for bar,(route,seen,received),event in recent:
                         if valid_kline(bar,TF[tf]) and int(bar[6])<seen<=now:
+                            if self.paper_window and tf in ('1m','5m','15m') and self.paper_window[0]<=bar[6]<=self.paper_window[1]:
+                                provenance.append((tf,symbol,bar[6],received,seen,route,event))
                             yield ('kline_'+tf,symbol,int(bar[6]),seen,json.dumps(bar,separators=(',',':'),allow_nan=False))
         pending=rows()
         while batch:=list(islice(pending,512)):
             self._write_rows(batch)
         with self.db() as db:
+            if provenance:
+                db.executemany("INSERT OR IGNORE INTO paper_receipts VALUES(?,?,?,?,?,?,?)",provenance)
             for kind,age in RETENTION_MS.items():
-                db.execute("DELETE FROM market_observations WHERE kind=? AND source_ts<?",(kind,now-age))
+                if self.paper_window and kind in ('kline_1m','kline_5m','kline_15m'):
+                    db.execute("DELETE FROM market_observations WHERE kind=? AND source_ts<? AND source_ts<?",(kind,now-age,self.paper_window[0]))
+                    if now-age>self.paper_window[1]:
+                        db.execute("DELETE FROM market_observations WHERE kind=? AND source_ts>? AND source_ts<?",(kind,self.paper_window[1],now-age))
+                else:
+                    db.execute("DELETE FROM market_observations WHERE kind=? AND source_ts<?",(kind,now-age))
             self._make_space(db)
     def cached_5m(self,symbol,limit,now):
         """Reuse exact closed rows already in SQLite or WS; never imply fresh WS provenance."""

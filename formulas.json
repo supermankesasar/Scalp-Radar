@@ -1,4 +1,9 @@
 {
+  "paper": {
+    "main": {"futures":"B","spot":"S1"},
+    "experimental": ["V1","V2","A","B","C","D","S1","S2"],
+    "until": "2027-01-02T10:00:00+07:00"
+  },
   "active": "scalp-01-3h",
   "experimental": "scalp-02-3h-v2",
   "evaluation": {

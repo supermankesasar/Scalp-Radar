@@ -222,3 +222,103 @@ class SpotFlow:
                                       ageMs=now-self.by_symbol[s]['lastClose'] if self.by_symbol.get(s,{}).get('lastClose') else None)
                                 for s in sorted(set(self.meta)|self.mapped)}
             return out
+
+# Native USDT Spot swing lane. Never join onto the perpetual universe.
+def swing_symbols(info):
+    excluded={'XAU','PAXG','XAUT','GOLD','XAG','XPT','XPD'}
+    def crypto(x):
+        base=x.get('baseAsset','')
+        tags={str(v).upper() for v in (x.get('underlyingSubType') or [])}
+        return (x.get('status')=='TRADING' and x.get('quoteAsset')=='USDT' and
+                x.get('isSpotTradingAllowed') is True and base and base not in excluded and
+                x.get('underlyingType','COIN') in ('COIN','CRYPTO') and
+                not tags.intersection({'TRADFI','ETF','INDEX','STOCK','GOLD','PRE-IPO'}) and
+                not base.endswith(('STOCK','ETF','XSTOCK')) and
+                not (len(base)>3 and base.endswith(('BULL','BEAR'))))
+    return {x['symbol'] for x in info['symbols'] if crypto(x)}
+
+class SwingFeed:
+    def __init__(self,stop):
+        from stream_engine import StreamEngine
+        self.stream=StreamEngine()
+        self.stop=stop
+        self.online=0
+        self.error=None
+        self.recovered=0
+
+    def seed(self,s,tf):
+        from stream_engine import TF, close_at
+        from candle_recovery import valid_kline
+        t=int(time.time()*1000)
+        if self.stream.candles(s,tf,99,t):return
+        from urllib.parse import urlencode
+        path='/api/v3/klines?'+urlencode(dict(symbol=s,interval=tf,limit=101))
+        arr,_=public_get('https://api.binance.com',path)
+        now=int(time.time()*1000)
+        rows=[b for b in arr if b[6]<now and valid_kline(b,TF[tf])]
+        self.stream.seed(s,tf,rows,now,'rest')
+        self.recovered+=1
+        self.stop.wait(.28)
+
+    async def receive(self,group):
+        from websockets.asyncio.client import connect
+        from urllib.parse import quote
+        url='wss://stream.binance.com:443/stream?streams='+'/'.join(
+            quote(s.lower())+'@kline_'+tf for s in group for tf in ('15m','1h','4h'))
+        while not self.stop.is_set():
+            try:
+                async with connect(url,open_timeout=12,close_timeout=2,ping_interval=None,max_queue=256) as ws:
+                    self.online+=1
+                    try:
+                        while not self.stop.is_set():
+                            msg=json.loads(await asyncio.wait_for(ws.recv(),60))['data']
+                            if msg.get('e')!='kline':continue
+                            now=int(time.time()*1000)
+                            s=msg['s'];k=msg['k'];price=float(k['c'])
+                            if 0<=now-msg['E']<=10000 and 0<price<math.inf:
+                                with self.stream.lock:
+                                    if msg['E']>=self.stream.quotes.get(s,(0,0))[1]:
+                                        self.stream.quotes[s]=(price,msg['E'])
+                            if k['x']:self.stream.ingest(msg,now)
+                    finally:
+                        self.online-=1
+            except Exception as exc:
+                self.error=str(exc)[:120]
+                await asyncio.sleep(5)
+
+    async def repair(self):
+        while not self.stop.is_set():
+            for s in sorted(self.stream.symbols,key=lambda x:(x not in ('BTCUSDT','ETHUSDT'),x)):
+                for tf in ('15m','1h','4h'):
+                    if self.stop.is_set():return
+                    try:
+                        await asyncio.to_thread(self.seed,s,tf)
+                    except Exception as exc:
+                        self.error=str(exc)[:120]
+                        await asyncio.sleep(3)
+            await asyncio.sleep(90)
+
+    async def main(self):
+        tasks=[]
+        due=0
+        while not self.stop.is_set():
+            if time.monotonic()>=due:
+                try:
+                    info,_=await asyncio.to_thread(public_get,'https://api.binance.com','/api/v3/exchangeInfo')
+                    syms=swing_symbols(info)
+                    if syms and syms!=self.stream.symbols:
+                        for task in tasks:task.cancel()
+                        await asyncio.gather(*tasks,return_exceptions=True)
+                        self.stream.set_symbols(syms)
+                        seq=sorted(syms)
+                        tasks=[asyncio.create_task(self.receive(seq[i:i+40])) for i in range(0,len(seq),40)]
+                        tasks.append(asyncio.create_task(self.repair()))
+                    due=time.monotonic()+3600
+                except Exception as exc:
+                    self.error=str(exc)[:120]
+                    due=time.monotonic()+60
+            self.stream.release_finals()
+            await asyncio.sleep(.5)
+
+    def run(self):
+        asyncio.run(self.main())

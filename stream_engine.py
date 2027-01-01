@@ -57,6 +57,7 @@ class StreamEngine:
         self.last_depth={}
         self.last_liq={}
         self.candle_received={}
+        self.exchange_closes={}
         self.candle_origins={}  # (source, available locally, original source receipt)
         self.held_finals={}  # one validated early final per active (symbol, native timeframe)
         self.final_counts={tf:Counter() for tf in TF}
@@ -84,7 +85,7 @@ class StreamEngine:
             self.recovery_needed.intersection_update(self.symbols)
             for s in list(self.ticker_samples):
                 if s not in self.symbols:del self.ticker_samples[s]
-            for mapping in (self.bars,self.buckets,self.connected,self.candle_received,self.candle_origins,self.held_finals):
+            for mapping in (self.bars,self.exchange_closes,self.buckets,self.connected,self.candle_received,self.candle_origins,self.held_finals):
                 for k in list(mapping):
                     if k[0] not in self.symbols: del mapping[k]
             self.listing_times={s:t for s,t in self.listing_times.items() if s in self.symbols}
@@ -238,16 +239,19 @@ class StreamEngine:
                 elif t in self.bars.get(key,{}):
                     counts['heldSuperseded']+=1
                 else:
-                    self._store_final(key,raw,'ws_held',now,received)
+                    self._store_final(key,raw,'ws_held',now,received,event_time)
                     counts['heldReleased']+=1
 
-    def _store_final(self,key,raw,source,available,received):
+    def _store_final(self,key,raw,source,available,received,event_time=None):
         t=raw[6]
         d=self.bars.setdefault(key,{})
         origins=self.candle_origins.setdefault(key,{})
         if t not in d or available<origins.get(t,('unknown',available,received))[1]:
             d[t]=raw
             origins[t]=(source,available,received)
+            events=self.exchange_closes.setdefault(key,{})
+            events[t]=event_time if type(event_time) is int else None
+            self.trim(events,5)
         self.trim(d,LIMIT[key[1]]+5)
         for stamp in list(origins):
             if stamp not in d:del origins[stamp]
@@ -281,7 +285,7 @@ class StreamEngine:
                 if t>=received:
                     self._hold_final(s,tf,raw,received,e.get('E'))
                     return
-                self._store_final((s,tf),raw,'ws',received,received)
+                self._store_final((s,tf),raw,'ws',received,received,e.get('E'))
                 receipts=self.candle_received.setdefault((s,tf),{})
                 counts['duplicate' if t in receipts else 'timely' if received-t<=GRACE_MS else 'late']+=1
                 if tf=='1m' and t not in receipts and isinstance(e.get('E'),int):
