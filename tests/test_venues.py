@@ -70,7 +70,8 @@ class Venues(unittest.TestCase):
 
     def test_env_registry_budget_and_settlement(self):
         with tempfile.TemporaryDirectory() as d:
-            db=Path(d)/'signals.sqlite3'
+            # Windows runners may return a short 8.3 alias. The service requires a canonical path.
+            db=Path(d).resolve()/'signals.sqlite3'
             db.touch()
             history=ScreeningHistory(db,threading.RLock())
             archive=MarketArchive(db.with_name('market.sqlite3'),threading.RLock(),max_bytes=MARKET_LIMIT)
