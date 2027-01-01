@@ -531,6 +531,13 @@ function paperBoard(parent,b,main=false){
  if(!b.signals.length)grid.append(el('p','Belum ada setup valid.','tiny'));
  node.append(el('strong','Top 3'),grid);
  paperSection(node,'Semua sinyal',b.signals,r=>paperCard(r,false,true));
+ if(f.market==='spot'&&!main){
+  const watch=el('details',undefined,'paper-section');watch.id='spot-list-'+f.code;
+  watch.append(el('summary','Analisis BELI / WAIT · '+b.total));
+  const rows=el('div',undefined,'paper-grid');
+  const show=()=>{if(watch.open&&!rows.childElementCount){for(const r of b.rows)rows.append(paperCard(r,false,b.fresh&&r.state==='BELI'))}};
+  watch.ontoggle=show;watch.append(rows);node.append(watch);
+ }
  if(f.market==='futures'){
   paperSection(node,'PANTAU',b.watch,r=>paperCard(r));
   paperSection(node,'Dalam evaluasi',b.tracking,e=>paperCard({...e.plan,episode:e}));

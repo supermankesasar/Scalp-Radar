@@ -70,11 +70,38 @@ def ratio(a,b):
 
 class Windows:
     """One record per native frame. Any payload/availability change invalidates all its derived values."""
-    def __init__(self, revision, limit=4200):
+    def __init__(self, revision, limit=5400):
         self.revision=revision
         self.limit=limit
         self.items=OrderedDict()
         self.hits=self.misses=0
+
+    def trend(self,stream,symbol,tf,now):
+        """Reuse the dashboard's original 220-close EMA regime until its native window changes."""
+        from candle_recovery import valid_kline
+        key=('Binance','futures',symbol,tf,220,'EMA200-6',self.revision)
+        with stream.lock:
+            rows=stream.candles(symbol,tf,220,now,observed_at=now)
+            origins=stream.candle_origins.get((symbol,tf),{})
+            state=tuple((tuple(r),origins[r[6]]) for r in rows) if rows else None
+        if not state:
+            self.items.pop(key,None)
+            return None
+        prev=self.items.get(key)
+        if prev and prev[0]==state:
+            self.hits+=1
+            self.items.move_to_end(key)
+            return prev[1]
+        self.misses+=1
+        if not all(valid_kline(r,TF[tf]) for r in rows):
+            self.items.pop(key,None)
+            return None
+        closes=[float(r[4]) for r in rows]
+        series=ema(closes,200)
+        result=old.regime(dict(close=closes[-1],ema200=series[-1],ema200Prev6=series[-7]))
+        self.items[key]=(state,result)
+        if len(self.items)>self.limit:self.items.popitem(last=False)
+        return result
 
     def frame(self, stream, market, symbol, tf, n, now):
         key=('Binance',market,symbol,tf,n,self.revision)

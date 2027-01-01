@@ -956,7 +956,24 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False,
 
 def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, *, preset='futures'):
     if PAPER is not None and preset in ('futures','experimental','spot'):
-        return PAPER.dashboard(preset,int(time.time()*1000))
+        board=PAPER.dashboard(preset,int(time.time()*1000))
+        if preset=='futures':
+            # Quotes may refresh between decisions. Never edit logged scores or entry plans.
+            with SCAN_LOCK:
+                tickers={r['symbol']:r for r in SCAN_STATE['rows']}
+            with STREAM.lock:
+                quotes=dict(STREAM.quotes)
+            item=board['boards'][0]
+            live=[]
+            for row in item['rows']:
+                ticker=tickers.get(row['symbol'],{})
+                price,stamp=quotes.get(row['symbol'],(None,None))
+                live.append(dict(row,livePrice=price,quoteAt=stamp,
+                                 pct24h=ticker.get('change24h',ticker.get('pct24h')),
+                                 turnover24h=ticker.get('turnover24h')))
+            item['rows']=live
+            board.update(total=item['total'],successful=item['scored'])
+        return board
     if preset not in ('futures', 'experimental'):
         raise ValueError('Unknown dashboard preset')
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)

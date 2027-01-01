@@ -87,6 +87,19 @@ class PaperTest(unittest.TestCase):
         self.assertIsNone(w.frame(s,'futures','BTCUSDT','5m',36,NOW-1))
         self.assertEqual(w.hits,1)
 
+    def test_hour_cache_and_trend_invalidation(self):
+        stream=StreamEngine()
+        stream.set_symbols({'BTCUSDT'})
+        seq=bars('1h',count=220)
+        stream.seed('BTCUSDT','1h',seq,NOW)
+        w=m.Windows('test')
+        trend=lambda:w.trend(stream,'BTCUSDT','1h',NOW)
+        self.assertEqual(trend(),'BULLISH')
+        self.assertEqual(trend(),'BULLISH')
+        self.assertEqual(w.hits,1)
+        seq[-1][2]=seq[-1][3]-2
+        self.assertIsNone(trend())
+
     def test_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp)/'signals.sqlite3').touch()

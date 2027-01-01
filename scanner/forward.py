@@ -255,6 +255,10 @@ class Paper:
         pending={};inputs={}
         for s in symbols:
             pending[s],inputs[s]=self.analyze(market,s,asof,codes,quotes.get(s,(None,0)))
+            if not spot:
+                main=pending[s][self.main[market]]
+                for tf in ('1h','4h'):
+                    main['trend'+tf]=self.cache.trend(feed,s,tf,asof)
         now=int(time.time()*1000)
         testing=not self.home and not spot and now<self.cut
         changes=[];ended=[]
@@ -307,8 +311,10 @@ class Paper:
                 if spot:
                     selected[k].append(r)
                     continue
+                if not authorized and not e:
+                    continue
                 if r.get('candidate') and not e:
-                    if zones is None:
+                    if zones is None and r['candidate']['tp']:
                         frames=self.frames(market,s,asof,False)
                         if frames:
                             zones=m.price_zones({tf:x[0] for tf,x in frames.items()},g['p'],g['atr'])
@@ -412,7 +418,7 @@ class Paper:
             item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),
                       scored=sum(x.get('score')!=None for x in rows),signals=valid,watch=watching,
                       tracking=tracking,history=[e for e in self.recent if e['version']==f['id'] and (not closed or e['experiment'])][:10])
-            if preset!='experimental':item['rows']=rows
+            if preset!='experimental' or f['market']=='spot':item['rows']=rows
             items.append(item)
         return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
                     until=self.cut,serverTime=now,metrics=self.metrics,errors=self.error,

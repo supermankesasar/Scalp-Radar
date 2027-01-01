@@ -78,18 +78,22 @@ def export(folder,dest):
                         for key in ('touch','transition','beforeOnset'):
                             if e.get(key):x[key]+=1
         anchors=[x[0] for x in db.execute("SELECT at FROM paper_ticks WHERE market='futures' AND decision>=? AND decision<? ORDER BY at",(start,min(now,cut)))]
-        candidates=[]
         with z.open('scores.jsonl','w',force_zip64=True) as fp:
             for t in anchors:
                 decision,blob=db.execute("SELECT decision,payload FROM paper_ticks WHERE market='futures' AND at=?",(t,)).fetchone()
                 tick=json.loads(zlib.decompress(blob));line(fp,dict(at=t,decision=decision,**tick))
+        def candidates():
+            # Re-read one tick at a time instead of holding an entire day of candidates.
+            for t in anchors:
+                blob=db.execute("SELECT payload FROM paper_ticks WHERE market='futures' AND at=?",(t,)).fetchone()[0]
+                tick=json.loads(zlib.decompress(blob))
                 for s,items in tick['rows'].items():
                     for k,r in items.items():
                         c=r.get('candidate')
                         if not c or 'decision' not in c:continue
-                        candidates.append((s,dict(c,score=r['score'],capacity=r.get('capacity'),points=r.get('points'),at=t)))
+                        yield s,dict(c,score=r['score'],capacity=r.get('capacity'),points=r.get('points'),at=t)
         with z.open('paired.jsonl','w',force_zip64=True) as fp:
-            for s,c in candidates:
+            for s,c in candidates():
                 for h in (15,30,60):
                     pair=paired(raw,s,c,now,h)
                     line(fp,pair)
