@@ -77,6 +77,7 @@ class Live(Paper):
         self.errors = {}
         super().__init__(history,archive,StreamEngine(),home=True,config=config)
         self.streams.clear()
+        self.idle_spot=self.spot
         # Never restore research or preview state into the live-only worker.
         self.watches.clear()
         self.events={k:e for k,e in self.events.items() if e.get('code')==self.main.get(e['market'])}
@@ -91,6 +92,7 @@ class Live(Paper):
             self.last.pop(market,None)
             self.errors[market] = error
             self.streams.pop(market,None)
+            if market=='spot':self.spot=feed or self.idle_spot
             if feed:
                 self.streams[market] = feed
                 formulas = m.registry(self.config,{k:v.venue for k,v in self.streams.items()})
@@ -98,14 +100,13 @@ class Live(Paper):
                     register(db,formulas)
                 self.formulas = formulas
                 self.cache = m.Windows(tuple(f['id'] for f in formulas.values()),limit=600)
-                if market == 'spot':
-                    self.spot = feed
 
     def recover(self,e,now):
         feed = self.streams[e['market']]
         p = e['plan']
         name = feed.native.get(e['symbol'])
         if (not name or (p.get('venue'),p.get('native'),p.get('market')) != (feed.venue,name,e['market'])
+                or ('multiplier' in p and p['multiplier']!=feed.mult[e['symbol']])
                 or e['version'] != self.formulas.get(e['code'],{}).get('id')):
             e.update(state='UNAVAILABLE',endedAt=now,gap='Venue / instrument / revision unavailable')
             return
@@ -113,9 +114,14 @@ class Live(Paper):
             return
         key = kind(feed.venue,feed.market,'1m')
         with self.archive.read_db() as db:
-            bars = {t+1-e['step']:(at,json.loads(payload)['bar']) for t,at,payload in db.execute(
+            bars={}
+            for t,at,payload in db.execute(
                 'SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? '
-                'AND source_ts BETWEEN ? AND ? AND received_at<=?',(key,name,e['next'],now-1,now))}
+                'AND source_ts BETWEEN ? AND ? AND received_at<=?',(key,name,e['next'],now-1,now)):
+                record=json.loads(payload)
+                if (record.get('multiplier')==feed.mult[e['symbol']] and 0<at<=now
+                        and record.get('available')==max(t+1,at) and record.get('route') in ('REST','WS')):
+                    bars[t+1-e['step']]=(at,record['bar'])
         settle(e,bars,now,valid_kline if feed.venue=='Binance' else valid_native)
 
     def run_ticks(self):
@@ -141,7 +147,7 @@ class Live(Paper):
         reasons={}
         if feed:
             if not feed.metadata_current():reasons['Metadata kedaluwarsa']=len(feed.symbols)
-            elif self.errors.get(market) or not 0<=now-snap.get('decision',0)<75000:
+            elif self.errors.get(market) or not now//60000*60000<=snap.get('decision',0)<=now:
                 reasons['Menunggu keputusan']=len(feed.symbols)
             else:
                 with feed.lock:
@@ -151,8 +157,11 @@ class Live(Paper):
                             reason=r.get('reason') or 'Candle belum lengkap'
                         if reason:reasons[reason]=reasons.get(reason,0)+1
                         else:count+=1
+        coverage=feed.coverage if feed else {}
+        waiting=feed or str(self.errors.get(market)).startswith('WAIT')
         return dict(venue=feed.venue if feed else None,market=market,formula=self.main[market],
-                    status='READY' if count else 'WAIT' if feed else 'OFFLINE',
+                    status='READY' if count else 'WAIT' if waiting else 'OFFLINE',
+                    binance=coverage,withoutReadyScore=coverage['canonical']-count if coverage else None,
                     error=self.errors.get(market),readySymbols=count,waitReasons=reasons,decision=snap.get('decision'),
                     quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
                     metadataCheckedAt=feed.checked if feed else None,metadataCurrent=bool(feed and feed.metadata_current()),
@@ -172,7 +181,7 @@ class Live(Paper):
         feed=self.streams.get(market)
         now=ms()
         if (not feed or self.errors.get(market) or not feed.fresh(s,now)
-                or not 0<=now-self.views.get(code,{}).get('decision',0)<75000):
+                or not now//60000*60000<=self.views.get(code,{}).get('decision',0)<=now):
             return {'status':'UNAVAILABLE'}
         return super().inspect(code,s)
 
@@ -191,7 +200,7 @@ class Live(Paper):
                     item['history']=[]
                     rows=self.views.get(f['code'],{}).get('rows',[])
                     item['fresh']=bool(feed and feed.metadata_current() and not self.errors.get(market)
-                                       and item['fresh'] and now-item['at']<75000)
+                                       and item['fresh'] and item['at']//60000==now//60000)
                     if f['code'] in missing:
                         item.update(profile='NO_PROFILE',reason=missing[f['code']],fresh=False)
                     elif feed and not feed.metadata_current():

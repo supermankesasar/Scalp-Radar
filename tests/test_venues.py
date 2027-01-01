@@ -11,10 +11,11 @@ from urllib.error import HTTPError, URLError
 
 from market_archive import MarketArchive, MARKET_LIMIT
 from scanner import momentum as m
+from scanner import binance_list as listings
 from scanner.forward import Paper, episode, high_moves
 from scanner.screening_history import ScreeningHistory
 from scanner.venues import instruments, candle, Public, order
-from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL
+from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL, deadline
 from scanner.vps import Live, preflight, admin_allowed
 from stream_engine import StreamEngine
 
@@ -52,13 +53,26 @@ class Venues(unittest.TestCase):
                    dict(category=['metals']),dict(delisted=True),dict(trade_disabled=True),dict(chains=[])):
             self.assertFalse(eligible('NEW',**kw))
 
-    def test_binance_spot_needs_verified_asset_class(self):
-        spot=dict(symbol='GNOUSDT',baseAsset='GNO',quoteAsset='USDT',status='TRADING',isSpotTradingAllowed=True)
-        info=dict(symbols=[spot])
-        contract=dict(spot,contractType='PERPETUAL',marginAsset='USDT',underlyingType='COIN',underlyingSubType=['Crypto'])
-        self.assertFalse(instruments('Binance','spot',info))
-        self.assertIn('GNOUSDT',instruments('Binance','spot',info,dict(symbols=[contract])))
-        self.assertFalse(instruments('Binance','spot',info,dict(symbols=[dict(contract,underlyingType='EQUITY')])))
+    def test_binance_spot_and_perpetual_lists_are_independent(self):
+        spot=dict(symbol='GNOUSDT',baseAsset='GNO',quoteAsset='USDT',status='TRADING',isSpotTradingAllowed=True,
+                  filters=[dict(filterType='PRICE_FILTER',tickSize='0.01')])
+        contract=dict(spot,symbol='BTCUSDT',pair='BTCUSDT',baseAsset='BTC',contractType='PERPETUAL',
+                      marginAsset='USDT',underlyingType='COIN',underlyingSubType=['Crypto'],isSpotTradingAllowed=False)
+        asset=dict(assetCode='GNO',assetName='Gnosis',trading=True,isLegalMoney=False,etf=False,test=0,
+                   delisted=False,preDelist=False,isLedgerOnly=False,tags=['defi'])
+        assets=[asset,dict(asset,assetCode='USDT',assetName='TetherUS'),
+                dict(asset,assetCode='TSLAB',assetName='Tesla',tags=['bStocks'])]
+        info=dict(symbols=[spot,dict(spot,symbol='TSLABUSDT',baseAsset='TSLAB'),
+                           dict(spot,symbol='XAUUSDT',baseAsset='XAU'),contract])
+        self.assertEqual(listings.symbols('spot',info,assets),{'GNOUSDT':['Gnosis','0.01']})
+        self.assertEqual(listings.symbols('futures',dict(symbols=[contract]),assets),{'BTCUSDT':[None,'0.01']})
+        for kw in (dict(pair='BTCUSD'),dict(underlyingType='EQUITY'),dict(status='BREAK'),
+                   dict(underlyingSubType=['Crypto','Pre-IPO']),dict(contractType='CURRENT_QUARTER')):
+            with self.assertRaises(listings.ListUnavailable):
+                listings.symbols('futures',dict(symbols=[dict(contract,**kw)]),assets)
+        for kw in (dict(tags=['Unknown']),dict(etf=True),dict(delisted=True),dict(isLegalMoney=True)):
+            with self.assertRaises(listings.ListUnavailable):
+                listings.symbols('spot',info,[dict(asset,**kw),*assets[1:]])
 
     def test_shards_cover_each_instrument_once(self):
         names=['ASSET%dUSDT'%i for i in range(1501)]
@@ -212,6 +226,9 @@ class Venues(unittest.TestCase):
             preview=live.events[live.formulas['C']['id'],'BTCUSDT']
             live.recover(preview,now+1)
             self.assertEqual(preview['state'],'WAIT_ENTRY')
+            changed=dict(preview,plan=dict(preview['plan'],multiplier=1))
+            live.recover(changed,now+1)
+            self.assertEqual(changed['state'],'UNAVAILABLE')
             with patch.dict(feed.quotes,BTCUSDT=(102,now)):
                 self.assertFalse(live.dashboard('futures',now)['boards'][0]['signals'])
                 self.assertFalse(live.nav_deadlines(now)['experimental'])
@@ -240,6 +257,12 @@ class Venues(unittest.TestCase):
                     (live.formulas['C']['id'],)).fetchone()[0],0)
             live.attach('futures',None,'test')
             self.assertFalse(any(v['signals'] for v in live.dashboard('experimental',now)['boards']))
+            spot=Feed('Gate','spot',{'BTCUSDT':('BTC_USDT',None)},archive)
+            live.attach('spot',spot,None)
+            self.assertIs(live.spot,spot)
+            live.attach('spot',None,'WAIT · No current Binance list')
+            self.assertIsNot(live.spot,spot)
+            self.assertEqual(live.status('spot',now)['status'],'WAIT')
 
     def test_admin(self):
         with patch.dict(os.environ,SCANNER_ADMIN_USER='owner'):
@@ -432,6 +455,109 @@ class GateConflict(unittest.TestCase):
              patch('scanner.venue_feed.asyncio.sleep',return_value=None),self.assertRaises(TimeoutError):
             asyncio.run(f.run())
         self.assertEqual(clock.call_count,2)
+
+    def listing(self,market='futures'):
+        return dict(schema=1,market=market,source=listings.URL[market],assets=listings.ASSETS,
+                    sourceSha256='ab'*32,assetSha256='cd'*32,checked=NOW,expires=NOW+listings.TTL,
+                    rows={'BTCUSDT':['Bitcoin','0.10'],'SOLUSDT':['Solana','0.01'],'ETHUSDT':['Ethereum','0.01']})
+
+    def test_pinned_snapshot_expiry_corruption_and_market_isolation(self):
+        path=Path(self.archive.path).parent/'operator.json'
+        listing=self.listing()
+        raw=json.dumps({'futures':listing}).encode()
+        path.write_bytes(raw)
+        with patch.object(listings,'MANIFEST',path),patch('time.time',return_value=NOW/1000):
+            def read():return listings.cached(self.archive,'futures')
+            with self.assertRaises(listings.ListUnavailable):read()
+            path.with_suffix('.sha256').write_text('a'*64)
+            with self.assertRaises(listings.ListUnavailable):read()
+            path.with_suffix('.sha256').write_text(listings.digest(raw))
+            self.assertEqual(read(),listing)
+            listings.remember(self.archive,read())
+            with patch.object(listings,'MANIFEST',path.with_name('absent.json')):
+                self.assertEqual(read(),listing)
+                with self.assertRaises(listings.ListUnavailable):listings.cached(self.archive,'spot')
+                with patch('time.time',return_value=(NOW+listings.TTL)/1000):
+                    with self.assertRaises(listings.ListUnavailable):read()
+                with self.archive.db() as db:
+                    db.execute("UPDATE market_observations SET payload=replace(payload,'Bitcoin','fake') WHERE kind LIKE 'binance-list:%'")
+                with self.assertRaises(listings.ListUnavailable):read()
+            with patch('time.time',return_value=(NOW-1)/1000):
+                with self.assertRaises(listings.ListUnavailable):read()
+            with patch('time.time',return_value=(NOW+listings.TTL)/1000),patch('scanner.venues.request') as rest:
+                with self.assertRaises(listings.ListUnavailable):Public('Gate','futures').universe()
+                rest.assert_not_called()
+
+    def test_gate_rejects_unrelated_and_ambiguous_instruments(self):
+        p=Public('Gate','futures')
+        def coin(base,name):
+            return dict(currency=base,name=name,category=[],chains=[{}],chain=base,trade_disabled=False,delisted=False)
+        assets=[coin('USDT','Tether'),coin('BTC','Bitcoin'),coin('ETH','Different'),coin('NEW','New token')]
+        contract=dict(name='BTC_USDT',type='direct',contract_type='',status='trading',is_pre_market=False,
+                      in_delisting=False,quanto_multiplier='0.0001',order_price_round='0.1')
+        data=[contract,dict(contract,name='ETH_USDT'),dict(contract,name='NEW_USDT')]
+        with patch.object(listings,'cached',return_value=self.listing()),patch('time.time',return_value=NOW/1000):
+            def check(rows,classes):
+                with patch('scanner.venues.request',side_effect=[rows,classes]):return p.universe()
+            self.assertEqual(check(data,assets),{'BTCUSDT':('BTC_USDT',.0001)})
+            self.assertEqual([p.coverage[k] for k in ['canonical','matched','missingNative','rejected','venueOnly']],
+                             [3,1,1,1,1])
+            self.assertFalse(check(data+[contract],assets))
+            self.assertFalse(check(data,assets+[coin('DUP','Bitcoin')]))
+            self.assertFalse(check([dict(contract,quanto_multiplier='0')],assets))
+            self.assertFalse(check([dict(contract,name='1000BTC_USDT')],assets))
+            with patch('time.monotonic',return_value=5):
+                self.assertEqual(deadline(p,NOW+listings.TTL-1000),6)
+
+    def test_okx_native_contract_unit_and_spot_are_not_interchangeable(self):
+        swap=dict(instId='BTC-USDT-SWAP',instType='SWAP',settleCcy='USDT',ctType='linear',state='live',
+                  instCategory='1',ruleType='normal',ctVal='0.01',ctValCcy='BTC',uly='BTC-USDT',ctMult='1',tickSz='0.1')
+        spot=dict(instId='BTC-USDT',instType='SPOT',quoteCcy='USDT',baseCcy='BTC',state='live',
+                  instCategory='1',ruleType='normal',tickSz='0.01')
+        def check(market,row):
+            with patch.object(listings,'cached',return_value=self.listing(market)),patch('time.time',return_value=NOW/1000), \
+                 patch('scanner.venues.request',return_value=[row]):
+                return Public('OKX',market).universe()
+        self.assertEqual(check('futures',swap),{'BTCUSDT':('BTC-USDT-SWAP',.01)})
+        self.assertEqual(check('spot',spot),{'BTCUSDT':('BTC-USDT',None)})
+        self.assertFalse(check('spot',swap))
+        self.assertFalse(check('futures',spot))
+        for kw in (dict(ctVal='nan'),dict(ctValCcy='ETH'),dict(ctMult='1000'),dict(uly='BTC-USDC')):
+            self.assertFalse(check('futures',dict(swap,**kw)))
+
+    def test_direct_primary_seeds_sqlite_for_verified_fallback_without_rest_relay(self):
+        listing=self.listing()
+        swap=dict(instId='BTC-USDT-SWAP',instType='SWAP',settleCcy='USDT',ctType='linear',state='live',
+                  instCategory='1',ruleType='normal',ctVal='0.01',ctValCcy='BTC',uly='BTC-USDT',ctMult='1',tickSz='0.1')
+        with patch.object(listings,'MANIFEST',Path(self.archive.path).with_suffix('.absent')), \
+             patch('time.time',return_value=NOW/1000),patch.object(listings,'official',return_value=listing) as source, \
+             patch('scanner.venues.request',return_value=[swap]) as rest:
+            main=asyncio.run(prepare('Binance','futures',self.archive))
+            self.assertEqual(main.symbols,set(listing['rows']))
+            self.assertEqual(main.coverage['matched'],3)
+            other=asyncio.run(prepare('OKX','futures',self.archive))
+            self.assertEqual(other.symbols,{'BTCUSDT'})
+            self.assertTrue(other.metadata_current())
+            source.assert_called_once_with('futures')
+            rest.assert_called_once_with(other.public.root,'/public/instruments',instType='SWAP')
+            with patch('time.time',return_value=listing['expires']/1000):
+                self.assertFalse(other.metadata_current())
+                with self.assertRaises(listings.ListUnavailable):asyncio.run(other.subscribe(None,[{}]))
+
+    def test_primary_revalidation_respects_restriction_backoff(self):
+        f=self.feed
+        f.primary_retry=10
+        with patch('time.monotonic',return_value=9),patch.object(listings,'official') as probe:
+            self.assertFalse(asyncio.run(f.primary_available()))
+            probe.assert_not_called()
+        with patch.object(listings,'official',side_effect=HTTPError('',451,'blocked',{},None)):
+            self.assertFalse(asyncio.run(f.primary_available()))
+        self.assertGreater(f.primary_retry,6*3600)
+        f.primary_retry=0
+        with patch.object(listings,'official',return_value=self.listing()),patch(
+             'scanner.venue_feed.asyncio.sleep',return_value=None):
+            asyncio.run(f.check_metadata())
+        self.assertFalse(f.metadata_current())
 
     def test_profiles_and_receipts_use_native_values(self):
         f=self.feed

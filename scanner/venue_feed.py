@@ -12,6 +12,7 @@ import websockets
 
 from candle_recovery import valid_kline
 from scanner.venues import Public, candle, order, valid_native
+from scanner import binance_list as listings
 from stream_engine import StreamEngine, TF, close_at, ms
 
 log = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def metadata_key(public):
 def save_metadata(archive,public,pairs,checked):
     if archive is None:return
     data=dict(venue=public.venue,market=public.market,source=public.root,checked_at=checked,
-              ttl=META_TTL,status='active',ticks=public.ticks,pairs=pairs)
+              ttl=META_TTL,status='active',ticks=public.ticks,pairs=pairs,binance=public.coverage)
     raw=json.dumps(data,separators=(',',':'),allow_nan=False)
     key=metadata_key(public)
     try:
@@ -77,18 +78,28 @@ def warm_candidates(public,archive):
         return None
 
 
+def deadline(public,checked):
+    # Never renew the Binance source clock on a fallback venue refresh.
+    remaining=(public.coverage.get('expiresAt',checked+1000*META_TTL)-checked)/1000
+    return time.monotonic()+min(META_TTL,remaining)
+
+
 async def prepare(venue,market,archive):
     public=Public(venue,market)
+    public.archive=archive
     def verify():
-        return public.universe(),ms(),time.monotonic()+META_TTL
+        pairs=public.universe()
+        checked=ms()
+        return pairs,checked,deadline(public,checked)
     (pairs,checked,expiry),hint=await asyncio.gather(asyncio.to_thread(verify),asyncio.to_thread(warm_candidates,public,archive))
-    if not pairs:raise ValueError('No eligible instruments')
+    if not pairs:raise listings.ListUnavailable('No verified Binance pairs')
     if (hint and list(pairs)==list(hint.native) and hint.public.ticks==public.ticks and
             pairs=={s:(name,hint.mult[s]) for s,name in hint.native.items()}):
         feed=hint
     else:
         feed=Feed(venue,market,pairs,archive)
     feed.public=public
+    feed.coverage=public.coverage
     feed.started=feed.checked=checked
     feed.refresh_by=expiry
     await asyncio.to_thread(save_metadata,archive,public,pairs,feed.checked)
@@ -100,6 +111,9 @@ class Feed(StreamEngine):
         super().__init__()
         self.venue, self.market = venue, market
         self.public = Public(venue,market)
+        self.public.archive=archive
+        self.coverage={}
+        self.primary_retry=None
         self.frames = WINDOWS[market]
         self.symbols = set(pairs)
         self.native = {s:p[0] for s,p in pairs.items()}
@@ -319,15 +333,33 @@ class Feed(StreamEngine):
         return missing if observed else {}
 
     def metadata_current(self):
-        return bool(self.checked and time.monotonic()<self.refresh_by)
+        return bool(self.checked and time.monotonic()<self.refresh_by and
+                    (not self.coverage or self.coverage['checkedAt']<=time.time()*1000<self.coverage['expiresAt']))
+
+    async def primary_available(self):
+        if self.primary_retry is None or time.monotonic()<self.primary_retry:return False
+        try:
+            primary=await asyncio.to_thread(listings.official,self.market)
+            await asyncio.to_thread(listings.remember,self.archive,primary)
+        except (ValueError,OSError,KeyError) as exc:
+            delay=6*3600 if getattr(exc,'code',None) in (403,451) else 900
+            self.primary_retry=time.monotonic()+delay
+            return False
+        return True
 
     async def check_metadata(self):
         delay=15*60
         while True:
             await asyncio.sleep(delay)
+            if await self.primary_available():
+                self.checked=0
+                return
             ticks=self.public.ticks
             try:
                 current=await asyncio.to_thread(self.public.universe)
+            except listings.ListUnavailable:
+                self.checked=0
+                raise
             except (OSError,URLError,json.JSONDecodeError) as exc:
                 if isinstance(exc,HTTPError) and exc.code<500:
                     self.checked=0
@@ -340,7 +372,8 @@ class Feed(StreamEngine):
                 self.checked=0
                 return
             self.checked=ms()
-            self.refresh_by=time.monotonic()+META_TTL
+            self.coverage=self.public.coverage
+            self.refresh_by=deadline(self.public,self.checked)
             await asyncio.to_thread(save_metadata,self.archive,self.public,current,self.checked)
             delay=15*60
 
@@ -356,6 +389,7 @@ class Feed(StreamEngine):
 
     async def subscribe(self,stream,requests):
         for sub in requests:
+            if not self.metadata_current():raise listings.ListUnavailable('Metadata expired before subscription')
             if self.venue=='Gate':
                 sub['time']=int(time.time())
             await stream.send(json.dumps(sub))
@@ -363,6 +397,7 @@ class Feed(StreamEngine):
 
     async def socket(self,url,requests,delay=0):
         if delay:await asyncio.sleep(delay)
+        if not self.metadata_current():raise listings.ListUnavailable('Metadata expired before connection')
         async with websockets.connect(url,proxy=None,open_timeout=10,close_timeout=2,max_queue=64) as stream:
             sender=asyncio.create_task(self.subscribe(stream,requests))
             self.online += 1
@@ -486,8 +521,12 @@ async def supervise(market, archive, attach):
             feed = None
             try:
                 feed=await prepare(venue,market,archive)
+                if venue!='Binance' and names[0]=='Binance':
+                    feed.primary_retry=blocked.get('Binance',0)
                 attach(market,feed,None)
                 await feed.run()
+                if feed.primary_retry is not None:
+                    blocked['Binance']=feed.primary_retry
                 attach(market,None,'Refreshing metadata')
                 break
             except Exception as exc:
@@ -495,7 +534,10 @@ async def supervise(market, archive, attach):
                 if feed and isinstance(exc,TimeoutError):
                     log.warning('FEED_TIMEOUT %s %s lastQuote=%s lastClosed=%s lastDecision=%s reason=%s',
                                 venue,market,feed.last_quote,feed.last_bar,feed.evaluated,exc)
-                attach(market,None,f'{venue} {type(exc).__name__} {code or ""}')
+                if feed and feed.primary_retry is not None:
+                    blocked['Binance']=feed.primary_retry
+                error=f'WAIT · {exc}' if isinstance(exc,listings.ListUnavailable) else f'{venue} {type(exc).__name__} {code or ""}'
+                attach(market,None,error)
                 if feed and feed.evaluated and ms()-feed.started>300000:
                     failures[venue] = 0
                 count = failures[venue] = failures.get(venue,0)+1

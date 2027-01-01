@@ -421,6 +421,7 @@ class Paper:
                     reason='Jangan kejar · di luar zona'
                 if self.ephemeral:
                     r['quoteReceived']=gate[s][1]
+                    r['multiplier']=feed.mult[s]
                     if not reason and (wait:=feed.wait_reason(s,now)):
                         reason=wait
                         r['incomplete']=True

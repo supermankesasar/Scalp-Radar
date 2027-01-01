@@ -1,4 +1,5 @@
 """Public, venue-local USDT instruments. No private endpoints or cross-market bars."""
+from collections import Counter
 import json
 import math
 import os
@@ -7,12 +8,15 @@ from urllib.parse import urlencode
 from urllib.request import build_opener, ProxyHandler
 
 from candle_recovery import valid_kline
-from market_archive import signal_symbols
-from spot_flow import swing_symbols
+from scanner import binance_list as listings
+from scanner.binance_list import EXCLUDED
 from stream_engine import TF
 
 ORDER = ('Binance', 'OKX', 'Gate')
-EXCLUDED = {'XAU','XAG','XPT','XPD','XAUT','PAXG','GOLD','SILVER','TSLA','AAPL','NVDA','SPY','QQQ','USD','EUR','JPY','GBP','CHF','AUD','NZD','CNY','HKD'}
+# Public OKX instruments have no full asset names. Only accept reviewed bindings.
+# See https://www.okx.com/price/<name>-<code> and the review in docs/VPS.md.
+OKX_NAMES={'BTC':'Bitcoin','ETH':'Ethereum','SOL':'Solana','ADA':'Cardano','DOGE':'Dogecoin',
+           'LTC':'Litecoin','LINK':'Chainlink','DOT':'Polkadot','AVAX':'Avalanche','BCH':'Bitcoin Cash','TRX':'Tron'}
 
 
 def order():
@@ -39,14 +43,7 @@ def instruments(venue, market, metadata, classification=None):
     spot = market == 'spot'
     pairs = {}
     now = time.time()
-    if venue == 'Binance':
-        names = swing_symbols(metadata) if spot else signal_symbols(metadata, include_gold=False)
-        if spot:
-            # Spot exchangeInfo alone also admits tokenized shares. Require independent
-            # COIN/Crypto classification of the exact base from Binance's own metadata.
-            names &= signal_symbols(classification or {},include_gold=False)
-        pairs = {s:(s,None) for s in names}
-    elif venue == 'OKX':
+    if venue == 'OKX':
         for x in metadata:
             name = x['instId']
             base = name.split('-')[0]
@@ -135,10 +132,39 @@ def candle(venue, market, tf, raw, received, multiplier=None, ws=False):
         return row
 
 
+def normalized(name):
+    return ''.join(name.split()).casefold() if isinstance(name,str) else ''
+
+
+def same_asset(base,full,other):
+    # A ticker alone, a renamed asset, or a bundle is not an identity proof.
+    name=normalized(full)
+    return (not base.startswith(('1000','1M','1K')) and len(name)>=3 and name!=normalized(base)
+            and name==normalized(other))
+
+
+def gate_names(assets):
+    codes=Counter(x['currency'] for x in assets)
+    names=Counter(normalized(x.get('name')) for x in assets)
+    verified={}
+    for x in assets:
+        code=x['currency']
+        name=x.get('name')
+        if (codes[code]==1 and name and names[normalized(name)]==1 and x.get('category')==[]
+                and x.get('trade_disabled') is False and x.get('delisted') is False
+                and x.get('chains') and x.get('chain') not in (None,'','ITSNOTACHAIN')
+                and not (x.get('tokenized_security_info') or {}).get('current_multiplier')):
+            verified[code]=name
+    if verified.get('USDT')!='Tether':raise ValueError('Gate USDT identity unavailable')
+    return verified
+
+
 class Public:
     def __init__(self, venue, market):
         self.venue, self.market = venue, market
         self.ticks = {}
+        self.archive = None
+        self.coverage = {}
         self.spot = market == 'spot'
         self.kind = 'SPOT' if self.spot else 'SWAP'
         self.root = {'Binance':'https://api.binance.com/api/v3' if self.spot else 'https://fapi.binance.com/fapi/v1',
@@ -146,35 +172,60 @@ class Public:
                      'Gate':'https://api.gateio.ws/api/v4/'+('spot' if self.spot else 'futures/usdt')}[venue]
 
     def universe(self):
-        if self.venue == 'Binance':
-            data = request(self.root,'/exchangeInfo')
-        elif self.venue == 'OKX':
-            data = request(self.root,'/public/instruments',instType=self.kind)
-        else:
-            data = request(self.root,'/currency_pairs' if self.spot else '/contracts')
-        classification=None
-        if self.spot and self.venue=='Gate':
-            classification=request(self.root,'/currencies')
-        elif self.spot and self.venue=='Binance':
-            classification=request(Public('Binance','futures').root,'/exchangeInfo')
-        pairs=instruments(self.venue,self.market,data,classification)
-        ticks={}
-        for x in data['symbols'] if self.venue=='Binance' else data:
-            if self.venue=='Binance':
-                name=x['symbol']
-                tick=next((f.get('tickSize') for f in x.get('filters',[]) if f.get('filterType')=='PRICE_FILTER'),None)
-            elif self.venue=='OKX':
-                name,tick=x['instId'],x.get('tickSz')
-            elif self.spot:
-                name=x['id']
-                tick='1e-'+str(x['precision']) if x.get('precision') is not None else None
+        primary=self.venue=='Binance'
+        listing=listings.official(self.market) if primary else listings.cached(self.archive,self.market)
+        rows=listing['rows']
+        pairs={s:(s,None) for s in rows}
+        ticks={s:r[1] for s,r in rows.items()}
+        native=pairs
+        if not primary:
+            if self.venue=='Gate':
+                data=request(self.root,'/currency_pairs' if self.spot else '/contracts')
+                assets=request(Public('Gate','spot').root,'/currencies')
+                identities=gate_names(assets)
+                key='id' if self.spot else 'name'
             else:
-                name,tick=x['name'],x.get('order_price_round')
-            try:
-                if tick and 0<float(tick)<math.inf:ticks[name]=str(tick)
-            except (TypeError,ValueError):
-                continue  # Never infer a tick from price history.
-        self.ticks={name:ticks.get(name) for name,_ in pairs.values()}
+                data=request(self.root,'/public/instruments',instType=self.kind)
+                assets=None
+                identities=OKX_NAMES
+                key='instId'
+            native=instruments(self.venue,self.market,data,assets)
+            counts=Counter(x[key] for x in data)
+            names=Counter(normalized(name) for name,_ in rows.values() if name)
+            details={x[key]:x for x in data}
+            ticks={}
+            pairs={}
+            for s,(full,_) in rows.items():
+                base=s[:-4]
+                if (s not in native or names[normalized(full)]!=1
+                        or not same_asset(base,full,identities.get(base))):continue
+                name,mult=native[s]
+                if counts[name]!=1:continue
+                x=details[name]
+                try:
+                    if self.venue=='OKX':
+                        tick=x['tickSz']
+                        if not self.spot:
+                            if (x.get('ctValCcy')!=base or x.get('uly')!=base+'-USDT'
+                                    or float(x['ctMult'])!=1):continue
+                            mult=float(x['ctVal'])
+                            if not 0<mult<math.inf:continue
+                    else:
+                        tick='1e-'+str(x['precision']) if self.spot else x['order_price_round']
+                    if not 0<float(tick)<math.inf:continue
+                except (KeyError,TypeError,ValueError,OverflowError):
+                    continue
+                ticks[name]=str(tick)
+                pairs[s]=(name,mult)
+        if not listings.valid(listing,self.market,int(time.time()*1000)):
+            raise listings.ListUnavailable('Binance list expired')
+        listings.remember(self.archive,listing)
+        self.coverage=dict(source=listing['source'],checkedAt=listing['checked'],expiresAt=listing['expires'],
+                           assetSha256=listing['assetSha256'],
+                           sha256=listings.fingerprint(listing),sourceSha256=listing['sourceSha256'],
+                           canonical=len(rows),matched=len(pairs),missingNative=len(rows.keys()-native.keys()),
+                           rejected=len(rows.keys() & native.keys())-len(pairs),venueOnly=len(native.keys()-rows.keys()))
+        self.ticks=ticks
         return pairs
 
     def history(self, name, tf, n):
