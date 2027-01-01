@@ -34,7 +34,7 @@
     "swing_rules.py": "06af1d56b1a0dc7d299e7041ed9ad87fbf3ee495d9c12fe0834d9a0816fa7770",
     "ui.js": "721cb1999892d803eff9f085a6b5d753cfdcae171ec2151ebac248c69c178ac7",
     "scanner/momentum.py": "3b14d1475a16d37eaa1b665d372d80ecaad61de1001c874af02160032e7a7c79",
-    "scanner/forward.py": "393672065b344b74c1e030ac9708ac8a9fa7cbd849ac22f3ab9a179dda913824",
+    "scanner/forward.py": "185add94c2708562c62b05f861ce5e420e29490d0bdc5c58ff23d5a0ee155715",
     "scanner/episodes.py": "2af83f82da1c39e628a471daa783c179cf6bd4cf7c46c1452f5b44d4bde77055",
     "scanner/screening_history.py": "3ee3f537c32fb0b3247ba93daa96507487fdc1d9ace2bd3a5b39d184d980105b",
     "market_archive.py": "eb318abe39f81339c82649ed96846fdf75e6f18fd58bd241746fe66a2f6a2df6",

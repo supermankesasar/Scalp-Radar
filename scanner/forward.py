@@ -2,6 +2,7 @@
 import copy
 import datetime as dt
 import json
+import os
 import time
 import zlib
 from pathlib import Path
@@ -138,6 +139,12 @@ class Paper:
         root=m.old.configuration() if config is None else config
         policy=root['paper']
         self.home=home
+        self.learning=None
+        if not home and os.getenv('SCANNER_PAPER')=='office' and os.getenv('SCANNER_OFFICE_ARCHIVE'):
+            folder=Path(os.environ['SCANNER_OFFICE_ARCHIVE']).resolve()
+            if os.name!='nt' or folder.drive.upper()!='D:' or folder.is_relative_to(history.path.parent.resolve()):
+                raise ValueError('Use a separate D: OFFICE archive')
+            self.learning=folder
         self.history=history
         self.archive=archive
         self.streams={'futures':stream}
@@ -200,7 +207,8 @@ class Paper:
 
     def analyze(self,market,s,now,codes,quote):
         spot=market=='spot'
-        frames=self.frames(market,s,now,any(k.startswith('V') for k in codes))
+        learning=bool(self.learning and not spot and now>=self.cut)
+        frames=self.frames(market,s,now,learning or any(k.startswith('V') for k in codes))
         rows={};g={}
         if frames:
             try:
@@ -209,11 +217,25 @@ class Paper:
                          quote=quote[0],quoteAt=quote[1])
                 if not spot:
                     g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
+                if learning:
+                    feed=self.streams[market]
+                    with feed.lock:
+                        g['frameTimes']={}
+                        for tf,x in frames.items():
+                            t=x[0][-1]['closeTime']
+                            origin=feed.candle_origins.get((s,tf),{}).get(t)
+                            if origin and origin[1]<=now:
+                                g['frameTimes'][tf]=dict(close=t,known=origin[1],receipt=origin[2],route=origin[0],
+                                    event=feed.exchange_closes.get((s,tf),{}).get(t))
                 for k in codes:
                     f=self.formulas[k]
                     if k.startswith('V'):m.legacy(frames,f,g)
                     r=m.buy(f,g) if spot else m.decide(f,g)
                     rows[k]=r
+                if learning:
+                    # Historical baseline scores only. Never issue experimental decisions here.
+                    for k in ('V1','V2'):
+                        if k.lower() not in g:m.legacy(frames,self.formulas[k],g)
             except (ValueError,TypeError,ArithmeticError,IndexError) as exc:
                 g['error']=str(exc)[:100]
         for k in codes:
@@ -395,6 +417,14 @@ class Paper:
         self.last[market]=at
         self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,
                                   misses=self.cache.misses,windows=len(self.cache.items),bytes=len(payload or b''))
+
+        if self.learning and asof>=self.cut:
+            try:
+                from tools.office_archive import save_tick
+                save_tick(self.learning,at,now,dict(asof=asof,inputs=inputs,rows=pending,
+                    versions={k:self.formulas[k]['id'] for k in set(codes)|{'V1','V2'}}))
+            except Exception as exc:
+                print('OFFICE archive gap',at,type(exc).__name__,flush=True)
 
     def inspect(self,code,s):
         f=self.formulas[code];market=f['market']
