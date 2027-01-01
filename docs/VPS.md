@@ -22,6 +22,10 @@ Jika REST_TIMEOUT muncul, hanya permintaan candle itu yang gagal. HTTP 403/451 t
 
 Periksa readySymbols per pasar, counter closed dan quotes serta alasan WAIT pada /api/scan?preset=futures. Kesiapan V1 memerlukan input lengkap dan kuotasi segar. Harga terakhir yang berumur lebih dari 10 detik, final 1m yang terlambat, jendela yang berlubang, atau kontribusi aktivitas yang tidak dapat dihitung bisa menurunkan angka ini. Jumlah simbol siap tidak menyatakan jumlah sinyal.
 
+### Preflight SQLite WAL
+
+Pasang salinan tools/vps_update.py yang sudah diaudit secara manual sebagai /usr/local/sbin/scalp-update. Rilis aplikasi tidak boleh mengganti updater root. Sebelum pemeriksaan kandidat, Python sistem terisolasi (-I -S) berjalan sebagai scalpradar dan membuka dua koneksi mode=ro dengan query_only. SQLite boleh membuat berkas pendamping WAL yang belum ada di direktori data. Proses ini tidak menjalankan kode kandidat. Kedua koneksi ditutup saat pemeriksaan selesai atau gagal. Kode kandidat tetap memakai ProtectSystem=strict dan PrivateNetwork=yes. Jika koneksi awal gagal, rilis lama tetap aktif. Jangan membuat atau menghapus berkas WAL/SHM secara manual.
+
 ## Instalasi pertama dari instalasi lama yang sedang berhenti
 
 1. Periksa systemctl cat scalp-radar, akun, folder data, ruang sisa dan backup seperti biasa. Pertahankan /opt/scalp-radar dan salinan unit lama untuk rollback bootstrap. Nonaktifkan **hanya** drop-in lama yang mengharuskan HTTP 200 Binance atau menimpa ExecStart, WorkingDirectory atau konfigurasi. ExecStartPre= di unit dasar tidak membatalkan override yang dibaca kemudian. Jangan menimpa konfigurasi lokal. Dua DB yang sudah ada harus valid dan dapat diakses scalpradar.

@@ -1,4 +1,7 @@
 import os
+import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +25,46 @@ class Updater(unittest.TestCase):
         jobs.pop()
         with self.assertRaises(RuntimeError):verify()
         with patch.object(u,'get',side_effect=OSError),self.assertRaises(OSError):u.candidate()
+
+    def test_missing_sidecars_and_lease_cleanup(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths=[Path(d).resolve()/name for name in ('signals.sqlite3','market.sqlite3')]
+            for path in paths:
+                db=sqlite3.connect(path)
+                self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone()[0],'wal')
+                db.execute('CREATE TABLE keep(id PRIMARY KEY)')
+                db.close()
+                for suffix in ('-wal','-shm'):self.assertFalse(Path(str(path)+suffix).exists())
+            original=subprocess.Popen
+            children=[]
+            def start(args,**kwargs):
+                self.assertEqual(args[:4],['/usr/bin/python3','-I','-S','-c'])
+                self.assertEqual((kwargs['user'],kwargs['group'],kwargs['extra_groups']),('scalpradar','scalpradar',[]))
+                child=original([sys.executable,*args[1:5],*map(str,paths)],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+                children.append(child)
+                return child
+            def check(*args,reader):
+                self.assertTrue(reader)
+                for path in paths:
+                    for suffix in ('-wal','-shm'):self.assertTrue(Path(str(path)+suffix).is_file())
+                    db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+                    self.assertEqual(db.execute('SELECT count(*) FROM keep').fetchone()[0],0)
+                    db.close()
+                raise RuntimeError('test failure')
+            with patch.object(subprocess,'Popen',start),patch.object(u,'sandbox',side_effect=check), \
+                 self.assertRaisesRegex(RuntimeError,'test failure'):
+                u.preflight(Path(d))
+            self.assertEqual(children[0].returncode,0)
+            self.assertTrue(children[0].stdout.closed and children[0].stdin.closed)
+
+    def test_lease_failure_blocks_candidate(self):
+        with patch.object(subprocess,'Popen') as start,patch.object(u,'sandbox') as sandbox:
+            child=start.return_value.__enter__.return_value
+            child.stdout.readline.return_value=b''
+            with self.assertRaisesRegex(RuntimeError,'read lease'):u.preflight(Path('unused'))
+            sandbox.assert_not_called()
+            child.stdin.close.assert_called_once()
+            child.wait.assert_called_once()
 
     def test_progress(self):
         def health(n):

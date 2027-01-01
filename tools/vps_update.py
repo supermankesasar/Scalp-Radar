@@ -71,6 +71,47 @@ def sandbox(path,*args,reader=False):
                    '/usr/bin/env','-i',*env,*args,timeout=320)
 
 
+# Only this fixed, isolated stdlib helper may let SQLite initialise WAL sidecars.
+# The release under review still runs in the read-only, networkless sandbox.
+LEASE = """
+import signal, sqlite3, sys
+from pathlib import Path
+if hasattr(signal, 'alarm'): signal.alarm(350)
+handles = []
+try:
+    for filename in sys.argv[1:]:
+        path = Path(filename)
+        if path.resolve(strict=True) != path: raise RuntimeError('Unsafe database path')
+        db = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=5)
+        handles.append(db)
+        db.execute('PRAGMA query_only=ON')
+        db.execute('SELECT count(*) FROM sqlite_schema').fetchall()
+    print('ready', flush=True)
+    sys.stdin.buffer.read(1)
+finally:
+    for db in handles: db.close()
+"""
+
+
+def preflight(dest):
+    db = Path('/var/lib/scalp-radar/database')
+    args = ['/usr/bin/python3','-I','-S','-c',LEASE,str(db/'signals.sqlite3'),str(db/'market.sqlite3')]
+    with subprocess.Popen(args,user='scalpradar',group='scalpradar',extra_groups=[],
+                          env={},cwd='/',stdin=subprocess.PIPE,stdout=subprocess.PIPE) as lease:
+        try:
+            require(lease.stdout.readline(16).rstrip(b'\r\n')==b'ready','Cannot open SQLite read lease')
+            sandbox(dest,str(dest/'.venv/bin/python'),'-m','scanner.vps','--preflight',reader=True)
+            require(lease.poll() is None,'SQLite lease ended during preflight')
+        finally:
+            lease.stdin.close()
+            try:
+                lease.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                lease.kill()
+                lease.wait()
+        require(lease.returncode==0,'SQLite lease cleanup failed')
+
+
 def compatibility(path):
     h = hashlib.sha256()
     for filename in COMPAT:
@@ -104,7 +145,7 @@ def stage(sha):
         # Separate build user has no access to scanner state. Freeze before read-only preflight.
         command('chown','-hR','root:root','--',str(dest))
         command('chmod','-R','go-w','--',str(dest))
-        sandbox(dest,python,'-m','scanner.vps','--preflight',reader=True)
+        preflight(dest)
     except BaseException:
         shutil.rmtree(dest)
         raise
@@ -218,7 +259,7 @@ def main(mode):
                 shutil.rmtree(p)
         if previous and previous.name==sha:
             dest = previous
-            sandbox(dest,str(dest/'.venv/bin/python'),'-m','scanner.vps','--preflight',reader=True)
+            preflight(dest)
         else:
             dest = stage(sha)
         require(compatibility(dest)==(ETC/'compat.sha256').read_text().strip(),'Rollback boundary crossed')
