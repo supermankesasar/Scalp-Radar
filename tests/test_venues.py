@@ -99,6 +99,44 @@ class Venues(unittest.TestCase):
                 self.assertEqual(conn.execute('SELECT count(*) FROM market_observations').fetchone()[0],2)
                 self.assertLess(2*archive.page_limit*conn.execute('PRAGMA page_size').fetchone()[0],2_000_000_000)
 
+    def test_vps_previews_share_feed_and_never_persist(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/'signals.sqlite3'
+            db.touch()
+            hist=ScreeningHistory(db,threading.RLock())
+            archive=MarketArchive(db.with_name('market.sqlite3'),threading.RLock(),max_bytes=MARKET_LIMIT)
+            config=m.old.configuration(m.old.CONFIG)
+            config['paper'].update(main=dict(futures='V1',spot='S1'),experimental=[])
+            live=Live(hist,archive,config)
+            now=NOW//60000*60000+8000
+            live.cut=now-1
+            feed=Feed('Gate','futures',{'BTCUSDT':('BTC_USDT',.1)},archive)
+            live.attach('futures',feed,None)
+            feed.quotes['BTCUSDT']=(100,now)
+            feed.live['BTCUSDT']=now-8001
+            def analyze(market,s,t,codes,q):
+                self.assertEqual(codes,['V1','V2','A','B','C','D'])
+                return {k:dict(symbol=s,market=market,native='BTC_USDT',venue='Gate',code=k,quoteAt=t,
+                               livePrice=100,state='LONG' if k in ('V1','C') else 'WAIT',score=80,
+                               reason='fixture',zone=[99,101],tp=3,sl=1.5,horizon=60) for k in codes},{}
+            with patch.object(live,'analyze',side_effect=analyze) as call, \
+                 patch('scanner.forward.time.time',return_value=now/1000):
+                live.tick('futures',now)
+                live.tick('futures',now)
+            self.assertEqual(call.call_count,1)
+            b=live.dashboard('experimental',now)
+            self.assertEqual(len(b['boards']),8)
+            self.assertEqual([len(v['signals']) for v in b['boards']],[1,0,0,0,1,0,0,0])
+            self.assertEqual(b['boards'][3]['profile'],'NO_PROFILE')
+            self.assertEqual(len(b['navDeadlines']['experimental']),2)
+            self.assertEqual(len(live.events),2)
+            self.assertFalse(any(v['signals'] for v in live.dashboard('experimental',now+10001)['boards']))
+            with hist.db() as con:
+                self.assertEqual([x[0] for x in con.execute('SELECT version FROM paper_events')],[live.formulas['V1']['id']])
+                self.assertEqual(con.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],0)
+            live.attach('futures',None,'test')
+            self.assertFalse(any(v['signals'] for v in live.dashboard('experimental',now)['boards']))
+
     def test_admin(self):
         with patch.dict(os.environ,SCANNER_ADMIN_USER='owner'):
             headers=Message()

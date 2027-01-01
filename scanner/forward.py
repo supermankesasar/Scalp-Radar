@@ -135,6 +135,7 @@ def gross(e):
     return None
 
 class Paper:
+    ephemeral=False  # VPS comparisons share main computation but never enter the research ledger.
     def __init__(self,history,archive,stream,home=False,config=None):
         root=m.old.configuration() if config is None else config
         policy=root['paper']
@@ -274,7 +275,7 @@ class Paper:
             symbols=sorted(feed.symbols-m.GOLD)
             quotes=dict(feed.quotes)
         codes=[k for k in dict.fromkeys(self.codes+[self.main[market]])
-               if self.formulas[k]['market']==market and (spot or asof<self.cut or k==self.main[market])]
+               if self.formulas[k]['market']==market and (self.ephemeral or spot or asof<self.cut or k==self.main[market])]
         # Non-main alerts issued before cutoff still receive invalidation updates.
         active={} if spot else copy.deepcopy(self.events)
         for e in active.values():
@@ -285,6 +286,13 @@ class Paper:
         selected={k:[] for k in codes}
         pending={};inputs={}
         for s in symbols:
+            if self.ephemeral and not feed.fresh(s,asof):
+                price,t=quotes.get(s,(None,0))
+                pending[s]={k:dict(code=k,symbol=s,state='WAIT',reason='Menunggu candle WS dan kuotasi baru',
+                            incomplete=True,venue=feed.venue,native=feed.native[s],market=market,
+                            livePrice=price,quoteAt=t,observedAt=asof) for k in codes}
+                inputs[s]={}
+                continue
             pending[s],inputs[s]=self.analyze(market,s,asof,codes,quotes.get(s,(None,0)))
             if not spot:
                 main=pending[s][self.main[market]]
@@ -327,7 +335,7 @@ class Paper:
             for k,r in rows.items():
                 f=self.formulas[k];key=(f['id'],s)
                 e=active.get(key)
-                authorized=spot or k==self.main[market] or testing
+                authorized=self.ephemeral or spot or k==self.main[market] or testing
                 age=now-r['quoteAt']
                 reason=None
                 if not authorized and not e:reason='Eksperimen selesai'
@@ -387,6 +395,11 @@ class Paper:
                     watches[key]=watch(r,f,now)
                     changes.append(watches[key])
                 selected[k].append(r)
+        if self.ephemeral:
+            # Keep non-main episode locks only in memory, including after invalidation.
+            main=self.main[market]
+            changes=[e for e in changes if e.get('code')==main]
+            ended=[e for e in ended if e.get('code')==main]
         for e in ended:
             e.update(grossPct=gross(e),netPct=None,cost='UNKNOWN')
         record=testing
@@ -453,7 +466,7 @@ class Paper:
                 s=r['symbol']
                 with feed.lock:
                     quote=feed.quotes.get(s,(None,0))[1]
-                if not 0<=now-quote<10000:continue
+                if not 0<=now-quote<10000 or (self.ephemeral and not feed.fresh(s,now)):continue
                 until=min(snap['decision']+75000,quote+10000)
                 e=r.get('episode')
                 if e:
@@ -463,8 +476,8 @@ class Paper:
                 elif market!='spot' or r['state']!='BELI':continue
                 if now<until:active[s]=until
             if code==self.main[market]:tabs[market].extend(active.values())
-            if code in self.codes and (market=='spot' or now<self.cut):
-                tabs['experimental'].extend(min(t,self.cut) if market=='futures' else t for t in active.values())
+            if code in self.codes and (self.ephemeral or market=='spot' or now<self.cut):
+                tabs['experimental'].extend(min(t,self.cut) if market=='futures' and not self.ephemeral else t for t in active.values())
         return tabs
 
     def dashboard(self,preset,now):
@@ -474,7 +487,7 @@ class Paper:
             f=self.formulas[k]
             snap=self.views.get(k,{})
             rows=snap.get('rows',[])
-            closed=preset=='experimental' and f['market']=='futures' and now>=self.cut
+            closed=not self.ephemeral and preset=='experimental' and f['market']=='futures' and now>=self.cut
             fresh=0<=now-snap.get('decision',0)<=90000
             valid=[];watching=[];tracking=[]
             for r in rows:
@@ -490,9 +503,9 @@ class Paper:
             item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),
                       scored=sum(x.get('score')!=None for x in rows),signals=valid,watch=watching,
                       tracking=tracking,history=[e for e in self.recent if e['version']==f['id'] and (not closed or e['experiment'])][:10])
-            if preset!='experimental' or f['market']=='spot':item['rows']=rows
+            if preset!='experimental' or (not self.ephemeral and f['market']=='spot'):item['rows']=rows
             items.append(item)
         return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
-                    until=self.cut,serverTime=now,metrics=self.metrics,errors=self.error,navDeadlines=self.nav_deadlines(now),
+                    until=None if self.ephemeral else self.cut,serverTime=now,metrics=self.metrics,errors=self.error,navDeadlines=self.nav_deadlines(now),
                     spotStatus=dict(online=self.spot.online,recovered=self.spot.recovered,error=self.spot.error),
                     active=len(self.events),watching=len(self.watches))

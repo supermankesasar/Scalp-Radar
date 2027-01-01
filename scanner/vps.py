@@ -69,17 +69,21 @@ def preflight():
 
 
 class Live(Paper):
+    ephemeral = True
+
     def __init__(self, history, archive, config):
         self.config = config
         self.guard = threading.RLock()
         self.errors = {}
         super().__init__(history,archive,StreamEngine(),home=True,config=config)
         self.streams.clear()
+        self.codes = list(self.formulas)
 
     def attach(self,market,feed,error):
         with self.guard:
-            code = self.main[market]
-            self.views.pop(code,None)
+            for code in self.codes:
+                if self.formulas[code]['market']==market:
+                    self.views.pop(code,None)
             self.last.pop(market,None)
             self.errors[market] = error
             self.streams.pop(market,None)
@@ -150,7 +154,24 @@ class Live(Paper):
     def dashboard(self,preset,now):
         with self.guard:
             board = super().dashboard(preset,now)
-            if preset not in MARKETS:
+            if preset=='experimental':
+                for item in board['boards']:
+                    f=item['formula']
+                    market=f['market']
+                    feed=self.streams.get(market)
+                    venue=feed.venue if feed else 'OFFLINE'
+                    item['formula']=dict(f,venue=venue)
+                    item['history']=[]
+                    rows=self.views.get(f['code'],{}).get('rows',[])
+                    item['scored']=sum(r.get('score') is not None and not r.get('incomplete') for r in rows)
+                    item['fresh']=bool(feed and not self.errors.get(market) and item['fresh']
+                                       and now-item['at']<75000)
+                    if venue in ('OKX','Gate') and f['code'] in ('B','D'):
+                        item.update(profile='NO_PROFILE',reason='Jumlah transaksi tidak tersedia' if f['code']=='B'
+                                    else 'Arus taker tidak tersedia',fresh=False)
+                    for key in ('signals','watch'):
+                        item[key]=[r for r in item[key] if item['fresh'] and r.get('venue')==venue
+                                   and feed.fresh(r['symbol'],now)]
                 return board
             item = board['boards'][0]
             feed = self.streams.get(preset)
@@ -166,7 +187,7 @@ class Live(Paper):
                     tickers = dict(feed.tickers)
                 def live(r):
                     price,stamp = quotes.get(r['symbol'],(None,0))
-                    fresh = 0 <= now-stamp <= 10000
+                    fresh = 0 <= now-stamp <= 10000 and (r['state'] not in ('LONG','SHORT','BELI') or feed.fresh(r['symbol'],now))
                     row = dict(r,livePrice=price if fresh else None,quoteAt=stamp,**tickers.get(r['symbol'],{}))
                     if not fresh or not item['fresh']:
                         row.update(state='WAIT',reason='Menunggu data segar')
@@ -240,7 +261,7 @@ def handler(app,live):
                 return self.reply(200 if data['ok'] else 503,data)
             if path == '/api/admin' and admin_allowed(self.headers):
                 return self.reply(200,admin(live))
-            if path == '/api/scan' and query.get('preset','futures') in MARKETS:
+            if path == '/api/scan' and query.get('preset','futures') in (*MARKETS,'experimental'):
                 return self.reply(200,live.dashboard(query.get('preset','futures'),ms()))
             if path == '/api/usdt':
                 data = app.usdt_tracker()
@@ -254,7 +275,7 @@ def handler(app,live):
                             changePct=100*(price/points[0][1]-1) if len(points)>1 else None,points=points,
                             status='FRESH' if 0<=ms()-t<=10000 else 'STALE')
                 return self.reply(200,data)
-            if path == '/api/paper/inspect' and query.get('code') in live.main.values():
+            if path == '/api/paper/inspect' and query.get('code') in live.codes:
                 with live.guard:
                     data = live.inspect(query['code'],query.get('symbol'))
                 return self.reply(200,data)

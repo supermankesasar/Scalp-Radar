@@ -540,14 +540,14 @@ function paperSection(parent,title,rows,render,open=false){
 function paperBoard(parent,b,main=false){
  const f=b.formula;
  const node=el('details',undefined,'paper-section board');node.id='board-'+f.code;node.open=main;
- node.append(el('summary',f.code+'  /  '+f.name+'  ·  '+(f.venue||'')+' · '+b.scored+'/'+b.total+'  ·  '+(b.closed?'Ditutup':!b.fresh?'Menunggu data':b.signals.length+' sinyal')));
+ node.append(el('summary',f.code+'  /  '+f.name+'  ·  '+(f.venue||'')+' · '+b.scored+'/'+b.total+'  ·  '+(b.closed?'Ditutup':b.profile==='NO_PROFILE'?'NO_PROFILE':!b.fresh?'Menunggu data':b.signals.length+' sinyal')));
  node.append(el('p',f.slots.map(k=>k.id+' '+k.weight).join('  ·  '),'tiny'),el('p',f.rule+'  ·  ≥'+f.threshold+'  ·  '+f.horizon+'m · '+(b.at?tm(b.at)+' WIB':'—')+' · '+f.id,'tiny'));
  const grid=el('div',undefined,'paper-grid');
  for(const row of b.signals.slice(0,3))grid.append(paperCard(row,false,true));
- if(!b.signals.length)grid.append(el('p','Belum ada setup valid.','tiny'));
+ if(!b.signals.length)grid.append(el('p',b.profile==='NO_PROFILE'?'NO_PROFILE · '+b.reason:!b.fresh?'Menunggu data segar.':'Belum ada setup valid.','tiny'));
  node.append(el('strong','Top 3'),grid);
  paperSection(node,'Semua sinyal',b.signals,r=>paperCard(r,false,true));
- if(f.market==='spot'&&!main){
+ if(f.market==='spot'&&!main&&b.rows){
   const watch=el('details',undefined,'paper-section');watch.id='spot-list-'+f.code;
   watch.append(el('summary','Analisis BELI / WAIT · '+b.total));
   const rows=el('div',undefined,'paper-grid');
