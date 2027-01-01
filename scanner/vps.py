@@ -157,6 +157,7 @@ class Live(Paper):
             status = self.status(preset,now)
             board.update(provider=status,errors=status['error'],total=item['total'],successful=status['readySymbols'])
             item['formula'] = dict(item['formula'],venue=status['venue'] or 'OFFLINE')
+            item['history'] = [e for e in item['history'] if e['plan'].get('venue')==status['venue'] and e['plan'].get('native')]
             if not status['readySymbols']:
                 item.update(fresh=False,signals=[],watch=[])
             if feed:
@@ -255,7 +256,8 @@ def handler(app,live):
                 return self.reply(200,data)
             if path == '/api/paper/inspect' and query.get('code') in live.main.values():
                 with live.guard:
-                    return self.reply(200,live.inspect(query['code'],query.get('symbol')))
+                    data = live.inspect(query['code'],query.get('symbol'))
+                return self.reply(200,data)
             if path == '/api/snapshot':
                 try:
                     return self.reply(200,live.snapshot(app,query.get('symbol'),query.get('venue')))

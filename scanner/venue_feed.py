@@ -35,7 +35,6 @@ class Feed(StreamEngine):
         self.btc = deque(maxlen=100)
         self.evaluated = 0
         self.live = {}
-        self.first = {}
         self.started = ms()
         self.last_quote = self.last_bar = self.closed = self.updates = 0
         self.online = self.recovered = 0
@@ -76,7 +75,6 @@ class Feed(StreamEngine):
             origins = self.candle_origins.setdefault(key,{})
             if ws and tf == '1m' and -2000 <= received-end <= 15000 and end > self.live.get(s,0):
                 self.live[s] = end
-                self.first.setdefault(s,end)
                 self.last_bar = received
                 self.closed += 1
             if end in bars:
@@ -101,7 +99,7 @@ class Feed(StreamEngine):
         async with websockets.connect(url,proxy=None,open_timeout=10,close_timeout=2,max_queue=64) as stream:
             for sub in requests:
                 await stream.send(json.dumps(sub))
-                await asyncio.sleep(.04)
+                await asyncio.sleep(.11)
             self.online += 1
             try:
                 while True:
@@ -133,6 +131,8 @@ class Feed(StreamEngine):
                     if all(t in bars for t in range(end-(n-1)*TF[tf],end+1,TF[tf])):
                         continue
                     k = (s,tf)
+                    if k in tried and now-self.live.get(s,0)>120000:
+                        continue  # never substitute REST polling for a missing stream
                     prev,attempts = tried.get(k,(0,0))
                     if attempts >= 2 and end == prev:
                         continue

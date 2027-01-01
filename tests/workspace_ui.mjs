@@ -107,3 +107,23 @@ run('inspection.event=mtfFixture;renderScore(state.rows[0])');
 assert.equal(nodes.scoreBreakdown.children.at(-1).children[0].children[1].textContent,'85 / 100');
 assert.match(html,/\.mtf-factors/);
 console.log('OK: MTF independent timeframe average, event/direction binding, missing/invalid evidence, detailed points and legacy fallback');
+
+vm.runInContext(js.slice(js.indexOf('function paperRows('),js.indexOf('function paperHistory(')),sandbox);
+const pending={symbol:'BTCUSDT',id:'paper',state:'WAIT_ENTRY',decision:now-3000,next:now+30000,
+ plan:{state:'LONG',zone:[99,101],reference:100,score:80,tp:3,sl:1.5}};
+const board={fresh:true,formula:{venue:'Gate'},rows:[
+ {symbol:'BTCUSDT',livePrice:100,quoteAt:now,episode:pending},
+ {symbol:'ETHUSDT',livePrice:20,quoteAt:now,state:'PANTAU'}],signals:[pending],history:[]};
+const map=()=>sandbox.paperRows(board,now);
+assert.equal(map()[0].categories[0],'POTENSI_NAIK');
+assert.equal(map()[0].exchange,'GATE');
+assert.equal(map()[1].journeys.length,0);
+assert.equal(map()[1].categories.length,0);
+board.rows[0].livePrice=103;
+assert.equal(map()[0].categories.length,0);
+board.history=[{...pending,state:'AMBIGUOUS',entry:100,endedAt:now}];
+assert.equal(map()[0].categories.length,0);
+board.history[0].state='TP_FIRST';board.history[0].tpPrice=103;
+assert.equal(map()[0].categories[0],'SUDAH_NAIK');
+assert.doesNotMatch(html,/\.paper #signalResults \.tablewrap/);
+console.log('OK: paper entry, watch, venue, drift and real reached categories');

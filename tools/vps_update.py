@@ -17,7 +17,7 @@ REPO = 'supermankesasar/Scalp-Radar'
 API = 'https://api.github.com/repos/'+REPO
 JOBS = {'test (ubuntu-latest)','test (windows-latest)'}
 COMPAT = ('signals.py','market_archive.py','scanner/screening_history.py','scanner/forward.py',
-          'scanner/vps.py','scanner/momentum.py','formulas.json','tools/start_fresh.py')
+          'scanner/vps.py','scanner/momentum.py','scanner/episodes.py','formulas.json','tools/start_fresh.py')
 ENV = ('SCANNER_FORMULAS=/etc/scalp-radar/formulas.json',
        'SCANNER_DB=/var/lib/scalp-radar/database/signals.sqlite3')
 
@@ -65,6 +65,7 @@ def sandbox(path,*args,reader=False):
         flags += ['-p','PrivateNetwork=yes']
         env.extend(ENV)
     else:
+        env += ['SCANNER_DB=/tmp/fixture.sqlite3','SCANNER_ALLOW_NEW_DB=1']
         flags += ['-p','ReadWritePaths='+str(path),'-p','InaccessiblePaths=/var/lib/scalp-radar /etc/scalp-radar']
     return command('systemd-run','--quiet','--wait','--pipe','--collect',*flags,
                    '/usr/bin/env','-i',*env,*args,timeout=320)
@@ -84,6 +85,7 @@ def stage(sha):
     require(shutil.disk_usage(BASE).free > 4*1024**3,'Less than 4 GiB free')
     require(not dest.exists() and not dest.is_symlink(),'Release already exists')
     dest.mkdir()
+    dest.chmod(0o755)
     shutil.chown(dest,user='scalpbuild')
     try:
         sandbox(dest,'git','init','-q')
@@ -101,6 +103,7 @@ def stage(sha):
         require(compatibility(dest)==(ETC/'compat.sha256').read_text().strip(),'Content changed')
         # Separate build user has no access to scanner state. Freeze before read-only preflight.
         command('chown','-hR','root:root','--',str(dest))
+        command('chmod','-R','go-w','--',str(dest))
         sandbox(dest,python,'-m','scanner.vps','--preflight',reader=True)
     except BaseException:
         shutil.rmtree(dest)

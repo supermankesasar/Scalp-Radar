@@ -1406,7 +1406,11 @@ async function refreshUsdt(){
   }catch{}
   for(const key of ['IDR','USD','BTC']){
    const feed=markets?.[key], section=$('usdt'+key), status=section.querySelector('small');
-   if(!feed){status.textContent='Offline · dashboard tidak terhubung';status.className='down';continue}
+   if(!feed){
+    status.textContent='Offline · sumber tidak tersedia';status.className='down';
+    section.querySelector('strong').textContent='—';section.querySelector('b').textContent='';
+    section.querySelector('polyline').setAttribute('points','');continue
+   }
    const points=feed.points, prices=points.map(p=>p[1]);
    const delta=feed.changePct, start=points[0]?.[0], span=feed.at-start;
    section.querySelector('strong').textContent=key==='IDR'?feed.price?.toLocaleString('id-ID')??'—':nm(feed.price,key==='BTC'?2:5);
