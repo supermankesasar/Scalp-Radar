@@ -14,10 +14,13 @@ SCANNER_FILES = {
     'scanner/radar_r11.py', 'scanner/radar_r111.py', 'scanner/research_history.py',
     'scanner/research_r10.py', 'scanner/runtime_r10.py', 'scanner/stream_research.py',
 }
-CURRENT_FILES = NAMES | SCANNER_FILES | {
+PREVIOUS_FILES = NAMES | SCANNER_FILES | {
     'database_location.py', 'export_source.py', 'scan_math.py', 'formulas.json',
     'filters/registry.py',
 }
+CURRENT_FILES = PREVIOUS_FILES | {'scanner/momentum.py','scanner/forward.py','scanner/episodes.py',
+    'scanner/screening_history.py','market_archive.py','tools/start_fresh.py','tools/bootstrap.ps1',
+    'START-HOME.bat','sw.js','tools/paper_export.py'}
 WEB={'index.html','ui.js'}
 WEB_LOCK=threading.RLock()
 _scripts={}
@@ -73,7 +76,7 @@ def save(p,data):
 def valid(meta):
     check(type(meta['build']) is int and meta['build']>0,'Invalid build')
     files = set(meta['files'])
-    check(files in (NAMES, CURRENT_FILES) and set(meta['base']) <= files, 'File list mismatch')
+    check(files in (NAMES, PREVIOUS_FILES, CURRENT_FILES) and set(meta['base']) <= files, 'File list mismatch')
     for h in [*meta['files'].values(),*meta['base'].values()]:
         check(re.fullmatch('[a-f0-9]{64}',h),'Malformed hash')
 def target(folder, name):

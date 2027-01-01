@@ -531,7 +531,26 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 @media(max-width:600px){.primary-market-nav{grid-template-columns:repeat(5,auto);gap:1px;padding:2px}.primary-market-nav button{padding:10px 1px;min-width:0}.primary-market-nav strong{font-size:clamp(10px,2.95vw,13px)}.primary-market-nav small{display:none}}
 @media(min-width:921px){.primary-market-nav{width:min(620px,51vw);grid-template-columns:1fr .85fr 1.35fr .8fr 1fr}}
 </style>
-</head>
+<style>
+.paper-only {display:none}
+.paper .paper-only {display:block}
+.paper #signalResults .tablewrap,.paper #signalResults .tools>:not(#search),.paper .hybrid-categories,.paper #historyPanel,.paper #experimentalPanel>div:not(#paperBoards),.paper #spotPanel>:not(.paper-only),.paper.testing .hybrid-pulse,.paper #scoreBreakdown,.paper #eventSummary{display:none!important}
+.paper #experimentalPanel{display:block;padding:14px}
+.paper #search{flex:1;width:100%;min-width:0}
+.paper-card{display:grid;gap:5px;padding:12px;width:100%;border:1px solid var(--stroke);background:var(--surface);color:var(--text);font:inherit;font-size:12px;text-align:left;border-radius:9px;overflow-wrap:anywhere}
+button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;background:var(--soft)}
+.paper-line{display:flex;justify-content:space-between;gap:6px;font-size:13px}
+.paper-line .flat{color:var(--yellow)}
+.paper-section{min-width:0;border-top:1px solid var(--stroke);padding:8px 2px}
+.paper-section>summary{padding:8px;color:var(--text);cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+.paper-section.board{margin:8px 0;background:var(--soft);padding:10px;border-radius:10px}
+.paper-section p,#paperDetail p{line-height:1.6;margin:8px 0}
+.paper-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:8px;margin:10px 0}
+.paper-extreme{color:var(--yellow);border-left:3px solid currentColor;padding-left:8px;font-weight:700}
+#paperDetail,#paperHistory,#paperList{margin:8px 0}
+#paperSpotList,#paperList{max-height:60vh;overflow:auto}
+#paperSpotSearch{width:100%;padding:10px}
+</style></head>
 <body>
 <main>
 <header>
@@ -565,6 +584,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
  </div>
 </section>
 <section id="experimentalPanel" hidden aria-labelledby="experimentalTitle">
+ <div class="paper-only" id="paperBoards"></div>
  <div class="formula-identity">
   <h2 id="experimentalTitle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h9m4 0h3M4 12h3m4 0h9M4 19h9m4 0h3"/><circle cx="15" cy="5" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="19" r="2"/></svg>Formula uji</h2>
   <strong id="formulaName">—</strong><span id="formulaVersion"></span>
@@ -609,7 +629,8 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 <section id="signalResults" aria-labelledby="signalResultsTitle" class="signal-results">
  <div class="headline results-heading"><h2 id="signalResultsTitle" class="section-title">Semua sinyal</h2><span id="countNote" class="tiny">Menunggu hasil scanner.</span></div>
  <div class="freshness-line"><span id="freshnessSummary" class="tiny">Menunggu status sinyal</span><span class="tiny" title="Fresh berarti data memenuhi batas usia/quote/gerak, bukan sinyal pasti profit">Skor bukan probabilitas</span></div><div class="tools"><button class="ghost active" id="allBtn" aria-pressed="true" aria-controls="signalResults">Semua sinyal</button><input id="search" aria-label="Cari pair" placeholder="Cari pair"><select id="sort" aria-label="Urutkan"><option value="change">Perubahan dari sinyal</option><option value="pct60m">Gerak 1 jam</option><option value="pct15m">Gerak 15 menit</option><option value="score" selected>Skor sinyal</option><option value="newest">Sinyal terbaru</option></select><select id="freshFilter" aria-label="Status freshness"><option value="ALL">Semua status</option><option value="FRESH">Fresh</option><option value="LATE">Tertinggal</option><option value="STALE">Data usang</option><option value="HISTORICAL">Historis</option><option value="NO_EVENT">Tanpa event</option></select><div class="grow"></div><select id="mode" aria-label="Cakupan scanner"><option value="all" selected>ALL PAIRS</option><option value="liquid">LIQUID</option><option value="top80">TOP 80</option></select><select id="turnover" aria-label="Minimum volume untuk mode Liquid" hidden><option value="10000000">Min $10M / 24h</option><option value="30000000" selected>Min $30M / 24h</option><option value="100000000">Min $100M / 24h</option></select><select id="minDisplay" aria-label="Filter volume hasil yang ditampilkan"><option value="0" selected>Semua volume</option><option value="10000000">Min $10M</option><option value="30000000">Min $30M</option><option value="100000000">Min $100M</option></select></div>
- <div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
+ <div id="paperList" class="paper-only"></div><div id="paperHistory" class="paper-only"></div>
+<div class="tablewrap"><div class="table-scroll"><table><thead><tr><th>Coin</th><th>Sinyal</th><th title="Perubahan harga terakhir dari harga acuan">Gerak terakhir</th><th title="Puncak perubahan searah dari close 5m setelah acuan; tidak termasuk quote live">Puncak close 5m</th><th>15m</th><th>1H</th><th>24H</th><th>Volume 5m</th><th>OI 15m</th><th>EMA 1H/4H</th><th>Skor</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="12" class="empty">Menunggu hasil scanner…</td></tr></tbody></table></div><div class="count-line"><span>Pantauan, bukan perintah entry · waktu WIB · candle 5m tertutup</span></div></div>
 
 
 </section>
@@ -638,7 +659,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
   <section id="zonePanel" hidden aria-label="Support dan resistance"></section>
   <div class="analysis"><h3 id="statusDetail">—</h3><ul id="reasons"></ul><p id="issues" class="risk"></p></div>
  </div>
- </div><div id="eventSummary" hidden></div><div id="largeTradeInspector" hidden></div><div id="scoreBreakdown" hidden></div><details id="technicalPanel" class="panel technical-panel" hidden><summary>Indikator teknikal</summary>
+ </div><div class="paper-only" id="paperDetail"></div><div id="eventSummary" hidden></div><div id="largeTradeInspector" hidden></div><div id="scoreBreakdown" hidden></div><details id="technicalPanel" class="panel technical-panel" hidden><summary>Indikator teknikal</summary>
   <div class="section-title" id="flowHeading">Arus transaksi</div>
   <div id="flowCard" class="flow-card"></div>
   <div class="section-title">Indikator teknikal</div>
@@ -654,6 +675,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
 <details class="footer"><summary>Read-only · Skor heuristik, bukan probabilitas · Metodologi &amp; batasan</summary><div class="footer-copy" id="methodNote"><b>Fase 1 · Read-only Binance USDⓈ-M.</b> Kategori <b>Sudah Naik/Turun</b> muncul setelah sinyal Potensi tercatat dan penutupan candle 5m berikutnya mencapai target. Top 10 Potensi gabungan tampil; sinyal yang tergeser tetap dipantau hingga outcome/timeout. Status Sudah tampil 6 jam lalu tersimpan di arsip 30 hari. Koin dapat muncul di beberapa kategori. Kolom sejak sinyal menunjukkan perubahan harga bertanda (+ naik / − turun). Highlight pergerakan tinggi menggunakan data harga, bukan prediksi keberhasilan. Skor masih heuristik, belum backtest, bukan rekomendasi membuka posisi. Riwayat disimpan di server; akses HP publik membutuhkan deployment HTTPS dan penyimpanan persisten. Open Interest tidak membuktikan arah posisi individu.</div></details>
 </div>
 <section id="spotPanel" class="market-page" hidden aria-labelledby="spotTitle">
+<div class="paper-only"><h2>Spot · Swing</h2><div id="paperSpot"></div><input id="paperSpotSearch" type="search" aria-label="Cari pair Spot" placeholder="Cari pair Spot"><div id="paperSpotList" class="paper-grid"></div></div>
 <div class="market-page-heading"><div><span class="market-kicker">BINANCE SPOT · READ ONLY</span><h2 id="spotTitle">Spot radar</h2><p class="tiny">Feed Spot yang sudah dikumpulkan R12. Terpisah dari sinyal Futures.</p></div><button class="pill-btn" id="spotRefresh" type="button">Refresh data</button></div>
 <div class="market-info"><b>Mesin sinyal Spot belum aktif.</b> Skor MTF Spot (15m / 1H / 4H) menunggu mesin sinyal Spot sendiri. Data di bawah adalah cakupan feed dan candle tertutup, bukan rekomendasi beli/jual atau hasil prediksi.</div>
 <div class="market-metrics" id="spotMetrics">
@@ -710,7 +732,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
   by('spotStatus').textContent=spotError?'Endpoint R12 tidak dapat diakses. Coba refresh.':!spot?'Menunggu data.':!enabled?'Feed Spot belum aktif.':selected.length+'/'+rows.length+' pair · snapshot '+time(receivedAt)+' WIB'+(spot.online===0?' · WS terputus':'');
  }
  async function pollSpot(){
-  if(view!=='spot'||spotBusy)return;
+  if(view!=='spot'||spotBusy||document.body.classList.contains('paper'))return;
   spotBusy=true;by('spotRefresh').disabled=true;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),7000);
   try{const res=await fetch('/api/radar/r12',{cache:'no-store',signal:ctl.signal});if(!res.ok)throw Error('HTTP '+res.status);const data=await res.json();spot=data.enabled===false?{enabled:false}:(data.spot||{enabled:false});receivedAt=Date.now();spotError=false;}
   catch(e){spot=null;spotError=true;}
@@ -721,15 +743,16 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.primary-market-nav{width:min(
   if(next!==view&&(view==='futures'||view==='experimental')){const close=by('closeDetail');if(close&&!close.hidden)close.click();}
   view=next;
   for(const [key,id] of Object.entries(views))by(id).hidden=key!==view;
-  if(view==='experimental')by('scalpingPanel').hidden=false;
+  const paper=document.body.classList.contains('paper');
+  if(view==='experimental'&&!paper)by('scalpingPanel').hidden=false;
   document.body.classList.toggle('testing',view==='experimental');
   document.body.classList.toggle('view-data',view==='data');
-  selectDashboard(view==='experimental'?'experimental':'futures');
+  selectDashboard(view==='spot'&&paper?'spot':view==='experimental'?'experimental':'futures');
   for(const b of document.querySelectorAll('[data-market-view]'))b.setAttribute('aria-pressed',String(b.dataset.marketView===view));
   by('refresh').hidden=view!=='futures'&&view!=='experimental';
   if(hash)history.replaceState(null,'','#'+view);
   if(scroll)window.scrollTo({top:0,behavior:'instant'});
-  if(view==='spot'){renderSpot();pollSpot();}
+  if(view==='spot'&&!paper){renderSpot();pollSpot();}
   if(view==='data')loadEntryData();
  }
  document.querySelectorAll('[data-market-view]').forEach(b=>b.addEventListener('click',()=>select(b.dataset.marketView)));

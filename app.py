@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
+PAPER = None
 COMPACT = os.getenv('SCANNER_COMPACT', '0') == '1'
 OVERNIGHT = COMPACT or os.getenv('SCANNER_OVERNIGHT', '0') == '1'
 USE_STREAM = COMPACT or os.getenv('SCANNER_WEBSOCKET', '0') == '1'
@@ -395,6 +396,9 @@ def scanner_exchange():
     try:
         exchange = request_market('/fapi/v1/exchangeInfo',{},ttl=3600)
         allowed = signal_symbols(exchange)
+        if PAPER is not None:
+            from scanner.momentum import GOLD
+            allowed-=GOLD
         if not allowed:
             raise ValueError("No confirmed crypto or XAUUSDT perpetuals")
         LAST_COIN_EXCHANGE = dict(symbols=[s for s in exchange["symbols"] if s["symbol"] in allowed])
@@ -951,6 +955,8 @@ def schedule_scan(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False,
 
 
 def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, *, preset='futures'):
+    if PAPER is not None and preset in ('futures','experimental','spot'):
+        return PAPER.dashboard(preset,int(time.time()*1000))
     if preset not in ('futures', 'experimental'):
         raise ValueError('Unknown dashboard preset')
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)
@@ -1117,7 +1123,9 @@ class Handler(BaseHTTPRequestHandler):
         route = urlparse(self.path)
         if route.path in ('/', '/index.html'):
             from office_release import web_file
-            self._reply(200, web_file(ROOT,'index.html'), 'text/html; charset=utf-8')
+            page=web_file(ROOT,'index.html')
+            if PAPER is not None:page=page.replace(b'<body>',b'<body class="paper">')
+            self._reply(200, page, 'text/html; charset=utf-8')
         elif route.path == '/manifest.webmanifest':
             self._reply(200, (ROOT/'manifest.webmanifest').read_bytes(), 'application/manifest+json')
         elif route.path == '/ui.js':
@@ -1230,6 +1238,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(204, b'', 'application/json')
             else:
                 self._reply(200, json.dumps(snapshot_data, allow_nan=False, separators=(',', ':')).encode(), 'application/json')
+        elif route.path == '/api/paper/inspect' and PAPER is not None:
+            args=parse_qs(route.query)
+            code=args.get('code',[''])[0]
+            if code not in PAPER.formulas:
+                self._reply(404,b'{}','application/json')
+            else:
+                payload=PAPER.inspect(code,args.get('symbol',[''])[0])
+                self._reply(200,json.dumps(payload,allow_nan=False).encode(),'application/json')
         elif route.path == '/api/scan':
             args = parse_qs(route.query)
             try:
@@ -1357,9 +1373,21 @@ def minute_research_loop():
                 if COMPACT:
                     ARCHIVE.capture(STREAM,now)
                     SCREEN_HISTORY.resolve(ARCHIVE,now)
-                refresh_experimental(now)
+                if PAPER is not None:
+                    PAPER.tick('futures',int(time.time()*1000))
+                    PAPER.error=None
+                    try:
+                        PAPER.tick('spot',int(time.time()*1000))
+                    except Exception as exc:
+                        PAPER.spot.error=str(exc)[:160]
+                else:
+                    refresh_experimental(now)
                 last_score = cutoff
             except Exception as exc:
+                if PAPER is not None:
+                    import traceback
+                    traceback.print_exc()
+                    PAPER.error=str(exc)[:160]
                 print('Compact storage:',str(exc)[:160],flush=True)
                 STREAM.stop.wait(5)
         STREAM.stop.wait(1)
@@ -1588,7 +1616,7 @@ def minute_seed_loop():
 
 
 def serve():
-    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT, RECOVERY_AUDIT
+    global RUNTIME, CPU_POOL, PUBLISHER, ADAPTIVE_DEPTH, PUBLISH_PORT, RECOVERY_AUDIT, PAPER
     DRAIN_REQUEST.clear();APP_STOP.clear()
     host = os.getenv('HOST', '127.0.0.1')
     port = int(os.getenv('PORT', '8765'))
@@ -1609,6 +1637,10 @@ def serve():
         return {k:SCAN_STATE.get(k) for k in ('running','progressAt','processed','total','startedAt','cacheSkipped','cacheSkippedSymbols','computed','reused','failed','phase','phaseMetrics')}
     if RUNTIME:
         threading.Thread(target=RUNTIME.watch,args=(scan_status,),daemon=True,name='r10-watchdog').start()
+    if COMPACT and os.getenv('SCANNER_PAPER') in ('office','home'):
+        from scanner.forward import Paper
+        PAPER=Paper(SCREEN_HISTORY,ARCHIVE,STREAM,os.getenv('SCANNER_PAPER')=='home')
+        worker('spot-native',PAPER.spot.run)
     if STREAM is not None:
         LOCAL_CACHE_READY.clear()
         started_ms=int(RUNTIME.started*1000) if RUNTIME else int(time.time()*1000)
