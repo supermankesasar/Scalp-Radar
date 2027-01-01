@@ -12,6 +12,16 @@ Trade count dan taker tidak diisi dari volume. V1 tetap memakai jendela 180/36/1
 
 Bar ditulis sekali dengan kind live:venue:market:tf, nama native, source_ts dan receipt. Timestamp exchange kosong jika memang tidak ada. Bar lama tidak diberi label ulang. Registry, cache, chart dan episode mengikuti venue masing-masing. Perubahan sumber membuat episode lama UNAVAILABLE saat diproses kembali. Tidak ada settlement silang. signals menyimpan konfigurasi dan state aktif serta penanda gap, tanpa ledger eksperimen. Anggaran market 2.000.000.000 byte mencakup cadangan rollback journal. Penyimpanan utama menggunakan kurang dari separuh batas. Aplikasi dibatasi 1.100 MiB, 150% CPU, builder 600 MiB, 75% CPU. Batas ini bukan hasil pengukuran VPS.
 
+### Konflik candle dan kesiapan V1
+
+[Gate WS Futures](https://www.gate.com/docs/developers/futures/ws/) menyatakan w=true menandai penutupan jendela dan flag itu bisa tidak dikirim. Bar WS tanpa konfirmasi tidak dipakai. Untuk konflik OHLCV, satu kunci venue/market/instrumen/TF/close dikarantina. Cek journalctl -u scalp-radar untuk QUARANTINE atau REPAIRED. Payload market_observations menyimpan evidence, versi, route, event bila tersedia dan receipt. Bar bernilai null selama konflik. Settlement menunggu bar yang sah atau berakhir MISSING sesuai batas waktu lama.
+
+Pemulihan memakai dua respons REST tertutup yang cocok dari venue yang sama. Konfirmasi terakhir paling cepat 20 detik setelah close dan 5 detik setelah bukti sebelumnya. Ini kebijakan lokal, bukan jaminan finalitas exchange. Tidak ada penulisan ulang keputusan lama. Jika belum pulih setelah percobaan terbatas, bar tetap tidak sah, jendela baru bisa siap setelah bar keluar dari lookback. Riwayat tanpa versi tetap terbaca.
+
+Jika REST_TIMEOUT muncul, hanya permintaan candle itu yang gagal. HTTP 403/451 tetap mengikuti kebijakan pemilihan venue. WS_IDLE menandai koneksi tanpa pesan. FEED_TIMEOUT mencatat waktu quote, final 1m dan keputusan terakhir. Setelah final pertama, Gate diberi waktu maksimal 135 detik antarfinal bila kuotasi masih masuk, agar satu penanda akhir yang hilang tidak langsung memutus satu pasar. Keputusan tetap memerlukan final WS menit yang tepat dan quote segar.
+
+Periksa readySymbols per pasar, counter closed dan quotes serta alasan WAIT pada /api/scan?preset=futures. Kesiapan V1 memerlukan input lengkap dan kuotasi segar. Harga terakhir yang berumur lebih dari 10 detik, final 1m yang terlambat, jendela yang berlubang, atau kontribusi aktivitas yang tidak dapat dihitung bisa menurunkan angka ini. Jumlah simbol siap tidak menyatakan jumlah sinyal.
+
 ## Instalasi pertama dari instalasi lama yang sedang berhenti
 
 1. Periksa systemctl cat scalp-radar, akun, folder data, ruang sisa dan backup seperti biasa. Pertahankan /opt/scalp-radar dan salinan unit lama untuk rollback bootstrap. Nonaktifkan **hanya** drop-in lama yang mengharuskan HTTP 200 Binance atau menimpa ExecStart, WorkingDirectory atau konfigurasi. ExecStartPre= di unit dasar tidak membatalkan override yang dibaca kemudian. Jangan menimpa konfigurasi lokal. Dua DB yang sudah ada harus valid dan dapat diakses scalpradar.

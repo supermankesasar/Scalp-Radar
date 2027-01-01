@@ -648,6 +648,22 @@ function renderPaper(st){
  $('showMoves').textContent='Gerak 5% · Kripto';
  $('move5Title').textContent='Gerak 5% · Kripto';
  $('scanCompact').textContent=st.errors?'Scanner terganggu · '+st.errors:exp?'Experimental · '+st.boards.length+' formula':b?(st.provider?.readySymbols??b.scored)+'/'+b.total+' siap · '+b.signals.length+' sinyal':'Tidak tersedia';
+ if(st.provider&&b?.rows){
+  let missingCount=0,conflicts=0;
+  for(const r of b.rows){
+   if(r.barConflict){
+    r.reason='Konflik candle '+r.barConflict.tf+' · '+tm(r.barConflict.close+1)+' WIB · menunggu konfirmasi REST';
+    conflicts++;
+   }else if(b.formula.code==='V1'&&['Gate','OKX'].includes(st.provider.venue)&&r.reason==='Input aktivitas tidak tersedia'){
+    r.reason='Jumlah transaksi tidak tersedia · kontribusi aktivitas V1 belum pasti';
+    missingCount++;
+   }
+  }
+  const expired=b.rows.filter(r=>!r.barConflict&&r.reason==='Quote kedaluwarsa').length;
+  if(expired)$('scanCompact').textContent+=' · '+expired+' quote usang';
+  if(missingCount)$('scanCompact').textContent+=' · '+missingCount+' menunggu jumlah transaksi';
+  if(conflicts)$('scanCompact').textContent+=' · '+conflicts+' konflik candle';
+ }
  $('scanCompactTime').textContent=b?.at?tm(b.at)+' WIB':'';
  $('live').textContent=st.provider?[st.provider.venue,st.provider.status].filter(Boolean).join(' · '):b?.fresh?'Paper · online':'Menunggu feed';
  $('dot').className='dot '+(b?.fresh?'':'busy');
@@ -681,6 +697,7 @@ function renderPaper(st){
   $('categoryNote').textContent='Potensi dari sinyal aktif · Sudah dari TP pertama yang tercatat';
   renderRows();
   $('engineNote').textContent=b.formula.code+' · '+b.formula.name+' · Paper saja. Skor bukan probabilitas.';
+  if(b.formula.code==='V1'&&['Gate','OKX'].includes(st.provider?.venue))$('engineNote').textContent+=' Jumlah transaksi tidak disediakan. V1 menunggu jika kontribusi aktivitas belum pasti.';
   $('methodNote').textContent='Harga entry memakai open candle penuh pertama di dalam zona. TP dan SL dihitung dari entry proksi. PANTAU tidak dihitung sebagai sinyal.';
   $('search').placeholder='Cari semua koin';
   paperList();syncInspector();

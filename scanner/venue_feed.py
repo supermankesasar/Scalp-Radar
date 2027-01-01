@@ -2,14 +2,24 @@
 import asyncio
 from collections import deque
 import json
+import logging
 import math
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import websockets
 
 from scanner.venues import Public, candle, order
 from stream_engine import StreamEngine, TF, close_at, ms
+
+log = logging.getLogger(__name__)
+REQUIRED = {'futures':{'1m','5m','15m'},'spot':{'1m','15m','1h','4h'}}
+
+
+def same(a,b):
+    return all((x is y) if x is None or y is None else math.isclose(float(x),float(y),rel_tol=1e-10)
+               for x,y in zip(a[:11],b[:11]))
+
 
 WINDOWS = {'futures':{'1m':180,'5m':36,'15m':12,'1h':220,'4h':220},
            'spot':{'1m':3,'15m':99,'1h':99,'4h':99}}
@@ -31,6 +41,9 @@ class Feed(StreamEngine):
         self.mult = {s:p[1] for s,p in pairs.items()}
         self.archive = archive
         self.pending = []
+        self.previous = {}
+        self.evidence = {}
+        self.blocked = set()
         self.tickers = {}
         self.btc = deque(maxlen=100)
         self.evaluated = 0
@@ -39,6 +52,96 @@ class Feed(StreamEngine):
         self.last_quote = self.last_bar = self.closed = self.updates = 0
         self.online = self.recovered = 0
         self.error = None
+
+    def restore(self):
+        """Check the seed against the last stored revision, including across reconnects."""
+        if self.archive is None:
+            return
+        with self.archive.read_db() as db:
+            for tf,n in self.frames.items():
+                end = close_at(ms(),TF[tf])
+                for name,t,at,payload in db.execute(
+                        'SELECT symbol,source_ts,received_at,payload FROM market_observations '
+                        'WHERE kind=? AND source_ts BETWEEN ? AND ?',
+                        (kind(self.venue,self.market,tf),end-(n-1)*TF[tf],end)):
+                    s = self.reverse.get(name)
+                    if s:
+                        self.previous[s,tf,t] = (at,payload)
+
+    def reconcile(self,s,tf,end,record):
+        """On disagreement withdraw this key until a second closed REST read agrees."""
+        key = s,tf,end
+        prior = self.previous.pop(key,None)
+        old = self.bars[s,tf].get(end)
+        if prior:
+            at,payload = prior
+            saved = json.loads(payload)
+            old = saved['bar']
+            if 'evidence' in saved:
+                self.evidence[key] = saved['evidence']
+            if old is not None:
+                if same(old,record['bar']):
+                    # Retain the original provenance if a discrepancy appears later.
+                    self.bars[s,tf][end] = old
+                    self.candle_origins[s,tf][end] = (saved['route'],saved['available'],at)
+                    self.exchange_closes.setdefault((s,tf),{})[end] = saved.get('event')
+                    return True
+                if key not in self.evidence:
+                    self.evidence[key] = [dict(saved,received=at)]
+            if old is None:
+                self.blocked.add(key)
+                self.conflict_status(s,record['received'])
+        if key not in self.blocked:
+            if old is None or same(old,record['bar']):
+                return False
+            if key not in self.evidence:
+                route,available,receipt = self.candle_origins[s,tf][end]
+                self.evidence[key] = [dict(bar=old,route=route,received=receipt,available=available,
+                    event=self.exchange_closes[s,tf].get(end),multiplier=self.mult[s])]
+            self.blocked.add(key)
+            self.bars[s,tf].pop(end,None)
+            self.candle_origins[s,tf].pop(end,None)
+            self.exchange_closes.get((s,tf),{}).pop(end,None)
+            self.conflict_status(s,record['received'])
+        evidence = self.evidence[key]
+        last = evidence[-1]
+        # No decision can use a repair before the confirming response was received.
+        rest = next((r for r in reversed(evidence) if r['route']=='REST'),None)
+        repaired = (record['route']=='REST' and rest is not None and
+                    record['received']>=max(end+20000,max(r['received'] for r in evidence)+5000)
+                    and same(rest['bar'],record['bar']))
+        if not repaired and record['route']==last['route'] and same(last['bar'],record['bar']):
+            return True
+        evidence.append(record)
+        status = 'REPAIRED' if repaired else 'QUARANTINE'
+        name = self.native[s]
+        log.warning('%s %s %s %s %s close=%s revision=%s observations=%s',
+                    status,self.venue,self.market,name,tf,end,len(evidence),evidence[-2:])
+        if self.archive is not None:
+            # Atomic invalid marker also blocks the existing settlement reader. A delayed
+            # INSERT OR IGNORE from the normal batch cannot undo this revision.
+            payload = dict(record,bar=record['bar'] if repaired else None,status=status,
+                           version=len(evidence),evidence=evidence)
+            with self.archive.db() as db:
+                db.execute('INSERT INTO market_observations VALUES(?,?,?,?,?) '
+                           'ON CONFLICT(kind,symbol,source_ts) DO UPDATE SET '
+                           'received_at=excluded.received_at,payload=excluded.payload',
+                           (kind(self.venue,self.market,tf),name,end,record['received'],
+                            json.dumps(payload,separators=(',',':'),allow_nan=False)))
+        if repaired:
+            self.blocked.remove(key)
+        self.conflict_status(s,record['received'])
+        return not repaired
+
+    def conflict_status(self,s,now):
+        # Only withdraw quotes while a disputed bar intersects the required window.
+        issue = next((dict(tf=tf,close=end) for sym,tf,end in self.blocked
+                      if sym==s and tf in REQUIRED[self.market] and
+                      end>close_at(now,TF[tf])-self.frames[tf]*TF[tf]),None)
+        if issue:
+            self.quotes.pop(s,None)
+        self.tickers.setdefault(s,{})['barConflict'] = issue
+        return issue
 
     def accept(self, name, tf, data, event, received, ws=True):
         s = self.reverse.get(name)
@@ -50,6 +153,8 @@ class Feed(StreamEngine):
                     or event is None or event <= self.quotes.get(s,(0,0))[1]):
                 return
             with self.lock:
+                if self.blocked and self.conflict_status(s,received):
+                    return
                 self.quotes[s] = price,event
                 self.tickers[s] = dict(pct24h=change,turnover24h=turnover,quoteReceived=received)
                 if s=='BTCUSDT':
@@ -77,17 +182,18 @@ class Feed(StreamEngine):
                 self.live[s] = end
                 self.last_bar = received
                 self.closed += 1
-            if end in bars:
-                if any(not math.isclose(float(a),float(b),rel_tol=1e-10) for a,b in zip(row[:8],bars[end][:8])):
-                    raise ValueError('Closed candle conflict')
-                return
             route = 'WS' if ws else 'REST'
+            payload = dict(bar=row,route=route,event=event,available=available,multiplier=self.mult[s])
+            if self.reconcile(s,tf,end,dict(payload,received=received)) or end in bars:
+                return
+            self.exchange_closes.setdefault(key,{})[end] = event
             bars[end] = row
             origins[end] = (route,available,received)
             if len(bars) > self.frames[tf]+4:
                 old = min(bars)
-                del bars[old],origins[old]
-            payload = dict(bar=row,route=route,event=event,available=available,multiplier=self.mult[s])
+                del bars[old],origins[old],self.exchange_closes[key][old]
+            if (s,tf,end) in self.evidence:
+                return
             self.pending.append((kind(self.venue,self.market,tf),name,end,received,
                                  json.dumps(payload,allow_nan=False,separators=(',',':'))))
 
@@ -103,7 +209,12 @@ class Feed(StreamEngine):
             self.online += 1
             try:
                 while True:
-                    raw = await asyncio.wait_for(stream.recv(),35)
+                    # A small Gate shard can be quiet between consecutive 1m closes.
+                    try:
+                        raw = await asyncio.wait_for(stream.recv(),75 if self.venue=='Gate' else 35)
+                    except TimeoutError:
+                        log.warning('WS_IDLE %s %s subscriptions=%s',self.venue,self.market,len(requests))
+                        raise
                     received = ms()
                     if raw == 'pong':
                         continue
@@ -120,6 +231,7 @@ class Feed(StreamEngine):
     async def backfill(self):
         # Seed once. A particular missing close is retried at most twice.
         tried = {}
+        conflicts = {}
         while True:
             for s,name in self.native.items():
                 for tf,n in self.frames.items():
@@ -128,17 +240,33 @@ class Feed(StreamEngine):
                     if bars and now%TF[tf] < 18000:
                         continue
                     end = close_at(now,TF[tf])
-                    if all(t in bars for t in range(end-(n-1)*TF[tf],end+1,TF[tf])):
+                    start = end-(n-1)*TF[tf]
+                    for key in list(self.evidence):
+                        if key[:2]==(s,tf) and key[2]<start:
+                            self.blocked.discard(key)
+                            del self.evidence[key]
+                            self.conflict_status(s,now)
+                    if all(t in bars for t in range(start,end+1,TF[tf])):
                         continue
                     k = (s,tf)
-                    if k in tried and now-self.live.get(s,0)>120000:
+                    conflict = tuple(sorted(t for sym,f,t in self.blocked if (sym,f)==k))
+                    if conflict != conflicts.get(k,()):
+                        conflicts[k] = conflict
+                        tried.pop(k,None)
+                    if not conflict and k in tried and now-self.live.get(s,0)>120000:
                         continue  # never substitute REST polling for a missing stream
                     prev,attempts = tried.get(k,(0,0))
-                    if attempts >= 2 and end == prev:
+                    if attempts >= 2 and (end == prev or conflict):
                         continue
-                    tried[k] = end, attempts+1 if end == prev else 1
+                    tried[k] = end, attempts+1 if end == prev or conflict else 1
                     requested = ms()
-                    data = await asyncio.to_thread(self.public.history,name,tf,n)
+                    try:
+                        data = await asyncio.to_thread(self.public.history,name,tf,n)
+                    except (TimeoutError,URLError) as exc:
+                        if not isinstance(getattr(exc,'reason',exc),TimeoutError):
+                            raise  # HTTP restrictions and rate limits still reach the supervisor.
+                        log.warning('REST_TIMEOUT %s %s %s %s close=%s',self.venue,self.market,name,tf,end)
+                        continue
                     received = ms()
                     for raw in data:
                         # A request straddling the close may contain an incomplete Gate futures bar.
@@ -150,6 +278,7 @@ class Feed(StreamEngine):
             await asyncio.sleep(20)
 
     async def run(self):
+        await asyncio.to_thread(self.restore)
         tasks = [asyncio.create_task(self.socket(*args)) for args in self.public.sockets(list(self.reverse),self.frames)]
         tasks.append(asyncio.create_task(self.backfill()))
         try:
@@ -163,7 +292,10 @@ class Feed(StreamEngine):
                     rows,self.pending = self.pending,[]
                     await asyncio.to_thread(self.archive._write_rows,rows)
                 now = ms()
-                if now-(self.last_quote or self.started)>45000 or now-(self.last_bar or self.started)>100000:
+                # Gate may omit a final flag. Allow the next close while quotes continue.
+                # fresh() still requires the exact current 1m close for each decision.
+                bar_limit = 135000 if self.venue=='Gate' and self.last_bar else 100000
+                if now-(self.last_quote or self.started)>45000 or now-(self.last_bar or self.started)>bar_limit:
                     raise TimeoutError('No live quotes or closed bars')
                 if now-(self.evaluated or self.started)>360000:
                     raise TimeoutError('No complete decisions')
@@ -195,6 +327,9 @@ async def supervise(market, archive, attach):
                 break
             except Exception as exc:
                 code = exc.code if isinstance(exc,HTTPError) else getattr(getattr(exc,'response',None),'status_code',None)
+                if feed and isinstance(exc,TimeoutError):
+                    log.warning('FEED_TIMEOUT %s %s lastQuote=%s lastClosed=%s lastDecision=%s reason=%s',
+                                venue,market,feed.last_quote,feed.last_bar,feed.evaluated,exc)
                 attach(market,None,f'{venue} {type(exc).__name__} {code or ""}')
                 if feed and feed.evaluated and ms()-feed.started>300000:
                     failures[venue] = 0

@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from market_archive import MarketArchive, MARKET_LIMIT
 from scanner import momentum as m
@@ -123,3 +123,146 @@ class Venues(unittest.TestCase):
         self.assertEqual(calls,['Binance','OKX'])
         with patch.dict(os.environ,SCANNER_VENUES='untrusted'):
             with self.assertRaises(ValueError):order()
+
+
+# Gate VPS conflict reported on 1 Jan 2027. Original WS envelope time unavailable.
+REST = dict(o='0.04369',v=18592,t=1798815600,c='0.0439',l='0.04365',h='0.04392',sum='8147.0259')
+WS = dict(o='0.04369',v=10661,t=1798815600,c='0.04372',l='0.04365',h='0.04392',a='4674.6355',w=True)
+OPEN = 1798815600000
+END = 1798816499999
+FIRST = 1798816517681
+SECOND = 1798816586122
+SYMBOL = 'HBARUSDT'
+
+
+class GateConflict(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        self.archive=MarketArchive(root/'market.sqlite3',threading.RLock(),max_bytes=MARKET_LIMIT)
+        self.pairs={SYMBOL:('HBAR_USDT',10),'BTCUSDT':('BTC_USDT',.0001)}
+        self.feed=Feed('Gate','futures',self.pairs,self.archive)
+        self.name='HBAR_USDT'
+
+    def stored(self,tf='15m'):
+        with self.archive.read_db() as db:
+            at,raw=db.execute("SELECT received_at,payload FROM market_observations WHERE kind=? AND symbol=?",
+                              ('live:Gate:futures:'+tf,self.name)).fetchone()
+            return at,json.loads(raw)
+
+    def test_exact_ws_rest_and_restart(self):
+        f=self.feed
+        f.accept(self.name,'15m',WS,None,FIRST)
+        cache=m.Windows('test')
+        before=cache.frame(f,'futures',SYMBOL,'15m',1,FIRST)
+        self.assertEqual(before[0][0]['volume'],106610)
+        self.assertIsNone(before[0][0]['tradeCount'])
+        f.accept('BTC_USDT','15m',dict(WS,v=1066100000),None,FIRST)
+        # A batch still awaiting its flush must not restore the withdrawn WS value.
+        with self.assertLogs('scanner.venue_feed',level='WARNING') as log:
+            f.accept(self.name,'15m',REST,None,SECOND,False)
+        self.assertIn('HBAR_USDT 15m',log.output[0])
+        self.archive._write_rows(f.pending)
+        self.assertIsNone(cache.frame(f,'futures',SYMBOL,'15m',1,SECOND))
+        self.assertIsNotNone(cache.frame(f,'futures','BTCUSDT','15m',1,SECOND))
+        at,rec=self.stored()
+        self.assertEqual(at,SECOND)
+        self.assertIsNone(rec['bar'])
+        self.assertEqual([r['received'] for r in rec['evidence']],[FIRST,SECOND])
+        f=Feed('Gate','futures',self.pairs,self.archive)
+        with patch('scanner.venue_feed.ms',return_value=SECOND):
+            f.restore()
+        f.accept(self.name,'15m',REST,None,SECOND+50,False)
+        self.assertIsNone(f.candles(SYMBOL,'15m',1,SECOND+50))
+        with self.assertLogs('scanner.venue_feed'):
+            f.accept(self.name,'15m',REST,None,SECOND+6000,False)
+        self.assertIsNone(cache.frame(f,'futures',SYMBOL,'15m',1,SECOND+100))
+        self.assertEqual(cache.frame(f,'futures',SYMBOL,'15m',1,SECOND+6000)[0][0]['volume'],185920)
+        at,rec=self.stored()
+        self.assertEqual((at,rec['version'],rec['status']),(SECOND+6000,3,'REPAIRED'))
+        self.assertEqual(rec['bar'],[OPEN,'0.04369','0.04392','0.04365','0.0439',185920.,END,'8147.0259',None,None,None,None])
+        self.assertIsNone(rec['event'])
+        restarted=Feed('Gate','futures',self.pairs,self.archive)
+        with patch('scanner.venue_feed.ms',return_value=SECOND+30000):
+            restarted.restore()
+        restarted.accept(self.name,'15m',REST,None,SECOND+30000,False)
+        self.assertEqual(restarted.candle_origins[SYMBOL,'15m'][END],('REST',at,at))
+        self.assertEqual(len(restarted.evidence[SYMBOL,'15m',END]),3)
+
+    def test_rest_first_duplicate_and_conflicting_reads(self):
+        f=self.feed
+        f.accept(self.name,'15m',REST,None,FIRST,False)
+        self.archive._write_rows(f.pending)
+        f.accept(self.name,'15m',dict(WS,c='0.0439000',v=18592,a='8147.02590'),None,FIRST+100)
+        self.assertFalse(f.blocked)
+        self.assertEqual(f.candle_origins[SYMBOL,'15m'][END],('REST',FIRST,FIRST))
+        with self.assertLogs('scanner.venue_feed'):
+            f.accept(self.name,'15m',WS,None,SECOND)
+            f.accept(self.name,'15m',dict(WS,w=False),None,SECOND+1000)
+            f.accept(self.name,'15m',dict(REST,c='0.04389'),None,SECOND+6000,False)
+            self.assertTrue(f.blocked)
+            f.accept(self.name,'15m',REST,None,SECOND+12000,False)
+            self.assertTrue(f.blocked)
+            f.accept(self.name,'15m',REST,None,SECOND+18000,False)
+        self.assertFalse(f.blocked)
+        self.assertEqual(self.stored()[1]['bar'][4],'0.0439')
+
+    def test_unresolved_minute_cannot_settle(self):
+        f=self.feed
+        db=Path(self.archive.path).with_name('signals.sqlite3')
+        db.touch()
+        cfg=m.old.configuration(m.old.CONFIG)
+        cfg['paper'].update(main=dict(futures='V1',spot='S1'),experimental=[])
+        live=Live(ScreeningHistory(db,threading.RLock()),self.archive,cfg)
+        live.attach('futures',f,None)
+        e=episode(dict(symbol=SYMBOL,market='futures',venue='Gate',native=self.name,
+                       state='LONG',zone=[.043,.044],tp=3,sl=1.5,horizon=60),live.formulas['V1'],OPEN-5000,False)
+        t=OPEN+60000
+        f.accept(self.name,'1m',WS,None,t+100)
+        self.archive._write_rows(f.pending)
+        with self.assertLogs('scanner.venue_feed'):
+            f.accept(self.name,'1m',REST,None,t+1000,False)
+            live.recover(e,t+2000)
+            self.assertEqual(e['state'],'WAIT_ENTRY')
+            f.accept(self.name,'1m',REST,None,t+21000,False)
+        live.recover(e,t+20000)
+        self.assertEqual(e['state'],'WAIT_ENTRY')
+        live.recover(e,t+22000)
+        self.assertEqual((e['state'],e['confirmedAt'],e['lastClose']),('OPEN',t+21000,.0439))
+
+    def test_backfill_timeout_is_local_but_restrictions_propagate(self):
+        f=self.feed
+        f.frames={'15m':1}
+        with patch('scanner.venue_feed.ms',return_value=SECOND), \
+             patch.object(f.public,'history',side_effect=[URLError(TimeoutError()),[dict(REST,v=1859200000)]]), \
+             patch('scanner.venue_feed.asyncio.sleep',side_effect=asyncio.CancelledError), \
+             self.assertLogs('scanner.venue_feed') as log, self.assertRaises(asyncio.CancelledError):
+            asyncio.run(f.backfill())
+        self.assertIn('REST_TIMEOUT Gate futures HBAR_USDT',log.output[0])
+        self.assertIsNone(f.candles(SYMBOL,'15m',1,SECOND))
+        self.assertIsNotNone(f.candles('BTCUSDT','15m',1,SECOND))
+        self.assertFalse(f.fresh('BTCUSDT',SECOND))
+        with patch.object(f.public,'history',side_effect=HTTPError('',451,'blocked',{},None)), \
+             self.assertRaises(HTTPError):
+            asyncio.run(f.backfill())
+
+    def test_gate_missing_final_stays_unready_and_times_out(self):
+        f=self.feed
+        f.started=f.last_bar=FIRST
+        f.live[SYMBOL]=END
+        f.accept(self.name,None,('0.0439',None,None),FIRST+110000,FIRST+110000)
+        self.assertFalse(f.fresh(SYMBOL,FIRST+110000))
+        with patch.object(f,'restore'),patch.object(f.public,'sockets',return_value=[]), \
+             patch('scanner.venue_feed.ms',side_effect=[FIRST+110000,FIRST+136000]) as clock, \
+             patch('scanner.venue_feed.asyncio.sleep',return_value=None),self.assertRaises(TimeoutError):
+            asyncio.run(f.run())
+        self.assertEqual(clock.call_count,2)
+
+    def test_v1_no_invented_count(self):
+        cfg=m.registry(m.old.configuration(m.old.CONFIG),{'futures':'Gate'})['V1']
+        g=dict(v1=70,V1points=[1]*6,va=1.2,ta=None)
+        r=m.decide(cfg,g)
+        self.assertTrue(r['incomplete'])
+        self.assertEqual(r['state'],'WAIT')
+        self.assertNotIn('tp',r)
