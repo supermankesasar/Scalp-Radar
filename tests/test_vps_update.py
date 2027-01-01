@@ -57,6 +57,50 @@ class Updater(unittest.TestCase):
             self.assertEqual(children[0].returncode,0)
             self.assertTrue(children[0].stdout.closed and children[0].stdin.closed)
 
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.geteuid()!=0,'Linux non-root permissions')
+    def test_linux_readonly_wal_before_and_during_lease(self):
+        # Reproduce the candidate's read-only mount using non-root file permissions.
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            paths=[root/name for name in ('signals.sqlite3','market.sqlite3')]
+            for path in paths:
+                db=sqlite3.connect(path)
+                try:
+                    self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone()[0],'wal')
+                    db.execute('CREATE TABLE keep AS SELECT 123 AS value')
+                    db.commit()
+                finally:
+                    db.close()
+            def read(path):
+                db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+                try:
+                    db.execute('PRAGMA query_only=ON')
+                    return db.execute('SELECT value FROM keep').fetchone()[0]
+                finally:
+                    db.close()
+            def permissions(writable):
+                root.chmod(0o700 if writable else 0o500)
+                for path in root.iterdir():path.chmod(0o600 if writable else 0o400)
+            self.assertEqual(set(root.iterdir()),set(paths))
+            try:
+                permissions(False)
+                for path in paths:
+                    with self.assertRaises(sqlite3.OperationalError):read(path)
+            finally:
+                permissions(True)
+            with subprocess.Popen([sys.executable,'-I','-S','-c',u.LEASE,*map(str,paths)],
+                                  cwd='/',env={},stdin=subprocess.PIPE,stdout=subprocess.PIPE) as child:
+                try:
+                    self.assertEqual(child.stdout.readline(16).strip(),b'ready')
+                    permissions(False)
+                    for path in paths:self.assertEqual(read(path),123)
+                finally:
+                    permissions(True)
+                    child.stdin.close()
+                    child.wait(timeout=10)
+                self.assertEqual(child.returncode,0)
+            for path in paths:self.assertEqual(read(path),123)
+
     def test_lease_failure_blocks_candidate(self):
         with patch.object(subprocess,'Popen') as start,patch.object(u,'sandbox') as sandbox:
             child=start.return_value.__enter__.return_value
