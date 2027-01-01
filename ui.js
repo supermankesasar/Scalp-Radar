@@ -540,7 +540,7 @@ function paperSection(parent,title,rows,render,open=false){
 function paperBoard(parent,b,main=false){
  const f=b.formula;
  const node=el('details',undefined,'paper-section board');node.id='board-'+f.code;node.open=main;
- node.append(el('summary',f.code+'  /  '+f.name+'  ·  '+b.scored+'/'+b.total+'  ·  '+(b.closed?'Ditutup':!b.fresh?'Menunggu data':b.signals.length+' sinyal')));
+ node.append(el('summary',f.code+'  /  '+f.name+'  ·  '+(f.venue||'')+' · '+b.scored+'/'+b.total+'  ·  '+(b.closed?'Ditutup':!b.fresh?'Menunggu data':b.signals.length+' sinyal')));
  node.append(el('p',f.slots.map(k=>k.id+' '+k.weight).join('  ·  '),'tiny'),el('p',f.rule+'  ·  ≥'+f.threshold+'  ·  '+f.horizon+'m · '+(b.at?tm(b.at)+' WIB':'—')+' · '+f.id,'tiny'));
  const grid=el('div',undefined,'paper-grid');
  for(const row of b.signals.slice(0,3))grid.append(paperCard(row,false,true));
@@ -639,12 +639,34 @@ async function loadAdmin(){
   setTimeout(loadAdmin,30000);
  }catch{box.hidden=true}
 }
+let badgeTimer;
+function marketBadges(data={},elapsed=0){
+ clearTimeout(badgeTimer);
+ let next=Infinity;
+ for(const badge of document.querySelectorAll('.nav-count')){
+  const button=badge.parentNode,key=button.dataset.marketView;
+  const deadlines=(data[key]||[]).filter(t=>Number.isFinite(t)&&t>elapsed);
+  const count=deadlines.length;
+  for(const t of deadlines)next=Math.min(next,t-elapsed);
+  badge.hidden=!count;badge.textContent=count?String(count):'';
+  badge.setAttribute('aria-hidden','true');
+  const label=button.querySelector('strong').textContent;
+  const what=key==='experimental'?' sinyal aktif, dihitung per versi dan simbol':' sinyal aktif';
+  button.title=count?label+' · '+count+what:label;
+  button.setAttribute('aria-label',button.title);
+ }
+ if(Number.isFinite(next)){
+  const start=Date.now();
+  badgeTimer=setTimeout(()=>marketBadges(data,elapsed+Date.now()-start),next+1);
+ }
+}
+window.addEventListener('offline',()=>marketBadges());
 function renderPaper(st){
  if(st.provider&&!renderPaper.admin){renderPaper.admin=true;loadAdmin()}
  state=st;scannerOnline=true;scanResponseAt=Date.now();
  const b=st.boards[0],exp=st.preset==='experimental',spot=st.preset==='spot';
  const saved=new Map(Array.from(document.querySelectorAll('details.paper-section'),x=>[x.id,x.open]));
- $('navExperimental').hidden=st.home;
+ marketBadges(st.navDeadlines,st.serverTime);
  $('showMoves').textContent='Gerak 5% · Kripto';
  $('move5Title').textContent='Gerak 5% · Kripto';
  $('scanCompact').textContent=st.errors?'Scanner terganggu · '+st.errors:exp?'Experimental · '+st.boards.length+' formula':b?(st.provider?.readySymbols??b.scored)+'/'+b.total+' siap · '+b.signals.length+' sinyal':'Tidak tersedia';
@@ -670,6 +692,7 @@ function renderPaper(st){
  $('time').textContent=tm(st.serverTime);
  if(exp){
   const parent=$('paperBoards');parent.replaceChildren();
+  if(!b)parent.append(el('p','Belum ada formula eksperimental aktif.','tiny'));
   for(const [title,group] of [['Formula Lama',st.boards.filter(i=>i.formula.code.startsWith('V'))],['Formula Baru',st.boards.filter(i=>['A','B','C','D'].includes(i.formula.code))],['Spot · sementara',st.boards.filter(i=>i.formula.market==='spot')]]){
    if(!group.length)continue;
    const item=paperSection(parent,title,[],()=>null,!title.startsWith('Spot'));
@@ -807,7 +830,7 @@ async function poll(force=false){
   render(d);
  }catch(e){
   if(ctl!==scanRequest)return;
-  scannerOnline=false;$('dot').className='dot bad';$('live').textContent='Offline';
+  marketBadges();scannerOnline=false;$('dot').className='dot bad';$('live').textContent='Offline';
   $('scanCompact').textContent='Scanner offline · data terakhir tidak fresh';
   scanError('Scanner offline · klik detail','Tidak tersambung ke server scanner: '+e.message);repaintFreshness();
  }finally{

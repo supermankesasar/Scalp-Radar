@@ -27,6 +27,28 @@ class PaperTest(unittest.TestCase):
         self.e=f.episode(self.row,self.form,T+8000,True)
         self.enter=T+M
 
+    def test_badges_only_count_fresh_entry_signals_per_version(self):
+        p=object.__new__(f.Paper)
+        p.main={'futures':'B','spot':'S1'}
+        p.streams={k:StreamEngine() for k in p.main}
+        p.formulas=REG;p.codes=['B','S1'];p.cut=T+2*M;p.error=None
+        now=T+9000
+        for stream in p.streams.values():stream.quotes['BTCUSDT']=(101,now)
+        row=dict(self.row,episode=self.e)
+        p.views={'B':dict(decision=now,rows=[row,row]),
+                 'S1':dict(decision=now,rows=[dict(self.row,state='BELI')])}
+        counts=lambda t:[len(v) for v in p.nav_deadlines(t).values()]
+        self.assertEqual(counts(now),[1,1,2])
+        self.assertEqual(counts(now+10000),[0,0,0])
+        for change in [dict(state='PANTAU'),dict(state='WAIT'),dict(incomplete=True),dict(episode=None)]:
+            with patch.dict(row,change):self.assertEqual(counts(now),[0,1,1])
+        for change in [dict(invalidAt=now),dict(expires=now),dict(next=now),dict(state='OPEN'),dict(version='old')]:
+            with patch.dict(self.e,change):self.assertEqual(counts(now),[0,1,1])
+        p.cut=now
+        self.assertEqual(counts(now),[1,1,1])
+        p.views['S1']['decision']=now-90001
+        self.assertEqual(counts(now),[1,0,0])
+
     def test_first_touch(self):
         t=self.enter
         for hi,lo,state in [(104,99,'TP_FIRST'),(102,98,'SL_FIRST'),(104,98,'AMBIGUOUS')]:

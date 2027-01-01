@@ -438,6 +438,35 @@ class Paper:
             result['zones']=m.price_zones({k:v[0] for k,v in frames.items()},row['reference'],m.atr(frames[tf][0]))
         return result
 
+    def nav_deadlines(self,now):
+        """One expiry per actionable symbol in each version, without another scan."""
+        tabs={'futures':[],'spot':[],'experimental':[]}
+        for code,snap in self.views.items():
+            f=self.formulas[code]
+            market=f['market']
+            feed=self.streams.get(market)
+            if not feed or self.error or getattr(self,'errors',{}).get(market):continue
+            if not 0<=now-snap['decision']<75000:continue
+            active={}
+            for r in snap['rows']:
+                if r['state'] not in SIGNALS or r.get('incomplete') or r.get('invalidAt'):continue
+                s=r['symbol']
+                with feed.lock:
+                    quote=feed.quotes.get(s,(None,0))[1]
+                if not 0<=now-quote<10000:continue
+                until=min(snap['decision']+75000,quote+10000)
+                e=r.get('episode')
+                if e:
+                    if (e['state']!='WAIT_ENTRY' or e.get('invalidAt') or e['version']!=f['id']
+                        or e['symbol']!=s or e['plan']['state']!=r['state']):continue
+                    until=min(until,e['next'],e['expires'])
+                elif market!='spot' or r['state']!='BELI':continue
+                if now<until:active[s]=until
+            if code==self.main[market]:tabs[market].extend(active.values())
+            if code in self.codes and (market=='spot' or now<self.cut):
+                tabs['experimental'].extend(min(t,self.cut) if market=='futures' else t for t in active.values())
+        return tabs
+
     def dashboard(self,preset,now):
         codes=self.codes if preset=='experimental' else [self.main[preset]]
         items=[]
@@ -464,6 +493,6 @@ class Paper:
             if preset!='experimental' or f['market']=='spot':item['rows']=rows
             items.append(item)
         return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
-                    until=self.cut,serverTime=now,metrics=self.metrics,errors=self.error,
+                    until=self.cut,serverTime=now,metrics=self.metrics,errors=self.error,navDeadlines=self.nav_deadlines(now),
                     spotStatus=dict(online=self.spot.online,recovered=self.spot.recovered,error=self.spot.error),
                     active=len(self.events),watching=len(self.watches))
