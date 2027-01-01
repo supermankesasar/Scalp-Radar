@@ -977,6 +977,8 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
     if preset not in ('futures', 'experimental'):
         raise ValueError('Unknown dashboard preset')
     state,new_filters,mode,now_ms=schedule_scan(mode,min_turnover,force)
+    from scanner.forward import high_moves
+    movers=high_moves(STREAM,now_ms) if preset=='futures' else None
     if COMPACT or preset == 'experimental':
         # Preserve dashboard contract with current 3+3 observations and actual evaluated outcomes.
         quotes = {}
@@ -999,7 +1001,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
         total = len(rows)
         rows, signals = experimental.dashboard_rows(rows, scores, now_ms)
         ready = sum('mtfScore' in row for row in rows)
-        return dict(engine='3+3', preset=preset, formula=scores.get('formula'), counts=scores.get('counts'),
+        return dict(engine='3+3', preset=preset, highMove=movers, formula=scores.get('formula'), counts=scores.get('counts'),
                     researchReady=bool(scores.get("profile")),
                     status=scores.get('status'), rows=rows, signals=signals, activeSignals=len(signals), activeLimit=3,
                     running=state['running'], mode=mode, total=total, universe=state['universe'] or total,
@@ -1036,7 +1038,7 @@ def read_scanner(mode=DEFAULT_MODE, min_turnover=DEFAULT_TURNOVER, force=False, 
         row['category']=row['categories'][0] if row['categories'] else 'NETRAL'
     pending = state['running'] and new_filters
     return {
-        'running': state['running'], 'rows': combined,
+        'running': state['running'], 'rows': combined, 'highMove': movers,
         'activeSignals': len(top), 'activeLimit': ACTIVE_LIMIT,
         'trackedSignals':len(active),'trackingLimit':TRACKING_LIMIT,'signals': top,
         'processed': state['processed'], 'total': state['total'],

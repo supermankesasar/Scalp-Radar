@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 
 from market_archive import MarketArchive, MARKET_LIMIT
 from scanner import momentum as m
-from scanner.forward import Paper, episode
+from scanner.forward import Paper, episode, high_moves
 from scanner.screening_history import ScreeningHistory
 from scanner.venues import instruments, candle, Public, order
 from scanner.venue_feed import Feed, supervise
@@ -92,6 +92,40 @@ class Venues(unittest.TestCase):
         self.assertEqual(candle('Gate','spot','1m',d,NOW,None,True)[7],'42')
         msg=dict(channel='spot.candlesticks',event='update',time_ms=NOW,result=d)
         self.assertEqual(list(Public('Gate','spot').messages(msg)),[('BTC_USDT','1m',d,NOW)])
+
+    def test_native_high_move_parity_even_without_scores(self):
+        symbols={str(i)+'USDT':('T'+str(i)+'_USDT',1) for i in range(8)}
+        office=StreamEngine()
+        office.set_symbols(set(symbols))
+        feeds=[office]+[Feed(v,'futures',symbols,None) for v in ('Binance','OKX','Gate')]
+        now=NOW+4000
+        for feed in feeds:
+            for i,(s,delta) in enumerate(zip(symbols,[2,-2,1,-3,4,5,-6,7])):
+                rows=[]
+                for j in range(16):
+                    start=NOW-(16-j)*60000
+                    p=100+delta if j==15 else 100
+                    rows.append([start,p,p,p,p,10,start+59999,p*10,1,5,p*5,'0'])
+                feed.seed(s,'1m',rows,now,source='WS')
+                feed.quotes[s]=(p,now)
+                if feed is not office:
+                    feed.live[s]=NOW-1
+                    feed.tickers[s]=dict(quoteReceived=now)
+            result=high_moves(feed,now)
+            self.assertEqual(result['covered'],8)
+            self.assertEqual([r['pct15m'] for r in result['rows']],[7,-6,5,4,-3,2])
+            feed.quotes['7USDT']=(107,now-10001)
+            self.assertEqual(high_moves(feed,now)['rows'][-1]['pct15m'],-2)
+            key=('6USDT','1m')
+            t=NOW-60001
+            feed.candle_origins[key][t]=('REST',now+1,now+1)
+            self.assertEqual(high_moves(feed,now)['covered'],6)
+            del feed.bars['5USDT','1m'][t]
+            self.assertEqual(high_moves(feed,now)['covered'],5)
+            self.assertFalse(high_moves(feed,now+60000)['covered'])
+            if feed is not office:
+                feed.checked=0
+                self.assertEqual(high_moves(feed,now)['covered'],0)
 
     def test_cache_and_clocks(self):
         cache=m.Windows('x')

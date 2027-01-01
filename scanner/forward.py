@@ -1,7 +1,9 @@
 """Paper lifecycle. Decisions immutable, terminal states determined from closed native bars only."""
 import copy
 import datetime as dt
+from decimal import Decimal
 import json
+import math
 import os
 import time
 import zlib
@@ -16,6 +18,43 @@ from spot_flow import SwingFeed
 WIB=dt.timezone(dt.timedelta(hours=7))
 SIGNALS={'LONG','SHORT','BELI'}
 LIVE={'OPEN','WAIT_ENTRY'}
+def high_moves(feed,now):
+    """15 elapsed minutes between native closes, independent of formula readiness."""
+    if feed is None or getattr(feed,'market','futures')!='futures':return None
+    venue=getattr(feed,'venue','Binance')
+    validate=valid_kline
+    if venue!='Binance':
+        from scanner.venues import valid_native
+        validate=valid_native
+    end=close_at(now,M)
+    until=end+1+M
+    with feed.lock:
+        symbols=feed.symbols-m.GOLD
+    ranked=[]
+    covered=0
+    for s in symbols:
+        with feed.lock:
+            price,stamp=feed.quotes.get(s,(None,0))
+            if not price or not math.isfinite(price) or price<=0 or not 0<=now-stamp<10000:continue
+            if hasattr(feed,'native'):
+                if not feed.fresh(s,now) or not 0<feed.tickers.get(s,{}).get('quoteReceived',0)<=now:continue
+            rows=feed.candles(s,'1m',16,now,observed_at=now)
+            if not rows:continue
+            origins=feed.candle_origins[s,'1m']
+            if any(not validate(b,M) or b[6]!=end-i*M or not 0<origins[b[6]][2]<=origins[b[6]][1]<=now
+                   for i,b in enumerate(reversed(rows))):continue
+        covered+=1
+        before=Decimal(str(rows[0][4]))
+        change=100*(Decimal(str(rows[-1][4]))-before)/before
+        if abs(change)>=2:
+            ranked.append(dict(symbol=s,pct15m=float(change),quoteAt=stamp))
+    ranked.sort(key=lambda r:(-abs(r['pct15m']),r['symbol']))
+    top=ranked[:6]
+    for r in top:until=min(until,r['quoteAt']+10000)
+    return dict(venue=venue,asOf=now,closedAt=end,validUntil=min(until,now+10000),
+                covered=covered,total=len(symbols),rows=top)
+
+
 def encode(obj):
     return json.dumps(obj,separators=(',',':'),sort_keys=True,allow_nan=False)
 
@@ -534,6 +573,7 @@ class Paper:
             if preset!='experimental' or (not self.ephemeral and f['market']=='spot'):item['rows']=rows
             items.append(item)
         return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
+                    highMove=high_moves(self.streams.get('futures'),now) if preset=='futures' else None,
                     until=None if self.ephemeral else self.cut,serverTime=now,metrics=self.metrics,errors=self.error,navDeadlines=self.nav_deadlines(now),
                     spotStatus=dict(online=self.spot.online,recovered=self.spot.recovered,error=self.spot.error),
                     active=len(self.events),watching=len(self.watches))
