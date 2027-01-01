@@ -44,6 +44,9 @@ class PaperTest(unittest.TestCase):
             with patch.dict(row,change):self.assertEqual(counts(now),[0,1,1])
         for change in [dict(invalidAt=now),dict(expires=now),dict(next=now),dict(state='OPEN'),dict(version='old')]:
             with patch.dict(self.e,change):self.assertEqual(counts(now),[0,1,1])
+        for q in [(102,now),(100,now+1),(float('nan'),now)]:
+            with patch.dict(p.streams['futures'].quotes,BTCUSDT=q):self.assertEqual(counts(now),[0,1,1])
+        with patch.dict(self.e,decision=now+1):self.assertEqual(counts(now),[0,1,1])
         p.cut=now
         self.assertEqual(counts(now),[1,1,1])
         p.views['S1']['decision']=now-90001

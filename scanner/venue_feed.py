@@ -4,6 +4,7 @@ from collections import deque
 import json
 import logging
 import math
+import sqlite3
 import time
 from urllib.error import HTTPError, URLError
 
@@ -30,6 +31,70 @@ def kind(venue, market, tf):
     return f'live:{venue}:{market}:{tf}'
 
 
+META_TTL=16*60
+WARM_PREFIX=32
+
+
+def metadata_key(public):
+    return f'instruments:v1:{public.venue}:{public.market}'
+
+
+def save_metadata(archive,public,pairs,checked):
+    if archive is None:return
+    data=dict(venue=public.venue,market=public.market,source=public.root,checked_at=checked,
+              ttl=META_TTL,status='active',ticks=public.ticks,pairs=pairs)
+    raw=json.dumps(data,separators=(',',':'),allow_nan=False)
+    key=metadata_key(public)
+    try:
+        with archive.db() as db:
+            if not db.execute('UPDATE market_observations SET source_ts=?,received_at=?,payload=? '
+                              'WHERE kind=? AND symbol=?',(checked,checked,raw,key,'USDT')).rowcount:
+                db.execute('INSERT INTO market_observations VALUES(?,?,?,?,?)',(key,'USDT',checked,checked,raw))
+    except sqlite3.Error as exc:
+        log.warning('METADATA_CACHE_WRITE %s %s',key,type(exc).__name__)
+
+
+def warm_candidates(public,archive):
+    """Untrusted hints only. The candidate has no sockets, quotes or authority to publish."""
+    if archive is None:return None
+    try:
+        with archive.read_db() as db:
+            row=db.execute('SELECT received_at,payload FROM market_observations WHERE kind=? AND symbol=? '
+                           'AND length(payload)<=1048576',(metadata_key(public),'USDT')).fetchone()
+        if not row or not 0<=ms()-row[0]<META_TTL*1000:return None
+        data=json.loads(row[1])
+        if (data['source']!=public.root or data['venue']!=public.venue or data['market']!=public.market
+                or data['checked_at']!=row[0] or data['ttl']!=META_TTL or data['status']!='active'):return None
+        pairs={s:tuple(p) for s,p in data['pairs'].items()}
+        if not pairs or any(len(p)!=2 or not isinstance(p[0],str) for p in pairs.values()):return None
+        feed=Feed(public.venue,public.market,pairs,archive)
+        feed.checked=0
+        feed.public.ticks=data['ticks']
+        feed.restore(list(pairs)[:WARM_PREFIX])
+        feed.warmed=min(len(pairs),WARM_PREFIX)
+        return feed
+    except (sqlite3.Error,TypeError,ValueError,KeyError,AttributeError):
+        return None
+
+
+async def prepare(venue,market,archive):
+    public=Public(venue,market)
+    def verify():
+        return public.universe(),ms(),time.monotonic()+META_TTL
+    (pairs,checked,expiry),hint=await asyncio.gather(asyncio.to_thread(verify),asyncio.to_thread(warm_candidates,public,archive))
+    if not pairs:raise ValueError('No eligible instruments')
+    if (hint and list(pairs)==list(hint.native) and hint.public.ticks==public.ticks and
+            pairs=={s:(name,hint.mult[s]) for s,name in hint.native.items()}):
+        feed=hint
+    else:
+        feed=Feed(venue,market,pairs,archive)
+    feed.public=public
+    feed.started=feed.checked=checked
+    feed.refresh_by=expiry
+    await asyncio.to_thread(save_metadata,archive,public,pairs,feed.checked)
+    return feed
+
+
 class Feed(StreamEngine):
     def __init__(self, venue, market, pairs, archive):
         super().__init__()
@@ -44,7 +109,8 @@ class Feed(StreamEngine):
         self.pending = []
         self.incompatible = set()
         self.checked = ms()
-        self.refresh_by = time.monotonic()+16*60
+        self.refresh_by = time.monotonic()+META_TTL
+        self.warmed = 0
         self.evidence = {}
         self.revision = {}
         self.derived = {}
@@ -53,22 +119,25 @@ class Feed(StreamEngine):
         self.btc = deque(maxlen=100)
         self.evaluated = 0
         self.live = {}
+        self.live_receipts = {}
         self.started = ms()
         self.last_quote = self.last_bar = self.closed = self.updates = 0
         self.online = self.recovered = 0
         self.error = None
 
-    def restore(self):
+    def restore(self,symbols=None):
         """Warm native windows from the current archive. Never restore WS liveness."""
         if self.archive is None:
             return
         now=ms()
+        if symbols is None:symbols=list(self.native)[self.warmed:]
         validate=valid_kline if self.venue=='Binance' else valid_native
         with self.archive.read_db() as db:
             for tf,n in self.frames.items():
                 step=TF[tf]
                 end=close_at(now,step)
-                for s,name in self.native.items():
+                for s in symbols:
+                    name=self.native[s]
                     rows=db.execute(
                         'SELECT source_ts,received_at,payload FROM market_observations '
                         'WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?',
@@ -127,6 +196,8 @@ class Feed(StreamEngine):
             self.exchange_closes.get((s,tf),{}).pop(end,None)
             self.conflict_status(s,record['received'])
         evidence = self.evidence[key]
+        # Repeated alternation must stay quarantined without unbounded RAM or journal growth.
+        if len(evidence)>=16 and key in self.blocked and old is None:return True
         last = evidence[-1]
         # No decision can use a repair before the confirming response was received.
         rest = next((r for r in reversed(evidence) if r['route']=='REST'),None)
@@ -203,6 +274,7 @@ class Feed(StreamEngine):
             if (s,tf,end) in self.incompatible:return
             if ws and tf == '1m' and -2000 <= received-end <= 15000 and end > self.live.get(s,0):
                 self.live[s] = end
+                self.live_receipts[s] = received
                 self.last_bar = received
                 self.closed += 1
             route = 'WS' if ws else 'REST'
@@ -215,22 +287,72 @@ class Feed(StreamEngine):
             self.pending.append((kind(self.venue,self.market,tf),name,end,received,
                                  json.dumps(payload,allow_nan=False,separators=(',',':'))))
 
-    def fresh(self, s, now):
-        return (self.metadata_current() and self.live.get(s,0) == close_at(now,60000) and
-                0 <= now-self.quotes.get(s,(0,0))[1] <= 10000)
+    def wait_reason(self,s,now):
+        if not self.metadata_current():return 'Metadata kedaluwarsa'
+        ticker=self.tickers.get(s,{})
+        if ticker.get('barConflict'):return 'Konflik candle'
+        price,at=self.quotes.get(s,(None,0))
+        if not price or not 0<ticker.get('quoteReceived',0)<=now:return 'Quote belum tersedia'
+        if not 0<=now-at<10000:return 'Quote kedaluwarsa'
+        if self.live.get(s)!=close_at(now,60000) or not 0<self.live_receipts.get(s,0)<=now:
+            return 'Menunggu candle WS 1m'
+        return None
+
+    def fresh(self,s,now):
+        return self.wait_reason(s,now) is None
+
+    def missing_profiles(self,now):
+        """Only infer a missing field from observed, closed native rows. Zero is data."""
+        if self.market!='futures' or not self.metadata_current():return {}
+        end=close_at(now,60000)
+        missing={'B':'Jumlah transaksi tidak tersedia','D':'Arus taker tidak tersedia'}
+        observed=False
+        with self.lock:
+            for s in self.symbols:
+                key=s,'1m'
+                bar=self.bars.get(key,{}).get(end)
+                if not bar or self.candle_origins[key][end][1]>now:continue
+                observed=True
+                if bar[8] is not None:missing.pop('B',None)
+                if bar[10] is not None:missing.pop('D',None)
+                if not missing:break
+        return missing if observed else {}
 
     def metadata_current(self):
         return bool(self.checked and time.monotonic()<self.refresh_by)
 
     async def check_metadata(self):
+        delay=15*60
         while True:
-            await asyncio.sleep(15*60)
-            current=await asyncio.to_thread(self.public.universe)
-            if current!={s:(name,self.mult[s]) for s,name in self.native.items()}:
+            await asyncio.sleep(delay)
+            ticks=self.public.ticks
+            try:
+                current=await asyncio.to_thread(self.public.universe)
+            except (OSError,URLError,json.JSONDecodeError) as exc:
+                if isinstance(exc,HTTPError) and exc.code<500:
+                    self.checked=0
+                    raise
+                # Keep the last verified generation only within its original TTL.
+                delay=10 if delay>60 else min(60,2*delay)
+                log.warning('METADATA_RETRY %s %s %s in %ss',self.venue,self.market,type(exc).__name__,delay)
+                continue
+            if ticks!=self.public.ticks or current!={s:(name,self.mult[s]) for s,name in self.native.items()}:
                 self.checked=0
                 return
             self.checked=ms()
-            self.refresh_by=time.monotonic()+16*60
+            self.refresh_by=time.monotonic()+META_TTL
+            await asyncio.to_thread(save_metadata,self.archive,self.public,current,self.checked)
+            delay=15*60
+
+    def trim_conflicts(self,now):
+        with self.lock:
+            for key in self.evidence.keys() | self.incompatible:
+                s,tf,t=key
+                if t<=close_at(now,TF[tf])-self.frames[tf]*TF[tf]:
+                    self.incompatible.discard(key)
+                    self.blocked.discard(key)
+                    self.evidence.pop(key,None)
+                    self.conflict_status(s,now)
 
     async def subscribe(self,stream,requests):
         for sub in requests:
@@ -319,6 +441,7 @@ class Feed(StreamEngine):
 
     async def run(self):
         await asyncio.to_thread(self.restore)
+        if not self.metadata_current():return
         sockets=self.public.sockets(list(self.reverse),self.frames)
         tasks=[asyncio.create_task(self.socket(*args,i*.8)) for i,args in enumerate(sockets)]
         metadata=asyncio.create_task(self.check_metadata())
@@ -337,13 +460,7 @@ class Feed(StreamEngine):
                     rows,self.pending = self.pending,[]
                     await asyncio.to_thread(self.archive._write_rows,rows)
                 now = ms()
-                with self.lock:
-                    for key in list(self.evidence):
-                        s,tf,t=key
-                        if t<=close_at(now,TF[tf])-self.frames[tf]*TF[tf]:
-                            self.blocked.discard(key)
-                            del self.evidence[key]
-                            self.conflict_status(s,now)
+                self.trim_conflicts(now)
                 # Gate may omit a final flag. Allow the next close while quotes continue.
                 # fresh() still requires the exact current 1m close for each decision.
                 bar_limit = 135000 if self.venue=='Gate' and self.last_bar else 100000
@@ -368,10 +485,7 @@ async def supervise(market, archive, attach):
                 continue
             feed = None
             try:
-                pairs = await asyncio.to_thread(Public(venue,market).universe)
-                if not pairs:
-                    raise ValueError('No eligible instruments')
-                feed = Feed(venue,market,pairs,archive)
+                feed=await prepare(venue,market,archive)
                 attach(market,feed,None)
                 await feed.run()
                 attach(market,None,'Refreshing metadata')

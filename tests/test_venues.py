@@ -14,7 +14,7 @@ from scanner import momentum as m
 from scanner.forward import Paper, episode, high_moves
 from scanner.screening_history import ScreeningHistory
 from scanner.venues import instruments, candle, Public, order
-from scanner.venue_feed import Feed, supervise
+from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL
 from scanner.vps import Live, preflight, admin_allowed
 from stream_engine import StreamEngine
 
@@ -110,6 +110,7 @@ class Venues(unittest.TestCase):
                 feed.quotes[s]=(p,now)
                 if feed is not office:
                     feed.live[s]=NOW-1
+                    feed.live_receipts[s]=now
                     feed.tickers[s]=dict(quoteReceived=now)
             result=high_moves(feed,now)
             self.assertEqual(result['covered'],8)
@@ -189,8 +190,9 @@ class Venues(unittest.TestCase):
             live.cut=now-1
             feed=Feed('Gate','futures',{'BTCUSDT':('BTC_USDT',.1)},archive)
             live.attach('futures',feed,None)
-            feed.quotes['BTCUSDT']=(100,now)
-            feed.live['BTCUSDT']=now-8001
+            feed.accept('BTC_USDT',None,('100',0,100),now,now)
+            feed.accept('BTC_USDT','1m',dict(t=(NOW-60000)//1000,o='100',h='100',l='100',c='100',
+                        v=10,a='100',w=True),None,now)
             def analyze(market,s,t,codes,q):
                 self.assertEqual(codes,['V1','V2','A','B','C','D'])
                 return {k:dict(symbol=s,market=market,native='BTC_USDT',venue='Gate',code=k,quoteAt=t,
@@ -207,6 +209,23 @@ class Venues(unittest.TestCase):
             self.assertEqual(b['boards'][3]['profile'],'NO_PROFILE')
             self.assertEqual(len(b['navDeadlines']['experimental']),2)
             self.assertEqual(len(live.events),2)
+            preview=live.events[live.formulas['C']['id'],'BTCUSDT']
+            live.recover(preview,now+1)
+            self.assertEqual(preview['state'],'WAIT_ENTRY')
+            with patch.dict(feed.quotes,BTCUSDT=(102,now)):
+                self.assertFalse(live.dashboard('futures',now)['boards'][0]['signals'])
+                self.assertFalse(live.nav_deadlines(now)['experimental'])
+            with patch.dict(preview['plan'],venue='OKX'):
+                self.assertEqual(len(live.nav_deadlines(now)['experimental']),1)
+            with patch.object(feed,'checked',0),patch('scanner.vps.ms',return_value=now):
+                stale=live.dashboard('experimental',now)
+                self.assertFalse(any(x['signals'] or x['watch'] or x['tracking'] or x['fresh'] or x['scored']
+                                     for x in stale['boards']))
+                self.assertFalse(any(stale['navDeadlines'].values()))
+                self.assertEqual(live.inspect('C','BTCUSDT'),{'status':'UNAVAILABLE'})
+                self.assertEqual(live.status('futures',now)['waitReasons'],{'Metadata kedaluwarsa':1})
+                self.assertFalse(live.dashboard('futures',now)['boards'][0]['signals'])
+            self.assertEqual(live.status('futures',now+10000)['waitReasons'],{'Quote kedaluwarsa':1})
             self.assertFalse(any(v['signals'] for v in live.dashboard('experimental',now+10001)['boards']))
             with hist.db() as con:
                 self.assertEqual([x[0] for x in con.execute('SELECT version FROM paper_events')],[live.formulas['V1']['id']])
@@ -413,6 +432,94 @@ class GateConflict(unittest.TestCase):
              patch('scanner.venue_feed.asyncio.sleep',return_value=None),self.assertRaises(TimeoutError):
             asyncio.run(f.run())
         self.assertEqual(clock.call_count,2)
+
+    def test_profiles_and_receipts_use_native_values(self):
+        f=self.feed
+        t=OPEN+60001
+        self.assertEqual(f.missing_profiles(t),{})
+        f.accept(self.name,None,('0.04372',None,None),t,t+1)
+        f.accept(self.name,'1m',WS,None,t+2)
+        self.assertEqual(f.wait_reason(SYMBOL,t),'Quote belum tersedia')
+        self.assertEqual(f.wait_reason(SYMBOL,t+1),'Menunggu candle WS 1m')
+        self.assertTrue(f.fresh(SYMBOL,t+2))
+        self.assertEqual(f.missing_profiles(t),{})
+        self.assertEqual(set(f.missing_profiles(t+2)),{'B','D'})
+        bar=f.bars[SYMBOL,'1m'][OPEN+59999]
+        bar[8]=0
+        self.assertEqual(set(f.missing_profiles(t+2)),{'D'})
+        bar[10]=0
+        self.assertEqual(f.missing_profiles(t+2),{})
+
+    def test_metadata_warmup_stays_offline_until_official_validation(self):
+        f=self.feed
+        f.accept(self.name,'15m',REST,None,FIRST,False)
+        self.archive._write_rows(f.pending)
+        public=f.public
+        public.ticks={self.name:'0.00001'}
+        save_metadata(self.archive,public,self.pairs,FIRST)
+        def verified(p):
+            p.ticks=public.ticks.copy()
+            return self.pairs
+        def start():return asyncio.run(prepare('Gate','futures',self.archive))
+        with patch('scanner.venue_feed.ms',return_value=SECOND),patch.object(Public,'sockets') as ws:
+            hint=warm_candidates(public,self.archive)
+            self.assertTrue(hint.bars)
+            self.assertFalse(hint.metadata_current() or hint.live or hint.quotes)
+            self.assertIsNone(warm_candidates(Public('Gate','spot'),self.archive))
+            self.assertIsNone(warm_candidates(Public('OKX','futures'),self.archive))
+            with patch.object(Public,'universe',side_effect=HTTPError('',451,'blocked',{},None)):
+                with self.assertRaises(HTTPError):start()
+            ws.assert_not_called()
+            with patch.object(Public,'universe',verified):
+                ready=start()
+            self.assertTrue(ready.metadata_current())
+            self.assertEqual(ready.warmed,2)
+            self.assertTrue(ready.bars)
+            self.assertFalse(ready.fresh(SYMBOL,SECOND))
+            with patch.object(Public,'universe',return_value={'BTCUSDT':self.pairs['BTCUSDT']}):
+                other=start()
+            self.assertEqual(other.warmed,0)
+            self.assertNotIn(SYMBOL,other.native)
+            self.assertFalse(other.bars)
+        with self.archive.read_db() as db:
+            rows=db.execute("SELECT payload FROM market_observations WHERE kind LIKE 'instruments:%'").fetchall()
+            self.assertEqual(len(rows),1)
+            self.assertEqual(json.loads(rows[0][0])['checked_at'],SECOND)
+        for clock in (SECOND-1,SECOND+META_TTL*1000):
+            with patch('scanner.venue_feed.ms',return_value=clock):
+                self.assertIsNone(warm_candidates(public,self.archive))
+
+    def test_refresh_does_not_extend_ttl_on_failure(self):
+        f=self.feed
+        before=f.checked,f.refresh_by
+        def run(responses):
+            with patch.object(f.public,'universe',side_effect=responses),patch(
+                 'scanner.venue_feed.asyncio.sleep',side_effect=[None,asyncio.CancelledError()]):
+                asyncio.run(f.check_metadata())
+        with self.assertLogs('scanner.venue_feed'),self.assertRaises(asyncio.CancelledError):
+            run([TimeoutError()])
+        self.assertEqual((f.checked,f.refresh_by),before)
+        self.assertTrue(f.metadata_current())
+        f.refresh_by=0
+        with self.assertLogs('scanner.venue_feed'),self.assertRaises(asyncio.CancelledError):
+            run([HTTPError('',503,'retry',{},None)])
+        self.assertFalse(f.metadata_current())
+        with self.assertRaises(asyncio.CancelledError):run([self.pairs])
+        self.assertTrue(f.metadata_current())
+        with self.assertRaises(HTTPError):run([HTTPError('',403,'blocked',{},None)])
+        self.assertFalse(f.metadata_current())
+
+    def test_trim_conflicts_keeps_archive_quarantined(self):
+        f=self.feed
+        f.accept(self.name,'15m',WS,None,FIRST)
+        with self.assertLogs('scanner.venue_feed'):
+            f.accept(self.name,'15m',REST,None,SECOND,False)
+        f.incompatible.add((SYMBOL,'15m',END))
+        f.trim_conflicts(END+12*900000)
+        self.assertTrue(f.evidence and f.blocked and f.incompatible)
+        f.trim_conflicts(END+12*900000+1)
+        self.assertFalse(f.evidence or f.blocked or f.incompatible)
+        self.assertEqual(self.stored()[1]['status'],'QUARANTINE')
 
     def test_v1_no_invented_count(self):
         cfg=m.registry(m.old.configuration(m.old.CONFIG),{'futures':'Gate'})['V1']

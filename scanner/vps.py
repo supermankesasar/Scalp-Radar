@@ -77,6 +77,10 @@ class Live(Paper):
         self.errors = {}
         super().__init__(history,archive,StreamEngine(),home=True,config=config)
         self.streams.clear()
+        # Never restore research or preview state into the live-only worker.
+        self.watches.clear()
+        self.events={k:e for k,e in self.events.items() if e.get('code')==self.main.get(e['market'])}
+        self.recent=[e for e in self.recent if e.get('code')==self.main.get(e['market'])]
         self.codes = list(self.formulas)
 
     def attach(self,market,feed,error):
@@ -102,7 +106,7 @@ class Live(Paper):
         p = e['plan']
         name = feed.native.get(e['symbol'])
         if (not name or (p.get('venue'),p.get('native'),p.get('market')) != (feed.venue,name,e['market'])
-                or e['version'] != self.formulas[self.main[e['market']]]['id']):
+                or e['version'] != self.formulas.get(e['code'],{}).get('id')):
             e.update(state='UNAVAILABLE',endedAt=now,gap='Venue / instrument / revision unavailable')
             return
         if e['next']+e['step'] > now:
@@ -134,13 +138,22 @@ class Live(Paper):
         feed = self.streams.get(market)
         snap = self.views.get(self.main[market],{})
         count = 0
-        if feed and feed.metadata_current() and not self.errors.get(market) and 0 <= now-snap.get('decision',0) < 75000:
-            count = sum(r.get('score') is not None and not r.get('incomplete') and
-                        0 <= now-feed.quotes.get(r['symbol'],(0,0))[1] <= 10000 and
-                        0 <= now-feed.live.get(r['symbol'],0) <= 75000 for r in snap['rows'])
+        reasons={}
+        if feed:
+            if not feed.metadata_current():reasons['Metadata kedaluwarsa']=len(feed.symbols)
+            elif self.errors.get(market) or not 0<=now-snap.get('decision',0)<75000:
+                reasons['Menunggu keputusan']=len(feed.symbols)
+            else:
+                with feed.lock:
+                    for r in snap['rows']:
+                        reason=feed.wait_reason(r['symbol'],now)
+                        if not reason and (r.get('incomplete') or r.get('score') is None):
+                            reason=r.get('reason') or 'Candle belum lengkap'
+                        if reason:reasons[reason]=reasons.get(reason,0)+1
+                        else:count+=1
         return dict(venue=feed.venue if feed else None,market=market,formula=self.main[market],
                     status='READY' if count else 'WAIT' if feed else 'OFFLINE',
-                    error=self.errors.get(market),readySymbols=count,decision=snap.get('decision'),
+                    error=self.errors.get(market),readySymbols=count,waitReasons=reasons,decision=snap.get('decision'),
                     quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
                     metadataCheckedAt=feed.checked if feed else None,metadataCurrent=bool(feed and feed.metadata_current()),
                     lastQuote=feed.last_quote if feed else None,lastClosed=feed.last_bar if feed else None,
@@ -154,10 +167,21 @@ class Live(Paper):
                         sha=ROOT.name if re.fullmatch('[a-f0-9]{40}',ROOT.name) else 'local',
                         uptime=int(time.monotonic()-STARTED),at=now)
 
+    def inspect(self,code,s):
+        market=self.formulas[code]['market']
+        feed=self.streams.get(market)
+        now=ms()
+        if (not feed or self.errors.get(market) or not feed.fresh(s,now)
+                or not 0<=now-self.views.get(code,{}).get('decision',0)<75000):
+            return {'status':'UNAVAILABLE'}
+        return super().inspect(code,s)
+
     def dashboard(self,preset,now):
         with self.guard:
             board = super().dashboard(preset,now)
             if preset=='experimental':
+                futures=self.streams.get('futures')
+                missing=futures.missing_profiles(now) if futures else {}
                 for item in board['boards']:
                     f=item['formula']
                     market=f['market']
@@ -166,15 +190,18 @@ class Live(Paper):
                     item['formula']=dict(f,venue=venue)
                     item['history']=[]
                     rows=self.views.get(f['code'],{}).get('rows',[])
-                    item['scored']=sum(r.get('score') is not None and not r.get('incomplete') for r in rows)
-                    item['fresh']=bool(feed and not self.errors.get(market) and item['fresh']
-                                       and now-item['at']<75000)
-                    if venue in ('OKX','Gate') and f['code'] in ('B','D'):
-                        item.update(profile='NO_PROFILE',reason='Jumlah transaksi tidak tersedia' if f['code']=='B'
-                                    else 'Arus taker tidak tersedia',fresh=False)
-                    for key in ('signals','watch'):
-                        item[key]=[r for r in item[key] if item['fresh'] and r.get('venue')==venue
-                                   and feed.fresh(r['symbol'],now)]
+                    item['fresh']=bool(feed and feed.metadata_current() and not self.errors.get(market)
+                                       and item['fresh'] and now-item['at']<75000)
+                    if f['code'] in missing:
+                        item.update(profile='NO_PROFILE',reason=missing[f['code']],fresh=False)
+                    elif feed and not feed.metadata_current():
+                        item['reason']='Metadata kedaluwarsa'
+                    eligible={r['symbol'] for r in rows if item['fresh'] and not r.get('incomplete')
+                              and r.get('score') is not None and r.get('venue')==venue
+                              and feed.native.get(r['symbol'])==r.get('native') and feed.fresh(r['symbol'],now)}
+                    item['scored']=len(eligible)
+                    for key in ('signals','watch','tracking'):
+                        item[key]=[r for r in item[key] if r['symbol'] in eligible]
                 return board
             item = board['boards'][0]
             feed = self.streams.get(preset)
@@ -190,14 +217,17 @@ class Live(Paper):
                     tickers = dict(feed.tickers)
                 def live(r):
                     price,stamp = quotes.get(r['symbol'],(None,0))
-                    fresh = 0 <= now-stamp <= 10000 and (r['state'] not in ('LONG','SHORT','BELI') or feed.fresh(r['symbol'],now))
-                    row = dict(r,livePrice=price if fresh else None,quoteAt=stamp,**tickers.get(r['symbol'],{}))
-                    if not fresh or not item['fresh']:
-                        row.update(state='WAIT',reason='Menunggu data segar')
-                        for key in ('zone','tp','sl'):
+                    reason=feed.wait_reason(r['symbol'],now)
+                    ticker=tickers.get(r['symbol'],{})
+                    fresh=status['metadataCurrent'] and 0<=now-stamp<10000 and 0<ticker.get('quoteReceived',0)<=now
+                    row = dict(r,livePrice=price if fresh else None,quoteAt=stamp,**ticker)
+                    if reason or not fresh or not item['fresh']:
+                        row.update(state='WAIT',reason=reason or (r.get('reason') if r['state']=='WAIT' else None) or 'Menunggu data segar')
+                        for key in ('zone','tp','sl','episode'):
                             row.pop(key,None)
                     return row
                 item['rows'] = [live(r) for r in item['rows']]
+                item['tracking']=[e for e in item['tracking'] if item['fresh'] and feed.fresh(e['symbol'],now)]
                 for key in ('signals','watch'):
                     item[key] = [x for r in item[key] if (x:=live(r))['state']!='WAIT']
             else:
@@ -207,7 +237,7 @@ class Live(Paper):
     def snapshot(self,app,symbol,venue):
         with self.guard:
             feed = self.streams.get('futures')
-            if not feed or venue != feed.venue or symbol not in feed.symbols:
+            if not feed or not feed.metadata_current() or venue != feed.venue or symbol not in feed.symbols:
                 raise ValueError('Venue berganti atau tidak tersedia')
             now = ms()
             price,stamp = feed.quotes.get(symbol,(None,0))

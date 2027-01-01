@@ -138,6 +138,7 @@ def candle(venue, market, tf, raw, received, multiplier=None, ws=False):
 class Public:
     def __init__(self, venue, market):
         self.venue, self.market = venue, market
+        self.ticks = {}
         self.spot = market == 'spot'
         self.kind = 'SPOT' if self.spot else 'SWAP'
         self.root = {'Binance':'https://api.binance.com/api/v3' if self.spot else 'https://fapi.binance.com/fapi/v1',
@@ -156,7 +157,25 @@ class Public:
             classification=request(self.root,'/currencies')
         elif self.spot and self.venue=='Binance':
             classification=request(Public('Binance','futures').root,'/exchangeInfo')
-        return instruments(self.venue,self.market,data,classification)
+        pairs=instruments(self.venue,self.market,data,classification)
+        ticks={}
+        for x in data['symbols'] if self.venue=='Binance' else data:
+            if self.venue=='Binance':
+                name=x['symbol']
+                tick=next((f.get('tickSize') for f in x.get('filters',[]) if f.get('filterType')=='PRICE_FILTER'),None)
+            elif self.venue=='OKX':
+                name,tick=x['instId'],x.get('tickSz')
+            elif self.spot:
+                name=x['id']
+                tick='1e-'+str(x['precision']) if x.get('precision') is not None else None
+            else:
+                name,tick=x['name'],x.get('order_price_round')
+            try:
+                if tick and 0<float(tick)<math.inf:ticks[name]=str(tick)
+            except (TypeError,ValueError):
+                continue  # Never infer a tick from price history.
+        self.ticks={name:ticks.get(name) for name,_ in pairs.values()}
+        return pairs
 
     def history(self, name, tf, n):
         if self.venue == 'Binance':
