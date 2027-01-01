@@ -115,9 +115,11 @@ class Live(Paper):
         settle(e,bars,now,valid_kline if feed.venue=='Binance' else valid_native)
 
     def run_ticks(self):
-        with self.guard:
-            now = ms()
-            for market,feed in self.streams.items():
+        for market in MARKETS:
+            with self.guard:
+                feed=self.streams.get(market)
+                if not feed:continue
+                now = ms()
                 if not 6000 <= now%60000 < 14000 or not any(feed.fresh(s,now) for s in feed.symbols):
                     continue
                 try:
@@ -132,7 +134,7 @@ class Live(Paper):
         feed = self.streams.get(market)
         snap = self.views.get(self.main[market],{})
         count = 0
-        if feed and not self.errors.get(market) and 0 <= now-snap.get('decision',0) < 75000:
+        if feed and feed.metadata_current() and not self.errors.get(market) and 0 <= now-snap.get('decision',0) < 75000:
             count = sum(r.get('score') is not None and not r.get('incomplete') and
                         0 <= now-feed.quotes.get(r['symbol'],(0,0))[1] <= 10000 and
                         0 <= now-feed.live.get(r['symbol'],0) <= 75000 for r in snap['rows'])
@@ -140,6 +142,7 @@ class Live(Paper):
                     status='READY' if count else 'WAIT' if feed else 'OFFLINE',
                     error=self.errors.get(market),readySymbols=count,decision=snap.get('decision'),
                     quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
+                    metadataCheckedAt=feed.checked if feed else None,metadataCurrent=bool(feed and feed.metadata_current()),
                     lastQuote=feed.last_quote if feed else None,lastClosed=feed.last_bar if feed else None,
                     started=feed.started if feed else None,total=len(feed.symbols) if feed else 0)
 

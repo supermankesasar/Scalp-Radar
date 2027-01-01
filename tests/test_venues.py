@@ -25,13 +25,56 @@ PAIR = {'BTCUSDT':('BTC-USDT-SWAP',None)}
 
 class Venues(unittest.TestCase):
     def test_metadata(self):
-        ok = dict(instId='BTC-USDT-SWAP',instType='SWAP',settleCcy='USDT',ctType='linear',state='live',ruleType='normal')
+        ok = dict(instCategory='1',instId='BTC-USDT-SWAP',instType='SWAP',settleCcy='USDT',ctType='linear',state='live',ruleType='normal')
         self.assertEqual(instruments('OKX','futures',[ok]),PAIR)
         for key,value in [('ctType','inverse'),('instId','PAXG-USDT-SWAP'),('instId','TSLA-USDT-SWAP'),('state','suspend')]:
             self.assertFalse(instruments('OKX','futures',[dict(ok,**{key:value})]))
-        a = dict(name='BTC_USDT',type='direct',in_delisting=False,quanto_multiplier='0.1')
+        a = dict(name='BTC_USDT',type='direct',contract_type='',status='trading',is_pre_market=False,in_delisting=False,quanto_multiplier='0.1')
         self.assertEqual(instruments('Gate','futures',[a])['BTCUSDT'],('BTC_USDT',.1))
         self.assertFalse(instruments('Gate','futures',[dict(a,in_delisting=True)]))
+
+        for cat in ('stocks','indices','metals','commodities','forex',None):
+            self.assertFalse(instruments('Gate','futures',[dict(a,contract_type=cat)]))
+        self.assertFalse(instruments('Gate','futures',[dict(a,is_pre_market=True)]))
+        for cat in ('3','4','',None):
+            self.assertFalse(instruments('OKX','futures',[dict(ok,instCategory=cat)]))
+        self.assertIn('UNI2USDT',instruments('OKX','futures',[dict(ok,instId='UNI2-USDT-SWAP')]))
+
+    def test_gate_spot_requires_verified_currency(self):
+        def eligible(name,**kw):
+            pair=dict(id=name+'_USDT',base=name,quote='USDT',type='normal',trade_status='tradable')
+            asset=dict(currency=name,category=[],chain='ETH',chains=[{}],delisted=False,trade_disabled=False)
+            return instruments('Gate','spot',[pair],[dict(asset,**kw)])
+        self.assertTrue(eligible('GNO'))
+        for x in ('BTC3S','AAPL3L','XAUT','PAXG','XAU'):
+            self.assertFalse(eligible(x))
+        for kw in (dict(category=None),dict(category=['stocks']),dict(category=['forex']),
+                   dict(category=['metals']),dict(delisted=True),dict(trade_disabled=True),dict(chains=[])):
+            self.assertFalse(eligible('NEW',**kw))
+
+    def test_binance_spot_needs_verified_asset_class(self):
+        spot=dict(symbol='GNOUSDT',baseAsset='GNO',quoteAsset='USDT',status='TRADING',isSpotTradingAllowed=True)
+        info=dict(symbols=[spot])
+        contract=dict(spot,contractType='PERPETUAL',marginAsset='USDT',underlyingType='COIN',underlyingSubType=['Crypto'])
+        self.assertFalse(instruments('Binance','spot',info))
+        self.assertIn('GNOUSDT',instruments('Binance','spot',info,dict(symbols=[contract])))
+        self.assertFalse(instruments('Binance','spot',info,dict(symbols=[dict(contract,underlyingType='EQUITY')])))
+
+    def test_shards_cover_each_instrument_once(self):
+        names=['ASSET%dUSDT'%i for i in range(1501)]
+        for venue in ('Binance','Gate','OKX'):
+            with self.subTest(venue=venue):
+                seen=[]
+                for url,requests in Public(venue,'futures').sockets(names,{'1m':1,'15m':1}):
+                    if venue=='Binance':
+                        self.assertLess(len(url),8000)
+                        seen.extend(t.split('@')[0].upper() for t in url.split('=')[1].split('/') if t.endswith('@ticker'))
+                    elif venue=='Gate':
+                        seen.extend(requests[0]['payload'])
+                    else:
+                        self.assertLess(len(json.dumps(requests).encode()),64000)
+                        seen.extend(x['instId'] for x in requests[0]['args'] if x['channel']=='tickers')
+                self.assertEqual(seen,names)
 
     def test_candles(self):
         def ok(x):return candle('OKX','futures','1m',x,NOW)
@@ -134,6 +177,14 @@ class Venues(unittest.TestCase):
             with hist.db() as con:
                 self.assertEqual([x[0] for x in con.execute('SELECT version FROM paper_events')],[live.formulas['V1']['id']])
                 self.assertEqual(con.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],0)
+            with patch('scanner.forward.time.time',return_value=(now+66000)/1000), \
+                 patch.object(live,'analyze') as skipped:
+                live.tick('futures',now+60000)
+                skipped.assert_not_called()
+                self.assertEqual(live.metrics['futures']['deferred'],1)
+            with hist.db() as con:
+                self.assertEqual(con.execute('SELECT count(*) FROM paper_events WHERE version=?',
+                    (live.formulas['C']['id'],)).fetchone()[0],0)
             live.attach('futures',None,'test')
             self.assertFalse(any(v['signals'] for v in live.dashboard('experimental',now)['boards']))
 
@@ -245,6 +296,38 @@ class GateConflict(unittest.TestCase):
             f.accept(self.name,'15m',REST,None,SECOND+18000,False)
         self.assertFalse(f.blocked)
         self.assertEqual(self.stored()[1]['bar'][4],'0.0439')
+
+    def test_archive_is_not_a_live_quote_or_a_gap_fill(self):
+        f=self.feed
+        f.accept(self.name,'15m',REST,None,FIRST,False)
+        self.archive._write_rows(f.pending)
+        def restored(t):
+            other=Feed('Gate','futures',self.pairs,self.archive)
+            with patch('scanner.venue_feed.ms',return_value=t):
+                other.restore()
+            return other
+        self.assertFalse(restored(FIRST-1).bars)
+        warm=restored(SECOND)
+        self.assertIsNotNone(warm.candles(SYMBOL,'15m',1,SECOND))
+        self.assertIsNone(warm.candles(SYMBOL,'15m',2,SECOND))
+        self.assertEqual(warm.candle_origins[SYMBOL,'15m'][END],('REST',FIRST,FIRST))
+        self.assertEqual((warm.live,warm.quotes,warm.pending),({},{},[]))
+        stamp=warm.stamp(SYMBOL,['15m'],SECOND)
+        with self.assertLogs('scanner.venue_feed'):
+            warm.accept(self.name,'15m',WS,None,SECOND)
+        self.assertNotEqual(stamp,warm.stamp(SYMBOL,['15m'],SECOND))
+        self.assertIsNone(warm.candles(SYMBOL,'15m',1,SECOND))
+
+    def test_metadata_change_blocks_existing_feed(self):
+        f=self.feed
+        t=OPEN+60001
+        f.accept(self.name,'1m',WS,None,t)
+        f.accept(self.name,None,('0.04372',None,None),t,t)
+        self.assertTrue(f.fresh(SYMBOL,t))
+        with patch.object(f.public,'universe',return_value={'BTCUSDT':self.pairs['BTCUSDT']}), \
+             patch('scanner.venue_feed.asyncio.sleep',return_value=None):
+            asyncio.run(f.check_metadata())
+        self.assertFalse(f.fresh(SYMBOL,t))
 
     def test_unresolved_minute_cannot_settle(self):
         f=self.feed

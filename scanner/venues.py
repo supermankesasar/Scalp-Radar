@@ -12,8 +12,7 @@ from spot_flow import swing_symbols
 from stream_engine import TF
 
 ORDER = ('Binance', 'OKX', 'Gate')
-# Conservative reviewed base assets for the small live VPS. No suffix-only admission.
-BASES = 'BTC ETH SOL XRP BNB DOGE ADA TRX LINK LTC BCH AVAX DOT NEAR SUI APT TON ARB OP UNI ATOM ETC FIL ICP INJ AAVE HBAR XLM ALGO SHIB PEPE WLD SEI FET RENDER POL TIA CRV LDO STX'.split()
+EXCLUDED = {'XAU','XAG','XPT','XPD','XAUT','PAXG','GOLD','SILVER','TSLA','AAPL','NVDA','SPY','QQQ','USD','EUR','JPY','GBP','CHF','AUD','NZD','CNY','HKD'}
 
 
 def order():
@@ -35,42 +34,60 @@ def request(base, path, **params):
     return data
 
 
-def instruments(venue, market, metadata):
+def instruments(venue, market, metadata, classification=None):
+    """Return only native, active USDT products with a reviewed asset classification."""
     spot = market == 'spot'
     pairs = {}
+    now = time.time()
     if venue == 'Binance':
         names = swing_symbols(metadata) if spot else signal_symbols(metadata, include_gold=False)
+        if spot:
+            # Spot exchangeInfo alone also admits tokenized shares. Require independent
+            # COIN/Crypto classification of the exact base from Binance's own metadata.
+            names &= signal_symbols(classification or {},include_gold=False)
         pairs = {s:(s,None) for s in names}
     elif venue == 'OKX':
         for x in metadata:
             name = x['instId']
             base = name.split('-')[0]
-            if x['state'] != 'live' or x.get('ruleType') != 'normal':
+            if (x['state']!='live' or x.get('ruleType')!='normal' or x.get('instCategory')!='1'
+                    or x.get('stk') or (x.get('expTime') and int(x['expTime']) <= now*1000)):
                 continue
             if spot:
-                if x['instType'] != 'SPOT' or x['quoteCcy'] != 'USDT' or x['baseCcy'] != base or name != base+'-USDT':
+                if x['instType']!='SPOT' or x['quoteCcy']!='USDT' or x['baseCcy']!=base or name!=base+'-USDT':
                     continue
-            elif (x['instType'] != 'SWAP' or x['settleCcy'] != 'USDT' or
-                  x['ctType'] != 'linear' or name != base+'-USDT-SWAP'):
+            elif (x['instType']!='SWAP' or x['settleCcy']!='USDT' or x['ctType']!='linear'
+                  or name!=base+'-USDT-SWAP'):
                 continue
-            pairs[base+'USDT'] = (name,None)
-    else:
+            pairs[base+'USDT']=(name,None)
+    elif venue=='Gate':
+        assets={x['currency']:x for x in classification or []}
         for x in metadata:
-            name = x['id' if spot else 'name']
+            name=x['id' if spot else 'name']
             if not name.endswith('_USDT'):
                 continue
+            base=name[:-5]
             if spot:
-                if x['trade_status'] != 'tradable' or x['quote'] != 'USDT' or x['base']+'_USDT' != name:
+                a=assets.get(base,{})
+                if (x['trade_status']!='tradable' or x['quote']!='USDT' or x['base']!=base
+                        or x.get('type')!='normal' or a.get('category')!=[] or a.get('trade_disabled') is not False
+                        or a.get('delisted') is not False or not a.get('chains') or a.get('chain')=='ITSNOTACHAIN'
+                        or (a.get('tokenized_security_info') or {}).get('current_multiplier')
+                        or max(int(x.get(k) or 0) for k in ('buy_start','sell_start'))>now):
                     continue
-                multiplier = None
+                multiplier=None
             else:
-                if x['type'] != 'direct' or x['in_delisting'] is not False or x.get('status','trading') != 'trading':
+                if (x['type']!='direct' or x.get('in_delisting') is not False or x.get('status')!='trading'
+                        or x.get('is_pre_market') is not False or x.get('contract_type')!=''
+                        or int(x.get('launch_time') or 0)>now):
                     continue
-                multiplier = float(x['quanto_multiplier'])
-                if not math.isfinite(multiplier) or multiplier <= 0:
+                multiplier=float(x['quanto_multiplier'])
+                if not math.isfinite(multiplier) or multiplier<=0:
                     continue
-            pairs[name.replace('_','')] = (name,multiplier)
-    return {s:pairs[s] for s in (b+'USDT' for b in BASES) if s in pairs}
+            pairs[base+'USDT']=(name,multiplier)
+    return {s:pairs[s] for s in sorted(pairs,key=lambda s:(s not in ('BTCUSDT','ETHUSDT'),s))
+            if s.endswith('USDT') and s[:-4].isalnum() and s[:-4] not in EXCLUDED
+            and not s[:-4].endswith(('3L','3S','5L','5S'))}
 
 
 def valid_native(row, step):
@@ -134,7 +151,12 @@ class Public:
             data = request(self.root,'/public/instruments',instType=self.kind)
         else:
             data = request(self.root,'/currency_pairs' if self.spot else '/contracts')
-        return instruments(self.venue,self.market,data)
+        classification=None
+        if self.spot and self.venue=='Gate':
+            classification=request(self.root,'/currencies')
+        elif self.spot and self.venue=='Binance':
+            classification=request(Public('Binance','futures').root,'/exchangeInfo')
+        return instruments(self.venue,self.market,data,classification)
 
     def history(self, name, tf, n):
         if self.venue == 'Binance':
@@ -147,16 +169,18 @@ class Public:
     def sockets(self, names, frames):
         if self.venue == 'Binance':
             base = 'wss://stream.binance.com:443' if self.spot else 'wss://fstream.binance.com/market'
-            topics = [s.lower()+'@'+k for s in names for k in ['ticker',*('kline_'+t for t in frames)]]
-            yield base+'/stream?streams='+'/'.join(topics), []
+            for i in range(0,len(names),32):
+                topics = [s.lower()+'@'+k for s in names[i:i+32] for k in ['ticker',*('kline_'+t for t in frames)]]
+                yield base+'/stream?streams='+'/'.join(topics), []
         elif self.venue == 'OKX':
             for route, topics in [('public',['tickers']),('business',['candle'+t.replace('h','H') for t in frames])]:
-                args = [dict(channel=k,instId=s) for s in names for k in topics]
-                yield 'wss://ws.okx.com:8443/ws/v5/'+route, [dict(op='subscribe',args=args)]
+                for i in range(0,len(names),80):
+                    args = [dict(channel=k,instId=s) for s in names[i:i+80] for k in topics]
+                    yield 'wss://ws.okx.com:8443/ws/v5/'+route, [dict(op='subscribe',args=args)]
         else:
             url = 'wss://api.gateio.ws/ws/v4/' if self.spot else 'wss://fx-ws.gateio.ws/v4/ws/usdt'
-            for i in range(0,len(names),12):
-                part = names[i:i+12]
+            for i in range(0,len(names),40):
+                part = names[i:i+40]
                 topics = [('tickers',part)]+[('candlesticks',[t,s]) for s in part for t in frames]
                 yield url,[dict(time=int(time.time()),channel=self.market+'.'+k,event='subscribe',payload=p) for k,p in topics]
 

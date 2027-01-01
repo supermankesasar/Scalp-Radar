@@ -209,13 +209,26 @@ class Paper:
     def analyze(self,market,s,now,codes,quote):
         spot=market=='spot'
         learning=bool(self.learning and not spot and now>=self.cut)
-        frames=self.frames(market,s,now,learning or any(k.startswith('V') for k in codes))
         rows={};g={}
-        if frames:
+        feed=self.streams[market]
+        cached=None
+        if spot and self.ephemeral:
+            stamp=feed.stamp(s,m.SPOT,now)
+            saved=feed.derived.get(s)
+            if saved and saved[0]==stamp and saved[1]['known']<=now:
+                cached=saved[1]
+                self.cache.hits+=1
+        frames=None if cached else self.frames(market,s,now,learning or any(k.startswith('V') for k in codes))
+        if frames or cached:
             try:
-                g=m.spot_features(frames) if spot else m.futures(frames)
-                g.update(known=max(x[2] for x in frames.values()),receipt=max(x[3] for x in frames.values()),
-                         quote=quote[0],quoteAt=quote[1])
+                if cached:
+                    g=cached.copy()
+                else:
+                    g=m.spot_features(frames) if spot else m.futures(frames)
+                    g.update(known=max(x[2] for x in frames.values()),receipt=max(x[3] for x in frames.values()))
+                    if spot and self.ephemeral:
+                        feed.derived[s]=(stamp,g.copy())
+                g.update(quote=quote[0],quoteAt=quote[1])
                 if not spot:
                     g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
                 if learning:
@@ -285,10 +298,16 @@ class Paper:
                     codes.append(e['code'])
         selected={k:[] for k in codes}
         pending={};inputs={}
+        if self.ephemeral and symbols:
+            offset=(at//M*97)%len(symbols)
+            symbols=symbols[offset:]+symbols[:offset]
+        deferred=0
         for s in symbols:
-            if self.ephemeral and not feed.fresh(s,asof):
+            late=self.ephemeral and time.time()*1000>=at+13000
+            if self.ephemeral and (late or not feed.fresh(s,asof)):
+                deferred+=int(late)
                 price,t=quotes.get(s,(None,0))
-                pending[s]={k:dict(code=k,symbol=s,state='WAIT',reason='Menunggu candle WS dan kuotasi baru',
+                pending[s]={k:dict(code=k,symbol=s,state='WAIT',reason='Batas waktu siklus' if late else 'Menunggu candle WS dan kuotasi baru',
                             incomplete=True,venue=feed.venue,native=feed.native[s],market=market,
                             livePrice=price,quoteAt=t,observedAt=asof) for k in codes}
                 inputs[s]={}
@@ -297,7 +316,15 @@ class Paper:
             if not spot:
                 main=pending[s][self.main[market]]
                 for tf in ('1h','4h'):
-                    main['trend'+tf]=self.cache.trend(feed,s,tf,asof)
+                    key=(s,tf)
+                    saved=feed.derived.get(key) if self.ephemeral else None
+                    stamp=feed.stamp(s,[tf],asof) if self.ephemeral else None
+                    if saved and saved[0]==stamp and saved[1]<=asof:
+                        main['trend'+tf]=saved[2]
+                        self.cache.hits+=1
+                    else:
+                        value=main['trend'+tf]=self.cache.trend(feed,s,tf,asof)
+                        if self.ephemeral and value is not None:feed.derived[key]=(stamp,asof,value)
         now=int(time.time()*1000)
         testing=not self.home and not spot and now<self.cut
         changes=[];ended=[]
@@ -339,6 +366,7 @@ class Paper:
                 age=now-r['quoteAt']
                 reason=None
                 if not authorized and not e:reason='Eksperimen selesai'
+                elif self.ephemeral and not feed.metadata_current():reason='Metadata kedaluwarsa'
                 elif not 0<=age<=10000:reason='Quote kedaluwarsa'
                 elif now-at>15000:reason='Keputusan terlambat'
                 elif spot and at%TF['1h']!=0 and not e:reason='Menunggu close 1h'
@@ -410,7 +438,7 @@ class Paper:
         if spot:
             self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
             self.last[market]=at
-            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,misses=self.cache.misses)
+            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,misses=self.cache.misses,deferred=deferred)
             return
         with self.history.db() as db:
             if record:
@@ -429,7 +457,7 @@ class Paper:
         self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
         self.last[market]=at
         self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,
-                                  misses=self.cache.misses,windows=len(self.cache.items),bytes=len(payload or b''))
+                                  misses=self.cache.misses,windows=len(self.cache.items),bytes=len(payload or b''),deferred=deferred)
 
         if self.learning and asof>=self.cut:
             try:
