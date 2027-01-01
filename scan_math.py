@@ -111,7 +111,8 @@ def parse_klines(rows, now_ms):
             "time": int(c[0]), "closeTime": int(c[6]),
             "open": float(c[1]), "high": float(c[2]), "low": float(c[3]),
             "close": float(c[4]), "volume": float(c[5]),
-            "quoteVolume": float(c[7]), "takerBuyQuote": float(c[10]), "tradeCount": int(c[8]),
+            "quoteVolume": float(c[7]), "takerBuyQuote": None if c[10] is None else float(c[10]),
+            "tradeCount": None if c[8] is None else int(c[8]),
         })
     return out
 
@@ -150,7 +151,7 @@ def indicators(rows):
         "rsi14": rsi(close), "macdHistogram": hist,
         "bollinger": {"lower": mid-2*sd, "middle": mid, "upper": mid+2*sd},
         "atr14": atr(rows), "volumeRatio": relative_volume(rows),
-        "takerBuySharePct": 100 * cur['takerBuyQuote'] / cur['quoteVolume'] if cur['quoteVolume'] else None,
+        "takerBuySharePct": 100 * cur['takerBuyQuote'] / cur['quoteVolume'] if cur['quoteVolume'] and cur['takerBuyQuote'] is not None else None,
     }
 
 

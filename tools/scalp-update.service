@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify Scalp Radar main and switch releases
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/scalp-radar/update.enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/scalp-update timer
+TimeoutStartSec=50min
+Nice=12
+IOSchedulingClass=idle
+PrivateTmp=yes
+ProtectHome=yes

@@ -1,0 +1,313 @@
+"""Linux live-only entry point. No Windows worker or Binance-only route is started."""
+import asyncio
+from contextlib import closing
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import sqlite3
+import sys
+import threading
+import time
+from urllib.parse import urlparse, parse_qs
+
+from scanner import momentum as m
+from scanner.forward import Paper, register, settle
+from scanner.venue_feed import supervise, kind, WINDOWS
+from scanner.venues import valid_native, order
+from stream_engine import StreamEngine, ms
+from candle_recovery import valid_kline
+from market_archive import MARKET_LIMIT
+
+ROOT = Path(__file__).resolve().parents[1]
+STARTED = time.monotonic()
+MARKETS = ('futures','spot')
+
+
+def preflight():
+    order()
+    config = m.old.configuration()
+    if (not os.environ.get('SCANNER_FORMULAS') or not Path(os.environ['SCANNER_FORMULAS']).is_absolute()
+            or Path(os.environ['SCANNER_FORMULAS']).resolve().is_relative_to(ROOT)):
+        raise ValueError('External SCANNER_FORMULAS required')
+    policy = config['paper']
+    if policy['main'] != {'futures':'V1','spot':'S1'} or policy['experimental'] != []:
+        raise ValueError('VPS requires V1/S1 without experiments')
+    expected = m.registry(m.old.configuration(ROOT/'formulas.json'))
+    if m.registry(config) != expected:
+        raise ValueError('Unexpected local formula revision')
+    from tools.start_fresh import validate_pair
+    path = Path(os.environ['SCANNER_DB'])
+    if path.name != 'signals.sqlite3' or not path.is_absolute() or path.resolve() != path:
+        raise ValueError('Unexpected data location')
+    validate_pair(path.parent)
+    for p,table,cols in [(path,'screening_formulas',4),(path.with_name('market.sqlite3'),'market_observations',5)]:
+        if p.is_symlink():
+            raise ValueError('Symlink database')
+        with closing(sqlite3.connect(p.as_uri()+'?mode=ro',uri=True)) as db:
+            db.execute('PRAGMA query_only=ON')
+            info = db.execute(f'PRAGMA table_info({table})').fetchall()
+            if len(info)!=cols:
+                raise ValueError('Unsupported schema')
+            if cols == 5:
+                page = db.execute('PRAGMA page_size').fetchone()[0]
+                if ([c[1] for c in info] != ['kind','symbol','source_ts','received_at','payload']
+                        or [c[5] for c in info] != [1,2,3,0,0]
+                        or p.stat().st_size > ((MARKET_LIMIT-MARKET_LIMIT//100)//(2*page+32))*page):
+                    raise ValueError('Incompatible market archive or journal budget')
+            else:
+                db.execute('SELECT id,formula,config,evaluation FROM screening_formulas LIMIT 0')
+                for table,fields in [('paper_events','id version symbol decision state payload'),
+                                     ('paper_ticks','market at decision payload')]:
+                    actual = [x[1] for x in db.execute(f'PRAGMA table_info({table})')]
+                    if actual and actual != fields.split():
+                        raise ValueError('Incompatible state schema')
+    return config
+
+
+class Live(Paper):
+    def __init__(self, history, archive, config):
+        self.config = config
+        self.guard = threading.RLock()
+        self.errors = {}
+        super().__init__(history,archive,StreamEngine(),home=True,config=config)
+        self.streams.clear()
+
+    def attach(self,market,feed,error):
+        with self.guard:
+            code = self.main[market]
+            self.views.pop(code,None)
+            self.last.pop(market,None)
+            self.errors[market] = error
+            self.streams.pop(market,None)
+            if feed:
+                self.streams[market] = feed
+                formulas = m.registry(self.config,{k:v.venue for k,v in self.streams.items()})
+                with self.history.db() as db:
+                    register(db,formulas)
+                self.formulas = formulas
+                self.cache = m.Windows(tuple(f['id'] for f in formulas.values()),limit=600)
+                if market == 'spot':
+                    self.spot = feed
+
+    def recover(self,e,now):
+        feed = self.streams[e['market']]
+        p = e['plan']
+        name = feed.native.get(e['symbol'])
+        if (not name or (p.get('venue'),p.get('native'),p.get('market')) != (feed.venue,name,e['market'])
+                or e['version'] != self.formulas[self.main[e['market']]]['id']):
+            e.update(state='UNAVAILABLE',endedAt=now,gap='Venue / instrument / revision unavailable')
+            return
+        if e['next']+e['step'] > now:
+            return
+        key = kind(feed.venue,feed.market,'1m')
+        with self.archive.read_db() as db:
+            bars = {t+1-e['step']:(at,json.loads(payload)['bar']) for t,at,payload in db.execute(
+                'SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? '
+                'AND source_ts BETWEEN ? AND ? AND received_at<=?',(key,name,e['next'],now-1,now))}
+        settle(e,bars,now,valid_kline if feed.venue=='Binance' else valid_native)
+
+    def run_ticks(self):
+        with self.guard:
+            now = ms()
+            for market,feed in self.streams.items():
+                if not 6000 <= now%60000 < 14000 or not any(feed.fresh(s,now) for s in feed.symbols):
+                    continue
+                try:
+                    self.tick(market,now)
+                    self.errors[market] = None
+                    if self.status(market,ms())['readySymbols']:
+                        feed.evaluated = ms()
+                except Exception as exc:
+                    self.errors[market] = type(exc).__name__
+
+    def status(self,market,now):
+        feed = self.streams.get(market)
+        snap = self.views.get(self.main[market],{})
+        count = 0
+        if feed and not self.errors.get(market) and 0 <= now-snap.get('decision',0) < 75000:
+            count = sum(r.get('score') is not None and not r.get('incomplete') and
+                        0 <= now-feed.quotes.get(r['symbol'],(0,0))[1] <= 10000 and
+                        0 <= now-feed.live.get(r['symbol'],0) <= 75000 for r in snap['rows'])
+        return dict(venue=feed.venue if feed else None,market=market,formula=self.main[market],
+                    status='READY' if count else 'WAIT' if feed else 'OFFLINE',
+                    error=self.errors.get(market),readySymbols=count,decision=snap.get('decision'),
+                    quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
+                    lastQuote=feed.last_quote if feed else None,lastClosed=feed.last_bar if feed else None,
+                    started=feed.started if feed else None,total=len(feed.symbols) if feed else 0)
+
+    def health(self):
+        with self.guard:
+            now = ms()
+            markets = {k:self.status(k,now) for k in MARKETS}
+            return dict(ok=all(v['readySymbols'] for v in markets.values()),markets=markets,
+                        sha=ROOT.name if re.fullmatch('[a-f0-9]{40}',ROOT.name) else 'local',
+                        uptime=int(time.monotonic()-STARTED),at=now)
+
+    def dashboard(self,preset,now):
+        with self.guard:
+            board = super().dashboard(preset,now)
+            if preset not in MARKETS:
+                return board
+            item = board['boards'][0]
+            feed = self.streams.get(preset)
+            status = self.status(preset,now)
+            board.update(provider=status,errors=status['error'],total=item['total'],successful=status['readySymbols'])
+            item['formula'] = dict(item['formula'],venue=status['venue'] or 'OFFLINE')
+            if not status['readySymbols']:
+                item.update(fresh=False,signals=[],watch=[])
+            if feed:
+                with feed.lock:
+                    quotes = dict(feed.quotes)
+                    tickers = dict(feed.tickers)
+                def live(r):
+                    price,stamp = quotes.get(r['symbol'],(None,0))
+                    fresh = 0 <= now-stamp <= 10000
+                    row = dict(r,livePrice=price if fresh else None,quoteAt=stamp,**tickers.get(r['symbol'],{}))
+                    if not fresh or not item['fresh']:
+                        row.update(state='WAIT',reason='Menunggu data segar')
+                        for key in ('zone','tp','sl'):
+                            row.pop(key,None)
+                    return row
+                item['rows'] = [live(r) for r in item['rows']]
+                for key in ('signals','watch'):
+                    item[key] = [x for r in item[key] if (x:=live(r))['state']!='WAIT']
+            else:
+                board['spotStatus'] = dict(online=0,recovered=0,error=status['error'])
+            return board
+
+    def snapshot(self,app,symbol,venue):
+        with self.guard:
+            feed = self.streams.get('futures')
+            if not feed or venue != feed.venue or symbol not in feed.symbols:
+                raise ValueError('Venue berganti atau tidak tersedia')
+            now = ms()
+            price,stamp = feed.quotes.get(symbol,(None,0))
+            charts,ind = {},{}
+            for tf,n in WINDOWS['futures'].items():
+                bars = feed.candles(symbol,tf,n,now,require=False,observed_at=now)
+                data,charts[tf] = app.detail_bars(bars or [],tf,now,valid_native if venue!='Binance' else valid_kline)
+                if data and data[-1]['closeTime'] != now//m.old.TF[tf]*m.old.TF[tf]-1:
+                    data = []
+                ind[tf] = app.detail_indicators(data)
+            if not ind['5m']['time']:
+                raise ValueError('Candle 5m belum siap')
+            return dict(symbol=symbol,source=venue+' · '+feed.native[symbol],generatedAt=now,
+                        indicators=ind,charts=charts,chart5m=charts.pop('5m'),lastPrice=price if 0<=now-stamp<=10000 else None,
+                        issues=[],fundingRatePct=None,markPrice=None,openInterest=dict(available=False),
+                        vwap=dict(value=None),analysis=dict(status='WAIT',marketRegime='Paper',riskIllustration=None,
+                        trend1h='—',trend4h='—',reasons=['Lihat rincian formula paper.']))
+
+def admin_allowed(headers):
+    # Nginx must overwrite (never append) this header from the authenticated account.
+    user = os.getenv('SCANNER_ADMIN_USER','')
+    return bool(re.fullmatch('[A-Za-z0-9_.-]{1,40}',user) and user.lower() not in ('mama','test')
+                and headers.get_all('X-Scalp-User') == [user])
+
+
+def admin(live):
+    import psutil
+    root = Path(os.environ['SCANNER_DB']).parent
+    mem = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    disk = shutil.disk_usage(root)
+    sizes = {name:sum(p.stat().st_size for p in root.glob(name+'.sqlite3*') if p.is_file())
+             for name in ('signals','market')}
+    status = Path('/opt/scalp-releases/status')
+    return dict(**live.health(),cpu=psutil.cpu_percent(.12),ram=[mem.total-mem.available,mem.total],
+                swap=[swap.used,swap.total],disk=[disk.used,disk.total],db=sizes,
+                updater=status.read_text()[:100] if status.is_file() else 'Tidak ada status',
+                enabled=Path('/etc/scalp-radar/update.enabled').is_file())
+
+
+def handler(app,live):
+    class Handler(app.Handler):
+        def reply(self,status,obj):
+            self._reply(status,json.dumps(obj,allow_nan=False).encode(),'application/json')
+
+        def do_GET(self):
+            route = urlparse(self.path)
+            path = route.path
+            query = {k:v[0] for k,v in parse_qs(route.query).items()}
+            if path in ('/','/index.html','/ui.js','/sw.js','/manifest.webmanifest','/icon.png','/api/live-config'):
+                return super().do_GET()
+            if path == '/api/health':
+                data = live.health()
+                return self.reply(200 if data['ok'] else 503,data)
+            if path == '/api/admin' and admin_allowed(self.headers):
+                return self.reply(200,admin(live))
+            if path == '/api/scan' and query.get('preset','futures') in MARKETS:
+                return self.reply(200,live.dashboard(query.get('preset','futures'),ms()))
+            if path == '/api/usdt':
+                data = app.usdt_tracker()
+                with live.guard:
+                    feed = live.streams.get('spot')
+                    if feed and 'BTCUSDT' in feed.quotes:
+                        with feed.lock:
+                            price,t = feed.quotes['BTCUSDT']
+                            points = list(feed.btc)
+                        data['markets']['BTC'] = dict(price=price,source=feed.venue+' Spot BTC/USDT',at=t,
+                            changePct=100*(price/points[0][1]-1) if len(points)>1 else None,points=points,
+                            status='FRESH' if 0<=ms()-t<=10000 else 'STALE')
+                return self.reply(200,data)
+            if path == '/api/paper/inspect' and query.get('code') in live.main.values():
+                with live.guard:
+                    return self.reply(200,live.inspect(query['code'],query.get('symbol')))
+            if path == '/api/snapshot':
+                try:
+                    return self.reply(200,live.snapshot(app,query.get('symbol'),query.get('venue')))
+                except ValueError as exc:
+                    return self.reply(503,dict(error=str(exc)))
+            return self.reply(404,dict(error='Tidak tersedia'))
+
+        def do_POST(self):
+            self.reply(405,dict(error='Read only'))
+
+        def log_message(self,*args):
+            pass
+    return Handler
+
+
+async def serve():
+    config = preflight()
+    os.environ.update(SCANNER_COMPACT='1',SCANNER_PAPER='home')
+    import app
+    app.USDT_MARKETS.pop('BTC',None)
+    live = app.PAPER = Live(app.SCREEN_HISTORY,app.ARCHIVE,config)
+    http = ThreadingHTTPServer(('127.0.0.1',8765),handler(app,live))
+    thread = threading.Thread(target=http.serve_forever,daemon=True)
+    thread.start()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT,signal.SIGTERM):
+        loop.add_signal_handler(sig,stop.set)
+    tasks = [asyncio.create_task(supervise(market,app.ARCHIVE,live.attach)) for market in MARKETS]
+    try:
+        while not stop.is_set():
+            for task in tasks:
+                if task.done():
+                    task.result()
+            await asyncio.to_thread(live.run_ticks)
+            await asyncio.sleep(.5)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        http.shutdown()
+        http.server_close()
+        thread.join()
+
+
+if __name__ == '__main__':
+    if not sys.platform.startswith('linux') or os.getuid()==0:
+        raise SystemExit('Linux VPS non-root only')
+    if (os.environ.get('SCANNER_DB')!='/var/lib/scalp-radar/database/signals.sqlite3' or
+            os.environ.get('SCANNER_FORMULAS')!='/etc/scalp-radar/formulas.json'):
+        raise SystemExit('Unexpected local profile')
+    if sys.argv[1:] == ['--preflight']:
+        preflight()
+    else:
+        asyncio.run(serve())

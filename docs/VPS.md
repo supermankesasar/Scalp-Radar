@@ -1,66 +1,63 @@
-# Scalp Radar di VPS Linux
+# Ubuntu 24.04 · live V1 + S1
 
-Target awal adalah satu scanner di Ubuntu 24.04 dengan systemd. Dashboard dipakai secara pribadi melalui SSH. API aplikasi belum memiliki login. Jangan membuka port 8765 di firewall publik. Untuk akses bersama, pasang autentikasi dan HTTPS di depan aplikasi terlebih dahulu.
+Rilis ini untuk pemeriksaan Alfred. Tidak ada proses pemasangan di PC pengguna. Aplikasi hanya mendengar di 127.0.0.1:8765. Nginx, autentikasi, TLS, SSH, Cockpit dan database tetap dikelola di VPS. Tidak ada order. Jangan membuka port Python.
 
-## Instalasi baru
+## Perilaku pasar
 
-Gunakan akun administrator VPS. Perintah berikut mengasumsikan folder aplikasi dan akun layanan belum ada. Kode dan data disimpan terpisah. Mesin kantor dan rumah tidak perlu dihubungkan.
+Urutan default Binance, OKX, Gate. SCANNER_VENUES di live.env menerima daftar berurutan dengan ejaan persis ini. Satu sesi aktif per pasar, tidak ada penggabungan harga antarvenue. Metadata dan seed REST publik dari venue aktif, selanjutnya WS ticker dan candle native. Recovery REST hanya untuk jendela yang hilang. Revalidasi metadata tiap enam jam. Penolakan 403/451 menahan venue enam jam, limit 418/429 sepuluh menit, gangguan lain 60–900 detik. Tidak ada proxy atau rotasi jaringan. Pilihan tetap tunduk pada kelayakan lokasi masing-masing exchange. Handshake tidak membuat layanan siap.
 
-```sh
-sudo apt-get update
-sudo apt-get install -y git python3-venv curl
-sudo useradd --system --user-group --home-dir /var/lib/scalp-radar --shell /usr/sbin/nologin scalpradar
-sudo git clone --branch main --single-branch https://github.com/supermankesasar/Scalp-Radar.git /opt/scalp-radar
-cd /opt/scalp-radar
-sudo python3 -m venv .venv
-sudo .venv/bin/python -m pip install -r requirements-unified.txt
-sudo install -d -m 0750 -o scalpradar -g scalpradar /var/lib/scalp-radar
-sudo install -m 0644 tools/scalp-radar.service /etc/systemd/system/scalp-radar.service
-```
+Lingkup VPS awal sengaja terbatas pada daftar 40 basis kripto yang ditinjau di scanner/venues.py, kemudian disaring metadata aktif USDT per market. Tidak ada pembatasan ini pada data OFFICE. Futures perpetual linear, Spot native. Gate memakai pengali kontrak dan quote amount, OKX swap memakai volCcy sebagai base dan volCcyQuote sebagai quote. Penanda final OKX confirm=1, Gate WS w=true, Spot REST closed=true, Gate Futures REST harus selesai sebelum request dimulai. Harga/volume harus konsisten. Acuan [OKX](https://my.okx.com/docs-v5/en/), [Gate WS](https://www.gate.com/docs/developers/futures/), [Gate REST](https://www.gate.com/docs/developers/apiv4/en/).
 
-Inisialisasi **pasangan database Fresh** sekali. Perintah menolak direktori yang sudah memiliki database, tidak menghapus riwayat, dan tidak memakai DB legacy.
+Trade count dan taker tidak diisi dari volume. V1 tetap memakai jendela 180/36/12. Pada Gate dan OKX, saat pertumbuhan volume 3/3 >1, kontribusi aktivitas tidak dapat diketahui tanpa jumlah transaksi. V1 bisa menampilkan skor dasar tetapi status WAIT. Bila pertumbuhan ≤1, komponen clip(min(ta,va)−1) selalu nol sesuai aturan V1. Ketiadaan input bisa menyebabkan nol simbol siap walaupun WS hidup. S1 hanya BELI/WAIT dengan jendela asli 15m/1h/4h. OI, depth, tape, dan analisis yang tidak tersedia di jalur VPS ditampilkan kosong. BTC/USDT dari Spot aktif, IDR dan USD tetap dari sumber tracker independen.
 
-```sh
-sudo -u scalpradar .venv/bin/python -m tools.start_fresh /var/lib/scalp-radar/fresh --init-only
-```
+Bar ditulis sekali dengan kind live:venue:market:tf, nama native, source_ts dan receipt. Timestamp exchange kosong jika memang tidak ada. Bar lama tidak diberi label ulang. Registry, cache, chart dan episode mengikuti venue masing-masing. Perubahan sumber membuat episode lama UNAVAILABLE saat diproses kembali. Tidak ada settlement silang. signals menyimpan konfigurasi dan state aktif serta penanda gap, tanpa ledger eksperimen. Anggaran market 2.000.000.000 byte mencakup cadangan rollback journal. Penyimpanan utama menggunakan kurang dari separuh batas. Aplikasi dibatasi 1.100 MiB, 150% CPU, builder 600 MiB, 75% CPU. Batas ini bukan hasil pengukuran VPS.
 
-## Menjalankan dan memeriksa
+## Instalasi pertama dari instalasi lama yang sedang berhenti
 
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now scalp-radar
-sudo systemctl status scalp-radar --no-pager
-curl -fsS http://127.0.0.1:8765/api/health
-curl -fsS http://127.0.0.1:8765/api/websocket
-sudo journalctl -u scalp-radar -n 40 --no-pager
-```
+1. Periksa systemctl cat scalp-radar, akun, folder data, ruang sisa dan backup seperti biasa. Pertahankan /opt/scalp-radar dan salinan unit lama untuk rollback bootstrap. Nonaktifkan **hanya** drop-in lama yang mengharuskan HTTP 200 Binance atau menimpa ExecStart, WorkingDirectory atau konfigurasi. ExecStartPre= di unit dasar tidak membatalkan override yang dibaca kemudian. Jangan menimpa konfigurasi lokal. Dua DB yang sudah ada harus valid dan dapat diakses scalpradar.
+2. Gunakan checkout Linux terpisah yang bersih dari SHA yang telah diaudit di main. Periksa git rev-parse HEAD dan git status. Perintah berikut dijalankan dari checkout itu. Python 3.12, python3-venv, Git dan systemd diperlukan. Siapkan user sistem tanpa login scalpbuild bila belum ada.
 
-Health mengecek aplikasi dan akses ke database. Periksa juga koneksi WebSocket, waktu candle, jumlah koin siap serta ruang disk. Data Binance perlu tersedia di jaringan VPS. Saat startup, skor Experimental menunggu 99 candle lengkap per timeframe. Arsip pasar rolling dengan anggaran 2 GB termasuk ruang aman rollback journal. Riwayat hasil di signals.sqlite3 tidak dibatasi; pantau ruang disk. Periksa /api/experimental/history untuk agregat per versi dan timeframe.
+        sudo useradd --system --no-create-home --shell /usr/sbin/nologin scalpbuild
+        sudo install -d -m 0755 /opt/scalp-releases
+        sudo install -d -m 0750 -g scalpradar /etc/scalp-radar
+        sudo test -f /etc/scalp-radar/formulas.json || sudo install -m 0640 -g scalpradar /opt/scalp-radar/formulas.json /etc/scalp-radar/formulas.json
+        sudo install -m 0755 tools/vps_update.py /usr/local/sbin/scalp-update
+        python3 -c 'from tools.vps_update import compatibility,Path;print(compatibility(Path.cwd()))' | sudo tee /etc/scalp-radar/compat.sha256
+        sudo install -m 0644 tools/scalp-radar.service tools/scalp-update.service tools/scalp-update.timer /etc/systemd/system/
+        sudo systemctl daemon-reload
+        sudo systemctl cat scalp-radar
+        sudo systemd-analyze verify /etc/systemd/system/scalp-*.service /etc/systemd/system/scalp-update.timer
 
-Dari komputer pribadi, ganti `pengguna` dan `alamat-vps` lalu jalankan perintah berikut. Selama SSH tersambung, buka [dashboard VPS](http://127.0.0.1:18765) di browser.
+   Sebelum bootstrap, path current belum ada sehingga verifikasi executable bisa memberi peringatan. Ulangi setelah berhasil. Pastikan JSON lokal tepat paper.main.futures=V1, paper.main.spot=S1, paper.experimental=[] dan registry identik. live.env opsional, hanya untuk SCANNER_VENUES dan SCANNER_ADMIN_USER. Jangan masukkan rahasia.
+3. Jalankan eksplisit satu kali saat service lama berhenti. Updater mengambil main yang lulus [workflow push](https://docs.github.com/en/rest/actions/workflow-runs) dan [kedua job](https://docs.github.com/en/rest/actions/workflow-jobs) pada SHA yang sama, memeriksa Git, membangun venv dan menguji fixture sebagai user terpisah melalui [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html). Preflight membaca schema dan konfigurasi lokal tanpa write. Tidak ada git pull.
 
-```sh
-ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 pengguna@alamat-vps
-```
+        sudo /usr/bin/python3 -I /usr/local/sbin/scalp-update bootstrap
+        curl -sS http://127.0.0.1:8765/api/health
+        sudo journalctl -u scalp-radar -n 60
 
-## Pengaturan dan pembaruan
+   Dua observasi harus memiliki SHA yang sama, V1 dan S1 siap, counter quote dan candle final bertambah, waktu keputusan maju dan sesi venue stabil dalam tujuh menit. Status 503 wajar saat menunggu. Periksa perubahan aktual dan pemakaian RAM, swap, disk, CPU. Bila bootstrap gagal, service tetap berhenti dan pointer baru dilepas. Salinan instalasi awal tidak dihapus. Kembalikan unit lama dari backup jika diperlukan. Jangan mengaktifkan timer ketika bootstrap belum berhasil.
+4. Setelah audit berhasil, opt-in VPS saja.
 
-Profil [systemd](../tools/scalp-radar.service) memakai dua preset 3+3 (Futures utama dan Experimental pembanding), cache WebSocket bersama, arsip lokal rolling dan pencatatan evaluasi terpisah per versi formula. R10/R11/R12 dan Spot flow lama tidak diaktifkan. SSE lokal, browser otomatis dan batch riset Windows dinonaktifkan. Profil ini tidak menyinkronkan database Windows.
+        sudo systemctl enable scalp-radar
+        sudo touch /etc/scalp-radar/update.enabled
+        sudo systemctl enable --now scalp-update.timer
+        sudo systemctl start scalp-update.service
+        readlink -f /opt/scalp-releases/current
+        cat /opt/scalp-releases/status
 
-Untuk konfigurasi lokal yang tetap terpisah dari Git, tambahkan `SCANNER_FORMULAS=/etc/scalp-radar-formulas.json` di `/etc/scalp-radar.env`. Salin contoh dari `/opt/scalp-radar/formulas.json` ke lokasi tersebut dan beri izin baca kepada akun layanan. Sesudah mengganti lokasi, restart sekali. Perubahan isi formula terbaca pada siklus menit berikutnya.
+   Timer per 30 menit tidak menyalakan service yang sengaja dimatikan. Lock mencegah dua update. Kegagalan health memulihkan pointer sebelumnya dan meminta systemd menjalankannya kembali. Periksa health lama juga. SHA gagal dikarantina di /opt/scalp-releases/failed. Tinjau penyebab sebelum mengarsipkan penanda itu secara manual. Pertahankan current dan previous. Direktori SHA lain di root khusus ini dapat dipangkas. Ambang ruang kosong 4 GiB. Updater menolak perubahan pada daftar COMPAT, termasuk formula dan jalur penyimpanan. Perubahan batas kompatibilitas memerlukan audit manual dua arah dan rilis manual terpisah. Jangan mengganti hash untuk melewati penolakan.
 
-```sh
-cd /opt/scalp-radar
-sudo git status --short
-sudo git fetch origin main
-sudo git log --oneline HEAD..origin/main
-sudo systemctl stop scalp-radar
-sudo git merge --ff-only origin/main
-sudo .venv/bin/python -m pip install -r requirements-unified.txt
-sudo install -m 0644 tools/scalp-radar.service /etc/systemd/system/scalp-radar.service
-sudo systemctl daemon-reload
-sudo systemctl start scalp-radar
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8765/api/health
-```
+        sudo systemctl disable --now scalp-update.timer
+        sudo mv /etc/scalp-radar/update.enabled /etc/scalp-radar/update.paused
+        sudo systemctl status scalp-update.service
+        sudo /usr/bin/python3 -I /usr/local/sbin/scalp-update rollback
 
-Referensi resmi [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) dan [OpenSSH](https://man.openbsd.org/ssh).
+   Tunggu update aktif selesai sebelum rollback. Perintah rollback mengharuskan previous dan service aktif. Jangan ubah file konfigurasi maupun DB saat switch.
+
+## Panel server
+
+Read-only, default mati. Sebelum mengisi SCANNER_ADMIN_USER dengan nama akun admin yang sah, pastikan Nginx mewajibkan autentikasi di **semua** lokasi proxy dan selalu menimpa header permintaan dengan identitas terautentikasi. Contoh [proxy_set_header](https://nginx.org/en/docs/http/ngx_http_proxy_module.html).
+
+    proxy_set_header X-Scalp-User $remote_user;
+
+Akun mama dan test ditolak termasuk bila salah konfigurasi. Endpoint GET /api/admin memberi 404 pada akun lain dan header ganda. Uji dari Nginx dengan akun biasa termasuk header buatan, lalu akun admin. Akses langsung loopback dipercaya, sehingga jangan aktifkan panel pada host dengan pengguna lokal tak tepercaya. Tidak ada fungsi kendali proses via HTTP, terminal atau akses kredensial. Gunakan operasional systemd melalui akses admin terpisah.

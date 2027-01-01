@@ -23,7 +23,7 @@ FACTORS = {
  'S1': ('Pullback Swing', '4h:EMA20/50 1h:EMA20 1h:ΔRSI14 4h:ADX14 1h:RVOL20 15m:CLV', 'Tren naik, reclaim EMA20, RSI 45–65 naik'),
  'S2': ('Retest Swing', '1h:Range5/20 1h:Break20 1h:RVOL20 4h:DI14 15m:CLV 1h:ROC3', 'K<0,85, breakout ≤0,5 ATR, DI4h naik'),
 }
-def registry(data):
+def registry(data,venues=None):
     entries = {}
     for code in ('V1','V2',*FACTORS):
         spot = code.startswith('S')
@@ -38,7 +38,7 @@ def registry(data):
             windows = SPOT if spot else FUT
             slots = [dict(id=k,weight=w,group='PRIMARY' if i<3 else 'SECONDARY')
                      for i,(k,w) in enumerate(zip(spec.split(),WEIGHTS))]
-        ref = dict(code=code,name=title,market=market,venue='Binance',windows=windows,
+        ref = dict(code=code,name=title,market=market,venue=(venues or {}).get(market,'Binance'),windows=windows,
                    side='BELI' if spot else 'LONG/SHORT',slots=slots,rule=rule,
                    threshold=20 if legacy else 72 if code=='S1' else 75 if spot else 65,
                    horizon=2880 if code=='S1' else 1440 if spot else 60,
@@ -79,7 +79,7 @@ class Windows:
     def trend(self,stream,symbol,tf,now):
         """Reuse the dashboard's original 220-close EMA regime until its native window changes."""
         from candle_recovery import valid_kline
-        key=('Binance','futures',symbol,tf,220,'EMA200-6',self.revision)
+        key=(getattr(stream,'venue','Binance'),'futures',getattr(stream,'native',{}).get(symbol,symbol),tf,220,'EMA200-6',self.revision)
         with stream.lock:
             rows=stream.candles(symbol,tf,220,now,observed_at=now)
             origins=stream.candle_origins.get((symbol,tf),{})
@@ -93,6 +93,8 @@ class Windows:
             self.items.move_to_end(key)
             return prev[1]
         self.misses+=1
+        if getattr(stream,'venue','Binance') != 'Binance':
+            from scanner.venues import valid_native as valid_kline
         if not all(valid_kline(r,TF[tf]) for r in rows):
             self.items.pop(key,None)
             return None
@@ -104,7 +106,7 @@ class Windows:
         return result
 
     def frame(self, stream, market, symbol, tf, n, now):
-        key=('Binance',market,symbol,tf,n,self.revision)
+        key=(getattr(stream,'venue','Binance'),market,getattr(stream,'native',{}).get(symbol,symbol),tf,n,self.revision)
         with stream.lock:
             rows=stream.candles(symbol,tf,n,now,observed_at=now)
             origins=stream.candle_origins.get((symbol,tf),{})
@@ -120,7 +122,14 @@ class Windows:
             return prev[1]
         self.misses+=1
         self.items.pop(key,None)
-        parsed=old.prepare_frames({tf:rows},now,(tf,),{tf:n})
+        if getattr(stream,'venue','Binance') != 'Binance':
+            from scanner.venues import valid_native
+            if len(rows)!=n or any(not valid_native(b,TF[tf]) or b[6]!=close_at(now,TF[tf])-i*TF[tf]
+                                   for i,b in enumerate(reversed(rows))):
+                return None
+            parsed={tf:old.parse_klines(rows,now)}
+        else:
+            parsed=old.prepare_frames({tf:rows},now,(tf,),{tf:n})
         if not parsed:
             return None
         result=(parsed[tf],{},max(t for _,t,_ in stamps),max(r for _,_,r in stamps))
@@ -167,9 +176,11 @@ def futures(frames):
     c=[i['close'] for i in b]
     def flow(rows):
         q=sum(i['quoteVolume'] for i in rows)
+        if any(i['takerBuyQuote'] is None for i in rows):return None
         buy=sum(i['takerBuyQuote'] for i in rows)
         return 2*buy/q-1 if q and 0<=buy<=q else None
     def growth(k):
+        if any(i[k] is None for i in b[-6:]):return None
         return ratio(sum(i[k] for i in b[-3:]),sum(i[k] for i in b[-6:-3]))
     f,f0=flow(b[-3:]),flow(b[-6:-3])
     comp,rng=compression(b)
@@ -272,6 +283,10 @@ def decide(f,g):
     if n.startswith('V') and n.lower() not in g:
         return dict(code=n,state='WAIT',reason='Riwayat 180 bar belum lengkap')
     u,w,pts,ok,status=score(g,n)
+    # With quote growth <= 1, clip(min(trades, volume)-1) is exactly zero for every count.
+    if f.get('venue','Binance')!='Binance' and (
+        status!='ok' or (n in ('A','V1','V2') and g['ta'] is None and (g['va'] or 0)>1)):
+        return dict(code=n,state='WAIT',score=w,points=pts,reason='Input aktivitas tidak tersedia',incomplete=True)
     trend=sign(g['ema5']) if g['ema5']*g['di15']>0 and g['di5']*g['ema5']>0 else 0
     budget=capacity(g,n)
     late=abs(g['r60'])>=2 or g['prior']>=3

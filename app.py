@@ -261,10 +261,10 @@ def build_analysis(data):
     return {"trend1h":trend1,"trend4h":trend4,"marketRegime":mode,"status":state,"reasons":reasons,"riskIllustration":risk}
 
 
-def detail_bars(rows, tf, now):
+def detail_bars(rows, tf, now, validator=valid_kline):
     """Keep gaps visible. Only the last unbroken segment feeds current indicators."""
     step = WS_TF[tf]
-    valid = [r for r in rows if valid_kline(r, step) and int(r[6]) < now]
+    valid = [r for r in rows if validator(r, step) and int(r[6]) < now]
     bars = parse_klines(valid, now)
     start = 0
     for i in range(1, len(bars)):

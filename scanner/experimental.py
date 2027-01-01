@@ -27,11 +27,13 @@ def valid_periods(key, periods, window):
             and not (key == "ADX" and periods[0] * 2 > window))
 
 
+def configuration(path=None):
+    return json.loads(Path(path or os.environ.get('SCANNER_FORMULAS') or CONFIG).read_text(encoding='utf-8-sig'))
+
+
 def load_formula(path=None, *, selection='active', data=None):
     """Validate only the selected preset. Never silently substitute a different formula."""
-    if path is None:
-        path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
-    data = json.loads(path.read_text(encoding='utf-8-sig')) if data is None else data
+    data = configuration(path) if data is None else data
     name = data[selection]
     preset = data['formulas'][name]
     if selection == 'experimental' and name == data.get('active'):
@@ -192,10 +194,9 @@ def research_profiles():
 
 def snapshot_pair(stream, asof):
     """Read one configuration and one aligned candle window per symbol for both presets."""
-    path = Path(os.environ.get('SCANNER_FORMULAS') or CONFIG)
     output = {}
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data = configuration()
         if not isinstance(data, dict):
             raise ValueError('Invalid formula configuration')
     except (OSError, ValueError, TypeError):
@@ -207,7 +208,7 @@ def snapshot_pair(stream, asof):
             output[key] = {'rows': [], 'status': 'NO_PRESET'}
             continue
         try:
-            formulas[key] = load_formula(path, selection=selection, data=data)
+            formulas[key] = load_formula(selection=selection, data=data)
         except (ValueError, TypeError, KeyError, ArithmeticError):
             output[key] = {'rows': [], 'status': 'CONFIG_ERROR'}
     if not formulas:

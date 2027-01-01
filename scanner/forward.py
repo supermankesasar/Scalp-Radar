@@ -25,7 +25,8 @@ def episode(row,formula,now,experiment):
     spot=formula['market']=='spot'
     step=15*M if spot else M
     first=(now//step+1)*step
-    return dict(id=f"{formula['id']}/{row['symbol']}/{now}",version=formula['id'],
+    identity=f"{row['venue']}/{formula['market']}/{row['native']}" if row.get('native') else row['symbol']
+    return dict(id=f"{formula['id']}/{identity}/{now}",version=formula['id'],
                 symbol=row['symbol'],market=formula['market'],code=formula['code'],decision=now,
                 experiment=experiment,plan=copy.deepcopy(row),state='WAIT_ENTRY',next=first,
                 expires=now+formula['expiry']*M if spot else first+M,
@@ -39,7 +40,7 @@ def invalidate(e,row,now):
     if e['state']=='WAIT_ENTRY' and now<=e['next']:
         e['state']='CANCELLED'
 
-def settle(e,bars,now):
+def settle(e,bars,now,validator=valid_kline):
     """Never skip a gap to find a later winner. bars keyed by open time."""
     plan=e['plan'];step=e['step'];u=-1 if plan['state']=='SHORT' else 1
     while e['state'] in LIVE:
@@ -48,7 +49,7 @@ def settle(e,bars,now):
             e['state']='UNFILLED';break
         if t+step>now:break
         rec=bars.get(t)
-        if not rec or rec[0]>now or not valid_kline(rec[1],step) or rec[1][0]!=t:
+        if not rec or rec[0]>now or not validator(rec[1],step) or rec[1][0]!=t:
             if now>=t+step+5*M:e['state']='MISSING'
             break
         at,b=rec
@@ -134,7 +135,7 @@ def gross(e):
 
 class Paper:
     def __init__(self,history,archive,stream,home=False,config=None):
-        root=json.loads(m.old.CONFIG.read_text(encoding='utf-8-sig')) if config is None else config
+        root=m.old.configuration() if config is None else config
         policy=root['paper']
         self.home=home
         self.history=history
@@ -217,6 +218,14 @@ class Paper:
                 g['error']=str(exc)[:100]
         for k in codes:
             r=rows.setdefault(k,dict(code=k,state='WAIT',reason=g.get('error','Candle belum lengkap')))
+            if hasattr(self.streams[market],'native'):
+                feed=self.streams[market]
+                r.update(venue=feed.venue,native=feed.native[s],market=market,
+                         sourceTs=close_at(now,TF['1h' if spot else '1m']),receivedAt=g.get('receipt'),
+                         quoteReceived=feed.tickers.get(s,{}).get('quoteReceived'))
+                if not feed.fresh(s,now):
+                    r.update(state='WAIT',reason='Menunggu candle WS dan kuotasi baru',incomplete=True)
+                    for field in ('zone','tp','sl','candidate'):r.pop(field,None)
             r.update(symbol=s,quoteAt=quote[1],livePrice=quote[0],observedAt=now)
             if not spot and g:
                 r.update(pct60m=g.get('r60'),pct15m=g.get('r15'),relVolume5m=g.get('rv5'),
@@ -375,7 +384,11 @@ class Paper:
                             DO UPDATE SET state=excluded.state,payload=excluded.payload''',
                            [(e['id'],e['version'],e['symbol'],e['decision'],e['state'],encode(e)) for e in changes])
             if self.home:
-                db.execute("DELETE FROM paper_events WHERE state NOT IN ('OPEN','WAIT_ENTRY')")
+                if hasattr(feed,'venue'):
+                    db.executemany("DELETE FROM paper_events WHERE id=? AND state NOT IN ('OPEN','WAIT_ENTRY','UNAVAILABLE')",
+                                   [(e['id'],) for e in ended])
+                else:
+                    db.execute("DELETE FROM paper_events WHERE state NOT IN ('OPEN','WAIT_ENTRY')")
         self.watches=watches
         self.events=active;self.recent=(ended+self.recent)[:80]
         self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}

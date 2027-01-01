@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Scalp Radar releases twice an hour
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=120s
+
+[Install]
+WantedBy=timers.target
