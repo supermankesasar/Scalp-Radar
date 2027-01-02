@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 import websockets
 
 from candle_recovery import valid_kline
-from scanner.venues import Public, candle, order, valid_native
+from scanner.venues import Public, candle, gate_ws_bar, order, valid_native
 from scanner import binance_list as listings
 from stream_engine import StreamEngine, TF, close_at, ms
 
@@ -121,6 +121,7 @@ async def prepare(venue,market,archive,warm_ws=False):
     def verify():
         pairs=public.universe()
         return pairs,ms(),time.monotonic()+META_TTL
+    await wait_rate(venue)
     checking=asyncio.create_task(asyncio.to_thread(verify))
     hint=await asyncio.to_thread(warm_candidates,public,archive)
     if warm_ws and hint and hint.hint_until>ms() and not checking.done():
@@ -130,6 +131,9 @@ async def prepare(venue,market,archive,warm_ws=False):
     except BaseException:
         if hint:await hint.disconnect_shards()
         raise
+    if hint and hint.shard_tasks and checked>=hint.hint_until:
+        await hint.disconnect_shards()
+        hint=None
     if not pairs:
         if hint:await hint.disconnect_shards()
         raise listings.ListUnavailable('No verified Binance pairs')
@@ -376,7 +380,9 @@ class Feed(StreamEngine):
         return self.minute_reason(s,now)
 
     def minute_reason(self,s,now):
-        if self.live.get(s)!=close_at(now,60000) or not 0<self.live_receipts.get(s,0)<=now:
+        end=close_at(now,60000)
+        if (s,'1m',end) in self.blocked or (s,'1m',end) in self.incompatible:return 'Konflik candle'
+        if self.live.get(s)!=end or not 0<self.live_receipts.get(s,0)<=now:
             return 'Menunggu candle WS 1m'
         return None
 
@@ -439,6 +445,7 @@ class Feed(StreamEngine):
         while True:
             await asyncio.sleep(delay)
             if await self.primary_available():return
+            await wait_rate(self.venue)
             ticks=self.public.ticks
             try:
                 current=await asyncio.to_thread(self.public.universe)
@@ -511,6 +518,7 @@ class Feed(StreamEngine):
     async def subscribe(self,stream,requests,stats=None):
         started=ms()
         for sub in requests:
+            await wait_rate(self.venue)
             if not self.subscription_allowed():raise listings.ListUnavailable('Metadata expired before subscription')
             if self.venue=='Gate':sub['time']=int(time.time())
             await stream.send(json.dumps(sub))
@@ -531,7 +539,10 @@ class Feed(StreamEngine):
                     received=ms()
                     if raw=='pong':continue
                     if not self.metadata_current():raise listings.ListUnavailable('Metadata expired')
-                    stats.update(lastPacket=received,packets=stats['packets']+1,error=None)
+                    second=received//1000
+                    burst=stats.get('burst',0)+1 if stats['lastPacket']//1000==second else 1
+                    stats.update(lastPacket=received,packets=stats['packets']+1,error=None,
+                                 burst=burst,peakPacketsPerSec=max(burst,stats.get('peakPacketsPerSec',0)))
                     for args in self.public.messages(json.loads(raw)):
                         lead=(args[3] or 0)-received
                         if args[1] is None and 0<lead<=2000:
@@ -548,11 +559,16 @@ class Feed(StreamEngine):
         # Gate documents w=true as optional. Only a validated next native bucket
         # on this socket can confirm a missing flag. Explicit w=false stays open.
         if name not in self.reverse or tf not in self.frames or not event or not -2000<=received-event<=10000:return
-        start=int(raw['t'])*1000
-        if start%TF[tf] or event<start or start>received+2000:return
-        if raw.get('w',True) not in (True,False):return
-        if not all(k in raw for k in 'ohlcva') or not float(raw['c'])>0:return
         key=name,tf
+        if 'w' in raw and type(raw['w']) is not bool:
+            partial.pop(key,None)
+            return
+        bar=gate_ws_bar(raw,self.market=='spot',TF[tf],self.mult[self.reverse[name]])
+        if not bar:
+            partial.pop(key,None)
+            return
+        start=bar[0]
+        if event<start or start>received+2000:return
         prev=partial.get(key)
         if prev and (start<prev[0] or event<prev[2]):return
         if prev and start>prev[0]:
@@ -599,9 +615,9 @@ class Feed(StreamEngine):
                     if attempts >= 2 and (end == prev or conflict):
                         continue
                     tried[k] = end, attempts+1 if end == prev or conflict else 1
-                    requested = ms()
                     try:
                         await wait_rate(self.venue)
+                        requested=ms()
                         needed=1+(end-missing)//TF[tf]
                         data = await asyncio.to_thread(self.public.history,name,tf,needed)
                     except (OSError,URLError,ValueError,KeyError) as exc:
@@ -664,6 +680,7 @@ class Feed(StreamEngine):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
+            self.shard_tasks.clear()
 
 
 async def supervise(market, archive, attach):
@@ -691,6 +708,7 @@ async def supervise(market, archive, attach):
                 if feed and isinstance(exc,TimeoutError):
                     log.warning('FEED_TIMEOUT %s %s lastQuote=%s lastClosed=%s lastDecision=%s reason=%s',
                                 venue,market,feed.last_quote,feed.last_bar,feed.evaluated,exc)
+                if feed and feed.shard_tasks:await feed.disconnect_shards()
                 if feed and feed.primary_retry is not None:
                     blocked['Binance']=feed.primary_retry
                 error=f'WAIT · {exc}' if isinstance(exc,listings.ListUnavailable) else f'{venue} {type(exc).__name__} {code or ""}'

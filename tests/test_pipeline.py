@@ -165,7 +165,9 @@ class Pipeline(unittest.TestCase):
                 if sec==10:
                     self.assertEqual(len(b['signals']),3)
                     with patch('time.time',return_value=t/1000):
-                        timing=live.health()['markets']['futures']['timing']
+                        status=live.health()['markets']['futures']
+                        self.assertEqual(status['decision'],T+2000)
+                        timing=status['timing']
                     self.assertEqual(timing['groups']['all']['total'],4)
                     self.assertEqual(timing['groups']['ready']['total'],3)
                     self.assertEqual(list(timing['groups']['ready']['publishedAt']['byMs'].values()),[0,0,1,2,3])
@@ -195,3 +197,43 @@ class Pipeline(unittest.TestCase):
                 live.attach('futures',feed(),None)
             finally:finish.set()
             with self.assertRaises(ValueError):detail.result()
+
+    def test_opening_hint_never_publishes_or_extends_ttl_while_checking(self):
+        from scanner import venue_feed as vf
+        async def exercise():
+            f=feed()
+            f.checked=0
+            f.hint_until=T+400
+            entered=threading.Event()
+            def warm():
+                self.assertFalse(f.metadata_current())
+                self.assertFalse(f.ingest_ready.is_set())
+                self.assertTrue(f.subscription_allowed())
+                f.shard_tasks.append(asyncio.create_task(asyncio.sleep(100)))
+                entered.set()
+            def verify(public):
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(f.checked,0)
+                self.assertFalse(f.subscription_allowed())
+                return PAIRS
+            with patch.object(vf,'warm_candidates',return_value=f),patch.object(f,'connect_shards',warm), \
+                 patch.object(vf.Public,'universe',verify),patch.object(vf,'ms',side_effect=lambda:T+(500 if entered.is_set() else 0)):
+                verified=await vf.prepare('Gate','futures',None,warm_ws=True)
+            self.assertFalse(f.shard_tasks)
+            self.assertIsNot(verified,f)
+            self.assertFalse(verified.live)
+            self.assertEqual(verified.checked,T+500)
+        asyncio.run(exercise())
+
+    def test_rollover_invalid_next_bucket_and_spot_conflict_fail_closed(self):
+        f=feed('spot')
+        raw=dict(t=(T-60000)//1000,o=99,c=100,l=97,h=101,v=999,a=10)
+        partial={}
+        f.gate_update(partial,NAME,'1m',raw,T-5,T-1)
+        f.gate_update(partial,NAME,'1m',dict(raw,t=T//1000,h=2),T+100,T+120)
+        self.assertFalse(f.live)
+        f.accept(NAME,None,(100,0,10),T+100,T+110)
+        f.hourly[S]=T-1,T+100
+        f.live[S],f.live_receipts[S]=T-1,T+100
+        f.blocked.add((S,'1m',T-1))
+        self.assertEqual(f.admission_reason(S,T+2000),'Konflik candle')

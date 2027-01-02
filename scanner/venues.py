@@ -123,6 +123,18 @@ def valid_native(row, step):
         return False
 
 
+def gate_ws_bar(raw,spot,step,multiplier):
+    """Validate the native payload independently of the finality proof."""
+    try:
+        t=int(raw['t'])*1000
+        base=raw['a'] if spot else float(raw['v'])*multiplier
+        quote=raw['v'] if spot else raw['a']
+        row=[t,raw['o'],raw['h'],raw['l'],raw['c'],base,t+step-1,quote,None,None,None,None]
+        if valid_native(row,step):return row
+    except (KeyError,TypeError,ValueError,ArithmeticError):
+        return None
+
+
 def candle(venue, market, tf, raw, received, multiplier=None, ws=False, *, rollover=False):
     step = TF[tf]
     spot = market == 'spot'
@@ -138,13 +150,14 @@ def candle(venue, market, tf, raw, received, multiplier=None, ws=False, *, rollo
         t = int(raw[0])
         prices = raw[1:5]
         base, quote = raw[5 if spot else 6], raw[7]
-    elif ws or not spot:
-        if ws and raw.get('w') is not True and not (rollover and 'w' not in raw):
-            return
-        t = int(raw['t'])*1000
-        prices = [raw[k] for k in 'ohlc']
-        base = raw['a'] if spot else float(raw['v'])*multiplier
-        quote = raw['v'] if spot else raw['a' if ws else 'sum']
+    elif ws:
+        if raw.get('w') is not True and not (rollover and 'w' not in raw):return
+        row=gate_ws_bar(raw,spot,step,multiplier)
+        return row if row and row[6]<received else None
+    elif not spot:
+        t=int(raw['t'])*1000
+        prices=[raw[k] for k in 'ohlc']
+        base,quote=float(raw['v'])*multiplier,raw['sum']
     else:
         if str(raw[7]).lower() != 'true':
             return

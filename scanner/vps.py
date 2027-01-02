@@ -124,25 +124,26 @@ class Live(Paper):
         self.codes = [k for k in self.formulas if k not in m.archived_codes(config)]
 
     def attach(self,market,feed,error):
-        with self.writer,self.guard:
-            self.publication+=1
-            self.metrics.pop(market,None)
-            for code in self.codes:
-                if self.formulas[code]['market']==market:
-                    self.views.pop(code,None)
-            self.last.pop(market,None)
-            self.errors[market] = error
-            self.streams.pop(market,None)
-            if market=='spot':self.spot=feed or self.idle_spot
+        with self.writer:
             if feed:
-                self.streams[market] = feed
-                formulas = m.registry(self.config,{k:v.venue for k,v in self.streams.items()})
+                venues={k:v.venue for k,v in self.streams.items()}
+                formulas=m.registry(self.config,{**venues,market:feed.venue})
                 with self.history.db() as db:
                     register(db,formulas)
-                self.formulas = formulas
-                # 3 scoring TFs per symbol. The display-only 1h/4h values live in feed.derived.
+                # Display-only 1h/4h on Futures already live in feed.derived.
                 revision=tuple(f['id'] for f in formulas.values() if f['market']==market)
                 feed.windows=m.Windows(revision,limit=min(1600,3*len(feed.symbols)))
+            with self.guard:
+                self.publication+=1
+                self.metrics.pop(market,None)
+                self.views={k:v for k,v in self.views.items() if self.formulas[k]['market']!=market}
+                self.last.pop(market,None)
+                self.errors[market]=error
+                self.streams.pop(market,None)
+                if market=='spot':self.spot=feed or self.idle_spot
+                if feed:
+                    self.streams[market]=feed
+                    self.formulas=formulas
 
     def recover(self,e,now):
         feed = self.streams[e['market']]
@@ -276,7 +277,9 @@ class Live(Paper):
                     status='READY' if count else 'WAIT' if waiting else 'OFFLINE',
                     binance=coverage,withoutReadyScore=coverage['canonical']-count if coverage else None,
                     featureSymbols=features,admittedSymbols=admitted,connectedShards=feed.online if feed else 0,
-                    error=self.errors.get(market),readySymbols=count,waitReasons=reasons,decision=snap.get('decision'),
+                    # Retries for one cutoff cannot count as two advancing decisions for the updater.
+                    error=self.errors.get(market),readySymbols=count,waitReasons=reasons,
+                    decision=self.metrics.get(market,{}).get('firstDecision',snap.get('decision')),
                     quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
                     windows=dict(size=len(feed.windows.items),limit=feed.windows.limit,tf=feed.windows.stats)
                             if feed and hasattr(feed,'windows') else None,

@@ -635,6 +635,19 @@ class Paper:
                              structure=r.get('structure','Belum ada zona'),reject=None if r['state'] in SIGNALS else r['reason'])
                 elif r.get('candidate'):
                     r['candidate'].update(id=e['id'],reject='EPISODE_ACTIVE')
+                if self.ephemeral and r['state'] in SIGNALS:
+                    # S/R may have crossed a cutoff. Recheck just before committing an entry.
+                    decision=int(time.time()*1000)
+                    wait=feed.admission_reason(s,decision)
+                    if not 0<=decision-r['quoteAt']<10000:wait='Quote kedaluwarsa'
+                    if decision-at>=15000:wait='Keputusan terlambat'
+                    if wait:
+                        r.update(state='WAIT',admitted=False,reason=wait)
+                        for field in ('zone','tp','sl','candidate'):r.pop(field,None)
+                        if e:r['episode']=e
+                        selected[k].append(r)
+                        continue
+                    now=r['decisionAt']=decision
                 if r['state'] in SIGNALS and not e:
                     e=episode(r,f,now,testing and k in self.codes)
                     active[key]=e;changes.append(e)
@@ -688,11 +701,15 @@ class Paper:
                         if 'publishedAt' not in row:row['publishedAt']=published
             self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
             self.last[market]=at
-            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,
+            elapsed=round((time.perf_counter()-started)*1000)
+            previous_metrics=self.metrics.get(market,{}) if retry else {}
+            self.metrics[market]=dict(ms=elapsed+previous_metrics.get('ms',0),hits=cache.hits,
                 misses=cache.misses,windows=len(cache.items),bytes=len(payload or b''),deferred=deferred)
             if self.ephemeral:
                 self.publication+=1
-                self.metrics[market].update(publishedAt=published,processed=len(symbols),retry=retry)
+                self.metrics[market].update(firstDecision=previous_metrics.get('firstDecision',now),
+                    publishedAt=published,passMs=elapsed,passSymbols=len(symbols),
+                    passes=previous_metrics.get('passes',0)+1,total=len(feed.symbols-m.GOLD),retry=retry)
 
         if spot:
             with self.guard if self.ephemeral else nullcontext():publish()
