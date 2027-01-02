@@ -53,3 +53,6 @@ assert.equal(sandbox.volumeChangeText(-33.3),'↓ 33.3%');
 assert.equal(sandbox.volumeChangeText(0),'→ 0.0%');
 assert.equal(sandbox.volumeChangeText(null),'—');
 assert.equal(sandbox.volumeChangeText(NaN),'—');
+
+assert.equal(sandbox.paperRoiText({leverage:10,targetROI:50,minTargetROI:30,stopROI:20}),'Skenario 10x · TP ROI +50.0% · Min +30% · SL ROI -20% · sebelum biaya');
+assert.equal(sandbox.paperRoiText({}),'');
