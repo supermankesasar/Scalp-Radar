@@ -258,3 +258,39 @@ run(`state.boards[0].tracking=[retainedEpisode.row.episode];inspection={symbol:"
 const historicText=flatten(nodes.paperDetail);
 assert.match(historicText,/TP awal 103.*SL awal 98/);
 console.log('OK: retained raw read-only snapshot suppresses S/R and ROI; episode TP/SL retained');
+
+// Header and mobile-dropdown sort share the same state; signed gains/losses, not magnitude.
+run(js.slice(js.indexOf('function rowSignalLabel('),js.indexOf('function renderRows()')));
+run("state={engine:'paper'}");
+sandbox.sortFixture=[
+ {symbol:'MISSINGUSDT',pct15m:null},
+ {symbol:'BETAUSDT',pct15m:-4,event:{direction:'DOWN',currentPct:4,peakClosePct:5}},
+ {symbol:'ZETAUSDT',pct15m:3,event:{direction:'UP',currentMarketPct:3,peakMarketPct:7}},
+ {symbol:'ALPHAUSDT',pct15m:3,event:{direction:'DOWN',paper:{entry:10,mfe:8},currentMarketPct:-2}},
+ {symbol:'ZEROUSDT',pct15m:0,event:{direction:'DOWN',paper:{entry:null,mfe:8},currentMarketPct:0}},
+];
+const ordered=(key,direction)=>Array.from(run(`sortTableColumn(sortFixture,'${key}','${direction}',r=>r.event).map(r=>r.symbol)`));
+assert.deepEqual(ordered('pct15m','asc'),['BETAUSDT','ZEROUSDT','ALPHAUSDT','ZETAUSDT','MISSINGUSDT']);
+assert.deepEqual(ordered('pct15m','desc'),['ALPHAUSDT','ZETAUSDT','ZEROUSDT','BETAUSDT','MISSINGUSDT']);
+assert.deepEqual(ordered('last','desc'),['ZETAUSDT','ZEROUSDT','ALPHAUSDT','BETAUSDT','MISSINGUSDT']);
+assert.deepEqual(ordered('peak','asc'),['ALPHAUSDT','BETAUSDT','ZETAUSDT','MISSINGUSDT','ZEROUSDT']);
+assert.deepEqual(ordered('coin','asc'),['ALPHAUSDT','BETAUSDT','MISSINGUSDT','ZEROUSDT','ZETAUSDT']);
+run("sortFixture[0].state='PANTAU';sortFixture[1].episode={};sortFixture[2].state='WAIT'");
+assert.deepEqual(ordered('signal','asc'),['BETAUSDT','MISSINGUSDT','ALPHAUSDT','ZEROUSDT','ZETAUSDT']);
+assert.equal(run('sortFixture[0].symbol'),'MISSINGUSDT');
+const sortButtons=['coin','last'].map(key=>{
+ const attrs={},thAttrs={},span=new Node('span');
+ return {dataset:{sortCol:key},attrs,thAttrs,span,closest:()=>({setAttribute:(k,v)=>thAttrs[k]=v,removeAttribute:k=>delete thAttrs[k]}),
+ setAttribute:(k,v)=>attrs[k]=v,querySelector:()=>span};
+});
+nodes.sort={value:'score'};sandbox.document.querySelectorAll=()=>sortButtons;
+run('syncTableSort()');assert.equal(sortButtons[0].thAttrs['aria-sort'],undefined);
+run("toggleTableSort('coin')");assert.equal(nodes.sort.value,'col:coin:asc');assert.equal(sortButtons[0].thAttrs['aria-sort'],'ascending');
+run("toggleTableSort('coin')");assert.equal(nodes.sort.value,'col:coin:desc');assert.equal(sortButtons[0].thAttrs['aria-sort'],'descending');
+run("toggleTableSort('last')");assert.equal(nodes.sort.value,'col:last:desc');assert.equal(sortButtons[0].thAttrs['aria-sort'],undefined);assert.equal(sortButtons[1].thAttrs['aria-sort'],'descending');
+nodes.sort.value='score';run('syncTableSort()');assert.equal(sortButtons[1].thAttrs['aria-sort'],undefined);
+for(const key of ['coin','signal','last','peak','pct15m','pct60m','pct24h','relVolume5m','oi15mPct','rawScore']){
+ assert.ok(html.includes(`data-sort-col="${key}"`));
+ for(const direction of ['asc','desc'])assert.ok(html.includes(`value="col:${key}:${direction}"`));
+}
+console.log('OK: signed column sorting, missing last, stable ties, header toggle, accessible sort state and mobile options');
