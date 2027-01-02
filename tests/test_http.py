@@ -15,6 +15,53 @@ from scanner.research_history import ResearchHistory
 from tests.test_app import fake_market
 
 class HttpApiTests(unittest.TestCase):
+    def test_scoped_paper_inspector_uses_native_cache_on_office_and_vps(self):
+        from types import SimpleNamespace
+        from urllib.error import HTTPError
+        from urllib.parse import urlencode
+        from scanner import vps
+        from scanner.venue_feed import Feed
+        from stream_engine import StreamEngine
+        from tests.test_experimental import NOW, bars
+        s='BTCUSDT'
+        for remote in (False,True):
+            venue,native=('Gate','BTC_USDT') if remote else ('Binance',s)
+            def stream(market):
+                feed=Feed(venue,market,{s:(native,None)},None) if remote else StreamEngine()
+                feed.set_symbols({s})
+                feed.seed(s,'15m',bars('15m',slope=1 if market=='spot' else -1,count=24),NOW)
+                feed.quotes[s]=(100,NOW-11000)
+                return feed
+            spot=stream('spot')
+            live=SimpleNamespace(guard=threading.RLock(),streams=dict(spot=spot,futures=stream('futures')),
+                formulas=dict(S2=dict(market='spot',id='S2-01'),C=dict(market='futures',id='C-01')))
+            q=dict(symbol=s,market='spot',venue=venue,native=native,code='S2',version='S2-01')
+            handler=vps.handler(app,live) if remote else app.Handler
+            with patch.object(app,'PAPER',live),patch('app.snapshot',side_effect=AssertionError('REST')), \
+                    patch('time.time',return_value=NOW/1000),ThreadingHTTPServer(('127.0.0.1',0),handler) as server:
+                threading.Thread(target=server.serve_forever,daemon=True).start()
+                def read(**changes):
+                    url=f'http://127.0.0.1:{server.server_port}/api/snapshot?'+urlencode(dict(q,**changes))
+                    with urllib.request.urlopen(url,timeout=3) as response:return json.load(response)
+                try:
+                    data=read()
+                    self.assertEqual((data['venue'],data['native'],data['market']),(venue,native,'spot'))
+                    self.assertIsNone(data['lastPrice'])
+                    self.assertFalse(data['chart5m'])
+                    self.assertGreater(data['charts']['15m'][-1]['close'],100)
+                    self.assertLess(read(code='C',version='C-01',market='futures')['charts']['15m'][-1]['close'],100)
+                    for bad in [dict(version='old'),dict(market='futures'),dict(native='other'),dict(venue='OKX')]:
+                        with self.assertRaises(HTTPError):read(**bad)
+                    end=data['charts']['15m'][-1]['closeTime']
+                    if remote:
+                        spot.blocked.add((s,'15m',end))
+                        with self.assertRaises(HTTPError):read()
+                        spot.blocked.clear()
+                    spot.candle_origins[s,'15m'][end]=('WS',NOW+1,NOW+1)
+                    with self.assertRaises(HTTPError):read()
+                finally:
+                    server.shutdown()
+
     def test_compact_dashboard_and_history_stay_on_selected_preset(self):
         from stream_engine import StreamEngine
         from scanner import experimental as exp

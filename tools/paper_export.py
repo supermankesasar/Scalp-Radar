@@ -156,7 +156,7 @@ def page_number(q):
     return n
 
 
-def data_rows(history,paper,preset,revision,profile,now,page):
+def data_rows(history,paper,preset,revision,profile,now,page,limit=CSV_LIMIT):
     if preset not in ('futures','experimental'):raise ValueError('preset')
     if not history:return []
     rows=[]
@@ -165,7 +165,7 @@ def data_rows(history,paper,preset,revision,profile,now,page):
         start=time.monotonic()
         db.set_progress_handler(lambda: int(time.monotonic()-start>1),2000)
         bounds=(now-6*HOUR,now)
-        window=(CSV_LIMIT+1,(page-1)*CSV_LIMIT)
+        window=(limit+1,(page-1)*limit)
         if paper:
             # Match the recorded main code or the explicit experimental flag.
             if paper.ephemeral and preset=='experimental':return []
@@ -184,7 +184,8 @@ def data_rows(history,paper,preset,revision,profile,now,page):
                 tp1=e.get('tp1') or {}
                 follow=e.get('follow') or {}
                 rows.append(dict(timeWib=stamp(e['decision']),symbol=e['symbol'],formula=e['code'],version=e['version'],
-                    venue=p.get('venue'),direction=p.get('state'),score=p.get('score'),entry=e.get('entry'),
+                    venue=p.get('venue') or ('Binance' if not paper.ephemeral else None),
+                    native=p.get('native'),direction=p.get('state'),score=p.get('score'),entry=e.get('entry'),
                     tp=e.get('tpPrice'),sl=e.get('slPrice'),targetPct=p.get('tp'),stopPct=p.get('sl'),
                     outcome=e['state'],durationMin=duration,source='paper_events',
                     outcomePolicy=e.get('outcomePolicy'),tp1Price=tp1.get('price'),
@@ -242,6 +243,7 @@ def audit_hour(root,hour,now):
         if side not in ('LONG','SHORT','PANTAU') or e['market']!='futures':continue
         if not hour<=t<hour+HOUR or p.get('observedAt',t)>t:raise ValueError('decision')
         row=dict(timeWib=stamp(t),symbol=e['symbol'],formula=e['code'],version=e['version'],horizonMin=30,
+                 venue=meta['venue'],native=p.get('native'),score=p.get('score'),
                  predicted=side,actual='MISSING',maxUpPct=None,maxDownPct=None,correct=None,ambiguous=None,probability=None)
         index[e['symbol'],t].append(row)
         rows.append(row)

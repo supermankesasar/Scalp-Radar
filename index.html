@@ -273,6 +273,19 @@ tbody tr.is-selected{background:var(--soft);box-shadow:inset 3px 0 var(--cyan)}.
 @media(max-width:1439px){.detail.open{position:fixed;inset:0 0 0 auto;width:min(620px,100vw);z-index:31;overflow:auto;border-radius:0;padding:16px}}
 #drawerBackdrop:not([hidden]){position:fixed;inset:0;z-index:30;background:#020710ae;border:0;width:100%;height:100%}
 body.drawer-open{overflow:hidden}
+.paper-top.hybrid-sidebar{display:block}
+.paper-top .live-cards:has(.live-card){grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr))}
+.paper-top .live-cards .live-card .live-tags .asset-tag.venue{display:inline-block}
+.paper-top .top-overview-actions button{cursor:pointer}
+button.hybrid-major{font:inherit;font-weight:750;color:inherit;background:none;border:none;padding:0;cursor:pointer}
+#inspectorPortal>.detail.open{position:fixed;inset:0 0 0 auto;width:min(620px,100vw);z-index:31;overflow:auto;margin:0;border-radius:0;background:var(--surface);padding:16px;overscroll-behavior:contain;overflow-wrap:anywhere}
+#inspectorPortal .detail-head{flex-wrap:wrap}
+#inspectorPortal #paperDetail{display:block}
+#inspectorPortal .detail-head .section-title{display:none}
+#inspectorPortal .inspector-identity{flex-wrap:wrap}
+#inspectorPortal .detail-head>div{min-width:0}
+.coin-link{color:inherit;font:inherit;border:0;background:none;padding:0;text-align:left;cursor:pointer;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--accent)}
+.coin-link:hover,.coin-link:focus-visible{color:#7de8ff}
 @media(max-width:767px){
  main{padding-bottom:calc(76px + env(safe-area-inset-bottom))}.detail.open{width:100%;padding:12px 12px calc(16px + env(safe-area-inset-bottom))}
  .bottom-nav{position:fixed;inset:auto 0 0;z-index:20;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:7px 8px calc(7px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--stroke)}.bottom-nav button{padding:9px 3px;font-size:11px}
@@ -446,18 +459,18 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.tagline{max-width:none}
 .testing .tab:hover{transform:none}
 .testing .tab,.testing .live-card{transition:none}
 .testing .section-title,.testing .tab .name{font-weight:600;text-transform:none;letter-spacing:0;font-size:13px}
-.testing .hybrid-sidebar .live-card{background:var(--surface);padding:12px;gap:8px;border:1px solid var(--stroke)}
-.testing .hybrid-sidebar .live-card:hover{border-color:var(--cyan)}
-.testing .live-card .live-card-body,.testing .live-card .live-prices,.testing .live-card .large-trade-summary{display:none}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card{background:var(--surface);padding:12px;gap:8px;border:1px solid var(--stroke)}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card:hover{border-color:var(--cyan)}
+.testing :where(.hybrid-shell) .live-card .live-card-body,.testing .live-card .live-prices,.testing .live-card .large-trade-summary{display:none}
 .testing .mtf-top{display:flex;flex-direction:column-reverse;gap:8px;margin:0;padding:0;border:none}
 .testing .mtf-top .mtf-caption{font-size:14px;color:var(--text);font-weight:600}
 .testing .mtf-top .mtf-chip{flex-direction:column;gap:4px;padding:4px 0;background:var(--soft)}
 .testing .mtf-top .mtf-chip b{font:600 12px system-ui,sans-serif;white-space:nowrap}
 .testing .mtf-top .mtf-chip small{font-size:11px;font-weight:500}
-.testing .hybrid-sidebar .live-card .live-symbol{font-size:14px}
-.testing .hybrid-sidebar .live-card-head{flex-wrap:wrap}
-.testing .hybrid-sidebar .live-card .chip{font-size:11px}
-.testing .hybrid-sidebar .live-card .live-tags{display:none}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card .live-symbol{font-size:14px}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card-head{flex-wrap:wrap}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card .chip{font-size:11px}
+.testing :where(.hybrid-shell) .hybrid-sidebar .live-card .live-tags{display:none}
 .testing .hybrid-sidebar .live-overview>.tiny,.testing .hybrid-categories>.headline .tiny{font-size:11px}
 .testing .signal-results .delta.super,.testing .hot,.testing .volume-spike{box-shadow:none;text-shadow:none}
 .testing .signal-workspace:not(.wide-table) .table-scroll table{min-width:0}
@@ -511,7 +524,7 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.tagline{max-width:none}
  #formulaCounts span{font-size:11px}
  #formulaCounts b{font-size:14px}
  .testing .scanner-status-row{grid-template-columns:1fr}
- .testing .hybrid-sidebar .live-card{gap:4px;padding:8px 12px}
+ .testing :where(.hybrid-shell) .hybrid-sidebar .live-card{gap:4px;padding:8px 12px}
 }
 </style>
 <style>
@@ -734,6 +747,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 </section>
 </main>
 
+<div id="inspectorPortal"></div>
 <script src="/ui.js" defer></script>
 <script id="marketNavigationScript">
 (()=>{'use strict';
@@ -772,7 +786,11 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
  function select(next,{scroll=true,hash=true}={}){
   if(next==='course'){next='futures';hash=true}
   if(!Object.hasOwn(views,next))next='futures';
-  if(next!==view&&(view==='futures'||view==='experimental')){const close=by('closeDetail');if(close&&!close.hidden)close.click();}
+  if(next!==view){
+   const close=by('closeDetail');
+   if(history.state?.inspector)history.replaceState(null,'',location.href);
+   if(close&&!close.hidden)close.click();
+  }
   view=next;
   for(const [key,id] of Object.entries(views))by(id).hidden=key!==view;
   const paper=document.body.classList.contains('paper');

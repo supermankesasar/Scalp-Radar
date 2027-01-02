@@ -649,6 +649,32 @@ class Paper:
             except Exception as exc:
                 print('OFFICE archive gap',at,type(exc).__name__,flush=True)
 
+        # On demand, after publication and persistence. No episode, watch or tick writes.
+        if self.cut<=asof<getattr(self,'preview_until',0):
+            self.preview_scores(inputs,pending,asof)
+
+    def preview_scores(self,inputs,pending,asof):
+        codes=[k for k in self.codes if self.formulas[k]['market']=='futures']
+        previews={k:[] for k in codes}
+        for symbol,data in inputs.items():
+            if not data or data.get('error'):continue
+            g=data.copy()
+            frames=None
+            for k in codes:
+                try:
+                    row=pending[symbol].get(k)
+                    if row is None:
+                        if k.startswith('V') and k.lower() not in g:
+                            frames=frames or self.frames('futures',symbol,asof,True)
+                            if frames:m.legacy(frames,self.formulas[k],g)
+                        row=m.decide(self.formulas[k],g)
+                    if row.get('score') is not None:
+                        previews[k].append(dict(symbol=symbol,code=k,score=row['score'],points=row.get('points'),
+                            state='WAIT',observedAt=asof,reason='Pratinjau skor · eksperimen ditutup'))
+                except (ValueError,TypeError,ArithmeticError,IndexError,KeyError):
+                    continue
+        self.preview={k:dict(at=asof,rows=sorted(rs,key=lambda r:-r['score'])) for k,rs in previews.items()}
+
     def inspect(self,code,s):
         f=self.formulas[code];market=f['market']
         view=self.views.get(code,{})
@@ -719,8 +745,14 @@ class Paper:
                 e=r.get('episode')
                 if e and (not closed or e['experiment']):tracking.append(e)
                 if closed or not fresh:continue
-                if self.entry_deadline(r,f,self.streams.get(f['market']),snap['decision'],now):
-                    valid.append(dict(e['plan'],episode=e) if e else r)
+                feed=self.streams.get(f['market'])
+                deadline=self.entry_deadline(r,f,feed,snap['decision'],now)
+                if deadline:
+                    signal=dict(e['plan'],episode=e) if e else r
+                    if preset!='futures':
+                        price,stamp=feed.quotes.get(r['symbol'],(None,0))
+                        signal=dict(signal,validUntil=deadline,livePrice=price,quoteAt=stamp)
+                    valid.append(signal)
                 elif r['state']=='PANTAU' and not e:watching.append(r)
             # Active episodes must be visible even when their quote or listing is unavailable.
             known={e['id'] for e in tracking}
@@ -731,7 +763,13 @@ class Paper:
             item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),
                       scored=sum(x.get('score')!=None for x in rows),signals=valid,watch=watching,
                       tracking=tracking,history=[e for e in self.recent if e['version']==f['id'] and (not closed or e['experiment'])][:10])
-            if preset!='experimental' or (not self.ephemeral and f['market']=='spot'):item['rows']=rows
+            if preset!='experimental' or f['market']=='spot':item['rows']=rows
+            if closed:
+                self.preview_until=now+90000
+                preview=getattr(self,'preview',{}).get(k)
+                if preview and 0<=now-preview['at']<90000:
+                    rs=preview['rows']
+                    item.update(preview=rs[:10],at=preview['at'],scored=len(rs),total=len(self.streams['futures'].symbols))
             items.append(item)
         return dict(preset=preset,engine='paper',market=preset,boards=items,home=self.home,
                     highMove=high_moves(self.streams.get('futures'),now) if preset=='futures' else None,

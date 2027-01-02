@@ -248,6 +248,11 @@ class Live(Paper):
                               and r.get('score') is not None and r.get('venue')==venue
                               and feed.native.get(r['symbol'])==r.get('native') and feed.fresh(r['symbol'],now)}
                     item['scored']=len(eligible)
+                    if market=='spot':
+                        item['rows']=[r if r['symbol'] in eligible else
+                            dict(symbol=r['symbol'],code=f['code'],state='WAIT',reason=item.get('reason') or
+                                 (r.get('reason') if r.get('incomplete') else None) or 'Menunggu data segar')
+                            for r in rows]
                     for key in ('signals','watch','tracking'):
                         item[key]=[r for r in item[key] if (key=='tracking' and open_ended(r) and r['state']=='OPEN') or r['symbol'] in eligible]
                 return board
@@ -334,13 +339,13 @@ def handler(app,live):
         def do_GET(self):
             route = urlparse(self.path)
             path = route.path
-            query = {k:v[0] for k,v in parse_qs(route.query).items()}
+            query = {k:v[0] for k,v in parse_qs(route.query,keep_blank_values=True).items()}
             if path in ('/','/index.html','/ui.js','/sw.js','/manifest.webmanifest','/icon.png','/api/live-config'):
                 return super().do_GET()
             if path in ('/api/calibration','/api/calibration.csv','/api/data.csv'):
                 return self.audit_view(route)
             if path=='/api/entry-data':
-                return self.reply(200,dict(enabled=False,liveOnly=True))
+                return self.audit_view(route)
             if path == '/api/health':
                 data = live.health()
                 return self.reply(200 if data['ok'] else 503,data)
@@ -366,6 +371,10 @@ def handler(app,live):
                 return self.reply(200,data)
             if path == '/api/snapshot':
                 try:
+                    if 'market' in query:
+                        with live.guard:
+                            data=app.cached_snapshot(live,query,ms())
+                        return self.reply(200,data)
                     return self.reply(200,live.snapshot(app,query.get('symbol'),query.get('venue')))
                 except ValueError as exc:
                     return self.reply(503,dict(error=str(exc)))

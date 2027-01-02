@@ -6,7 +6,7 @@ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 class Node{
  constructor(tag){this.tag=tag;this.children=[];this.style={};this.textContent=''}
  append(...nodes){this.children.push(...nodes)}
- replaceChildren(){this.children=[]}
+ replaceChildren(...nodes){this.children=nodes}
 }
 const nodes={eventSummary:new Node('div'),scoreBreakdown:new Node('div')};
 const requested=[];
@@ -127,3 +127,48 @@ board.history[0].state='TP_FIRST';board.history[0].tpPrice=103;
 assert.equal(map()[0].categories[0],'SUDAH_NAIK');
 assert.doesNotMatch(html,/\.paper #signalResults \.tablewrap/);
 console.log('OK: paper entry, watch, venue, drift and real reached categories');
+
+const requests=[],rendered=[],inflight=[];
+for(const id of ['paperDetail','largeTradeInspector','inspectorScore','detailGrid','technicalPanel','detailTime'])nodes[id]=new Node('div');
+Object.assign(sandbox,{URLSearchParams,AbortController,clearTimeout,
+ setTimeout:(fn,delay)=>delay===0?inflight.push(fn()):null,
+ fetch:url=>new Promise(resolve=>requests.push({url,resolve})),
+ renderDetail:d=>rendered.push(d.market),err:()=>{}});
+run(js.slice(js.indexOf('function boardSignal('),js.indexOf('const boardQuotes='))+
+ 'const snapshotCache=new Map();'+js.slice(js.indexOf('function requestDetail('),js.indexOf('function openDetail(')));
+const symbol='BTCUSDT',venue='Gate',native='BTC_USDT';
+const spot={formula:{id:'spot-id',code:'S2',market:'spot',venue},native};
+const fut={formula:{id:'fut-id',code:'C',market:'futures',venue},native};
+const signal={symbol,livePrice:10,quoteAt:now,state:'BELI',validUntil:now+6000,zone:[9,11]};
+sandbox.spot={...spot,fresh:true,signals:[signal]};sandbox.signal=signal;
+run('scannerOnline=true;scanResponseAt=Date.now()');
+assert.equal(run('boardSignal(spot,signal)'),signal);
+for(const change of [{state:'SHORT'},{validUntil:now-1},{quoteAt:now-11000},{incomplete:true}]){
+ sandbox.spot.signals=[{...signal,...change}];
+ assert.equal(run('boardSignal(spot,signal)'),undefined);
+}
+const open=context=>{
+ sandbox.ctx=context;
+ run("inspection={symbol:'BTCUSDT',context:ctx};detailToken++;requestDetail(true)");
+ return inflight.at(-1);
+};
+const previous=open(spot),next=open(fut);
+assert.match(requests[0].url,/market=spot.*code=S2.*version=spot-id/);
+assert.match(requests[1].url,/market=futures.*code=C.*version=fut-id/);
+function respond(i,market){
+ requests[i].resolve({ok:true,json:async()=>({market,symbol,native,venue,generatedAt:Date.now()})});
+}
+respond(1,'futures');await next;
+respond(0,'spot');await previous;
+assert.deepEqual(rendered,['futures']);
+const third=open(spot);respond(2,'spot');await third;
+assert.equal(run('snapshotCache.size'),2);
+const other=open({...spot,formula:{...spot.formula,id:'s1',code:'S1'}});
+respond(3,'futures');await other;
+assert.deepEqual(rendered,['futures','spot']);
+assert.equal(nodes.detailGrid.hidden,true);
+sandbox.archive={...fut,record:{score:17,actual:'UP',predicted:'PANTAU',timeWib:'2027-01-01 18:00:00',horizonMin:30}};
+run('renderContext(archive)');
+assert.match(nodes.paperDetail.children[1].textContent,/fut-id.*PANTAU.*UP.*17/);
+assert.doesNotMatch(run('snapshotQuery("BTCUSDT",archive).toString()'),/code|version/);
+console.log('OK: native chart request identity, stale response, board eligibility and historical score separation');

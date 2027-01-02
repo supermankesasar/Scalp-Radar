@@ -32,6 +32,8 @@ class AuditTests(unittest.TestCase):
             a.atomic(folder/f'block-{t}.json.gz',[dict(**a.SOURCE,hour=t,thresholdPct=3,horizonMinutes=30,sealed=now,hashes=hashes)])
             (root/'watermark.json').write_text(json.dumps(dict(next=t+a.H)))
             data=view.calibration(root,dict(sort='symbol'),now)
+            self.assertEqual(data['rows'][0]['venue'],'Binance')
+            self.assertIsNone(data['rows'][0]['score'])
             self.assertEqual([r['actual'] for r in data['rows']],['UP','BOTH','DOWN','NO_MOVE','DOWN','MISSING'])
             self.assertEqual([r['correct'] for r in data['rows']],[True,None,None,False,False,None])
             self.assertEqual((data['complete'],data['assessed'],data['correct']),(5,3,1))

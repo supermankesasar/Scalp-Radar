@@ -317,6 +317,20 @@ class PaperTest(unittest.TestCase):
             self.assertIsNotNone(vc)
             self.assertGreater(vc,0)
             self.assertTrue(all(b['closed'] for b in paper.dashboard('experimental',NOW+2000)['boards'][:4]))
+            # The closed board can show scores, but cannot start another research run.
+            at=NOW+M
+            last=bars('1m',count=1)[0]
+            last[0]+=M
+            last[6]+=M
+            st.seed('BTCUSDT','1m',[last],at)
+            st.quotes['BTCUSDT']=(101,at)
+            with patch('scanner.forward.time.time',return_value=at/1000):
+                paper.tick('futures',at)
+            closed=paper.dashboard('experimental',at)['boards'][:4]
+            self.assertTrue(all(b['closed'] and not b['signals'] and not b['watch'] for b in closed))
+            self.assertTrue(all(b['preview'][0]['state']=='WAIT' for b in closed))
+            self.assertNotIn('preview',paper.dashboard('futures',at)['boards'][0])
+            self.assertFalse(any(e['experiment'] and e['decision']>=paper.cut for e in paper.events.values()))
             with h.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],1)
                 self.assertEqual(db.execute('SELECT count(*) FROM screening_formulas').fetchone()[0],8)

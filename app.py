@@ -277,6 +277,54 @@ def detail_bars(rows, tf, now, validator=valid_kline):
     return tail, [dict(c, t=c['time']) for c in bars[-120:]]
 
 
+def cached_snapshot(paper, query, now):
+    """Inspector outside the Futures workspace. Never request or mix external bars."""
+    symbol, market = query.get('symbol'), query.get('market')
+    code, venue = query.get('code'), query.get('venue')
+    feed = paper.streams.get(market) if market in ('spot', 'futures') else None
+    if 'code' in query or 'version' in query:
+        formula = paper.formulas.get(code, {})
+        if formula.get('market') != market or formula.get('id') != query.get('version'):
+            raise ValueError('Versi formula sudah berubah.')
+    if not feed or getattr(feed, 'market', market) != market or venue != getattr(feed, 'venue', 'Binance'):
+        raise ValueError('Venue asal tidak tersedia.')
+    if hasattr(feed, 'metadata_current') and not feed.metadata_current():
+        raise ValueError('Metadata pasar belum terverifikasi.')
+    native = getattr(feed, 'native', {}).get(symbol, symbol)
+    if not symbol or symbol not in feed.symbols or query.get('native', native) != native:
+        raise ValueError('Instrumen asal tidak tersedia.')
+    frames = ('15m', '1h', '4h') if market == 'spot' else tuple(WS_LIMIT)
+    charts, ind, issues = {}, {}, []
+    validator = valid_kline
+    if venue != 'Binance':
+        from scanner.venues import valid_native
+        validator = valid_native
+    with feed.lock:
+        price, stamp = feed.quotes.get(symbol, (None, 0))
+        if hasattr(feed, 'metadata_current'):
+            receipt = feed.tickers.get(symbol, {}).get('quoteReceived')
+            if not receipt or not 0 <= now-receipt < 10000:
+                price = None
+        blocked = {tf for s, tf, end in getattr(feed, 'blocked', ()) if s == symbol
+                   and tf in frames and end > close_at(now, WS_TF[tf])-WS_LIMIT[tf]*WS_TF[tf]}
+        raw = {tf: feed.candles(symbol, tf, WS_LIMIT[tf], now, require=False, observed_at=now)
+               for tf in frames if tf not in blocked}
+    for tf in WS_LIMIT:
+        bars, chart = detail_bars(raw.get(tf) or [], tf, now, validator)
+        if tf in frames and (not bars or bars[-1]['closeTime'] != close_at(now, WS_TF[tf])):
+            bars, chart = [], []
+            issues.append(tf + ' belum tersedia')
+        charts[tf], ind[tf] = chart, detail_indicators(bars)
+    if not any(charts.values()):
+        raise ValueError('Belum ada candle tertutup terbaru dari venue asal.')
+    return dict(symbol=symbol, native=native, market=market, venue=venue, generatedAt=now,
+                source=venue+' · '+native, indicators=ind, chart5m=charts.pop('5m'), charts=charts,
+                lastPrice=price if 0 <= now-stamp < 10000 else None, issues=issues,
+                fundingRatePct=None, markPrice=None, openInterest=dict(available=False), vwap=dict(value=None),
+                analysis=dict(status='Snapshot', marketRegime=market.title(), riskIllustration=None,
+                              trend1h='—', trend4h='—', reasons=['Grafik pasar dari candle tertutup.']))
+
+
 def snapshot(symbol):
     if not (3 <= len(symbol) <= 30 and symbol.isalnum()) or symbol not in active_symbols():
         raise ValueError("Pair tidak aktif sebagai USDT perpetual di Binance Futures.")
@@ -1132,7 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             q={k:v[0] for k,v in parse_qs(route.query,max_num_fields=12).items()}
             now=int(time.time()*1000)
-            if route.path=='/api/data.csv':
+            if route.path in ('/api/data.csv','/api/entry-data'):
                 preset=q.get('preset','futures')
                 snap=EXPERIMENTAL if preset=='experimental' else FUTURES_SCORE
                 revision=profile=None
@@ -1141,7 +1189,11 @@ class Handler(BaseHTTPRequestHandler):
                     from scanner.screening_history import evaluation_revision
                     revision=evaluation_revision(snap['formula'])
                     profile=profile_id(snap.get('profile'))
-                rows=ex.data_rows(PAPER.history if PAPER else SCREEN_HISTORY,PAPER,preset,revision,profile,now,ex.page_number(q))
+                rows=ex.data_rows(PAPER.history if PAPER else SCREEN_HISTORY,PAPER,preset,revision,profile,now,ex.page_number(q),
+                                  limit=100 if route.path=='/api/entry-data' else ex.CSV_LIMIT)
+                if route.path=='/api/entry-data':
+                    return self._reply(200,json.dumps(dict(enabled=False,liveOnly=PAPER.home,
+                        episodes=rows[:100]),allow_nan=False).encode(),'application/json')
                 fields=ex.DATA_FIELDS
             else:
                 root=getattr(PAPER,'learning',None) if not getattr(PAPER,'home',True) else None
@@ -1266,6 +1318,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path in ('/api/calibration','/api/calibration.csv','/api/data.csv'):
             self.audit_view(route)
         elif route.path == '/api/entry-data':
+            if PAPER is not None:return self.audit_view(route)
             preset = parse_qs(route.query).get("preset",["futures"])[0]
             snapshot_data = EXPERIMENTAL if preset == "experimental" else FUTURES_SCORE
             payload = {"enabled": False}
@@ -1320,9 +1373,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._reply(502, json.dumps({'error': str(e)}).encode(), 'application/json; charset=utf-8')
         elif route.path == '/api/snapshot':
-            symbol = parse_qs(route.query).get('symbol', ['BTCUSDT'])[0]
+            query={k:v[0] for k,v in parse_qs(route.query,keep_blank_values=True).items()}
             try:
-                payload = snapshot(symbol)
+                if 'market' in query:
+                    if PAPER is None:raise ValueError('Cache pasar belum tersedia.')
+                    payload=cached_snapshot(PAPER,query,int(time.time()*1000))
+                else:
+                    payload=snapshot(query.get('symbol','BTCUSDT'))
                 self._reply(200, json.dumps(payload, allow_nan=False).encode(), 'application/json; charset=utf-8')
             except ValueError as e:
                 self._reply(400, json.dumps({'error':str(e)}).encode(), 'application/json; charset=utf-8')
