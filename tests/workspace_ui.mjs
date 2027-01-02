@@ -199,3 +199,37 @@ run('renderRadar()');
 assert.match(nodes.hybridBreadthCoverage.textContent,/^0 \/ 13 /);
 assert.equal(nodes.hybridMixed.textContent,'—');
 console.log('OK: native 15m radar, partial coverage, quote expiry, offline and stale snapshot');
+
+let monotime=1000;
+sandbox.performance={now:()=>monotime};
+sandbox.radar.serverTime=start;
+for(const delta of [-500,500]){
+ clock=start+delta;
+ run('syncClock(radar.serverTime,performance.now()-60);scannerOnline=true;scanResponseAt=serverNow();renderRadar()');
+ assert.equal(run('serverNow()'),start+60);
+ assert.equal(nodes.hybridRadarPct.textContent,'60%');
+ sandbox.boundary={...signal,observedAt:start,quoteAt:start-9700,validUntil:start+300};
+ sandbox.testboard={...spot,fresh:true,signals:[sandbox.boundary]};
+ assert.equal(run('boardSignal(testboard,boundary)'),sandbox.boundary);
+ monotime+=240;
+ assert.equal(run('boardSignal(testboard,boundary)'),undefined);
+ assert.equal(run('serverNow()'),start+300);
+}
+console.log('OK: client ±500 ms, conservative response age, monotonic deadline, radar and entry');
+
+for(const id of ['live','dot','scanCompact'])nodes[id]=new Node('div');
+let retained=false;
+Object.assign(sandbox,{renderPaper:()=>{},marketBadges:()=>{},hotMovers:()=>{},renderRows:()=>{},
+ syncInspector:refresh=>{retained=refresh===false},tm:()=> '12.00'});
+sandbox.document.querySelectorAll=()=>[];
+run(js.slice(js.indexOf('function stalePaper()'),js.indexOf('function repaintFreshness()')));
+run(`state={engine:'paper',boards:[{fresh:true,signals:[boundary]}],signals:[boundary],
+ rows:[{symbol:'BTCUSDT',score:77,categories:['POTENSI_NAIK'],journeys:[{setupActive:true}]}]};
+ stalePaper();stalePaper()`);
+assert.equal(run('scannerOnline'),false);
+assert.equal(run('state.boards[0].signals.length'),0);
+assert.equal(run('state.rows[0].score'),77);
+assert.equal(run('state.rows[0].journeys[0].setupActive'),false);
+assert.ok(retained);
+assert.match(nodes.scanCompact.textContent,/0 sinyal aktif/);
+console.log('OK: offline retains observed scores, closes admission and keeps inspector');

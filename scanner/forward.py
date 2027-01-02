@@ -824,7 +824,7 @@ class Paper:
                 deadline=self.entry_deadline(r,f,feed,snap['decision'],now)
                 if deadline:
                     signal=dict(e['plan'],episode=e) if e else r
-                    if preset!='futures':
+                    if preset!='futures' or self.ephemeral:
                         price,stamp=feed.quotes.get(r['symbol'],(None,0))
                         signal=dict(signal,validUntil=deadline,livePrice=price,quoteAt=stamp)
                     valid.append(signal)

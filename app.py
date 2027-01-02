@@ -1235,7 +1235,9 @@ class Handler(BaseHTTPRequestHandler):
         if route.path in ('/', '/index.html'):
             from office_release import web_file
             page=web_file(ROOT,'index.html')
-            if PAPER is not None:page=page.replace(b'<body>',b'<body class="paper">')
+            if PAPER is not None:
+                body=b'<body class="paper" data-pipeline="native">' if getattr(PAPER,'ephemeral',False) else b'<body class="paper">'
+                page=page.replace(b'<body>',body)
             self._reply(200, page, 'text/html; charset=utf-8')
         elif route.path == '/manifest.webmanifest':
             self._reply(200, (ROOT/'manifest.webmanifest').read_bytes(), 'application/manifest+json')
