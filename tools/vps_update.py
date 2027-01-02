@@ -163,7 +163,7 @@ def advances(first,second,sha):
     def market(k):
         a,b = first['markets'][k],second['markets'][k]
         return (a['venue']==b['venue'] and a['venue'] in ('Binance','OKX','Gate')
-                and a['started']==b['started'] and a['formula']==b['formula']==('V1' if k=='futures' else 'S1')
+                and a['started']==b['started'] and a['formula']==b['formula'] and a['formula'] in (('V1','V2') if k=='futures' else ('S1',))
                 and min(a['readySymbols'],b['readySymbols'])>0 and b['decision']>a['decision']
                 and b['lastClosed']>a['lastClosed'] and b['lastQuote']>a['lastQuote']
                 and b['closed']>a['closed'] and b['quotes']>a['quotes'])
@@ -173,11 +173,12 @@ def advances(first,second,sha):
 
 def healthy(sha):
     first = None
+    expected=json.loads((ETC/'formulas.json').read_text())['paper']['main']
     until = time.monotonic()+420
     while time.monotonic()<until:
         try:
             data = get('http://127.0.0.1:8765/api/health')
-            if data['ok'] and data['sha']==sha:
+            if data['ok'] and data['sha']==sha and all(v['formula']==expected[k] for k,v in data['markets'].items()):
                 if first and advances(first,data,sha):
                     return
                 if not first or any(first['markets'][k]['started']!=v['started'] for k,v in data['markets'].items()):

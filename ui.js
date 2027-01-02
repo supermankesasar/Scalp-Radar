@@ -552,6 +552,7 @@ function paperCard(r,clickable=false,valid=false){
  line.append(el('strong',r.symbol.replace(/USDT$/,'')+' / USDT'),el('b',live?p.state:e?.state==='OPEN'?paperPhase(e):e?.invalidAt?'INVALID':r.state==='PANTAU'?'PANTAU':'WAIT',tone));
  card.append(line,el('span',[(p.score!=null?'Skor '+nm(p.score,1):'Belum ada skor'),p.dominant,p.bias,p.capacity!=null?'Range '+nm(p.capacity,2)+'% · '+p.horizon+'m':''].filter(Boolean).join('  ·  '),'tiny'));
  card.append(el('span',e?.invalidReason?tm(e.invalidAt)+' · '+e.invalidReason:p.reason));
+ if(p.leverage)card.append(el('span','Skenario '+p.leverage+'x · TP ROI '+nm(p.targetROI,0)+'% · SL ROI −'+nm(p.stopROI,0)+'% · sebelum biaya','tiny'));
  if(live&&p.zone){
   const levels=el('span','Zona '+p.zone.map(px).join(' – ')+'  ·  TP '+nm(p.tp,2)+'%  ·  SL '+nm(p.sl,2)+'%',p.tp>10?'paper-extreme':'tiny');
   card.append(levels);

@@ -34,10 +34,14 @@ def preflight():
             or Path(os.environ['SCANNER_FORMULAS']).resolve().is_relative_to(ROOT)):
         raise ValueError('External SCANNER_FORMULAS required')
     policy = config['paper']
-    if policy['main'] != {'futures':'V1','spot':'S1'} or policy['experimental'] != []:
-        raise ValueError('VPS requires V1/S1 without experiments')
-    expected = m.registry(m.old.configuration(ROOT/'formulas.json'))
-    if m.registry(config) != expected:
+    if (policy['main'] not in ({'futures':'V1','spot':'S1'},{'futures':'V2','spot':'S1'})
+            or policy['experimental'] != []):
+        raise ValueError('VPS requires approved Futures/S1 without persistent experiments')
+    if policy['main']['futures']=='V2' and m.roi_policy(config) is None:
+        raise ValueError('V2 requires reviewed ROI profile')
+    reviewed=m.old.configuration(ROOT/'formulas.json')
+    expected=m.registry(reviewed)
+    if m.registry(config) != expected or m.archived_codes(config)!=m.archived_codes(reviewed):
         raise ValueError('Unexpected local formula revision')
     from tools.start_fresh import validate_pair
     path = Path(os.environ['SCANNER_DB'])
@@ -80,9 +84,11 @@ class Live(Paper):
         self.idle_spot=self.spot
         # Never restore research or preview state into the live-only worker.
         self.watches.clear()
-        self.events={k:e for k,e in self.events.items() if e.get('code')==self.main.get(e['market'])}
-        self.recent=[e for e in self.recent if e.get('code')==self.main.get(e['market'])]
-        self.codes = list(self.formulas)
+        # Prior live main episodes remain recoverable after a main switch; previews never enter DB.
+        self.events={k:e for k,e in self.events.items() if not e.get('experiment')}
+        self.persisted_ids={e['id'] for e in self.events.values()}
+        self.recent=[e for e in self.recent if not e.get('experiment')]
+        self.codes = [k for k in self.formulas if k not in m.archived_codes(config)]
 
     def attach(self,market,feed,error):
         with self.guard:

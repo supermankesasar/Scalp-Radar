@@ -191,6 +191,26 @@ class Venues(unittest.TestCase):
                 self.assertEqual(conn.execute('SELECT count(*) FROM market_observations').fetchone()[0],2)
                 self.assertLess(2*archive.page_limit*conn.execute('PRAGMA page_size').fetchone()[0],2_000_000_000)
 
+    def test_prior_main_open_is_restored_on_v2_switch(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d).resolve()/'signals.sqlite3';db.touch()
+            hist=ScreeningHistory(db,threading.RLock())
+            archive=MarketArchive(db.with_name('market.sqlite3'),threading.RLock(),max_bytes=MARKET_LIMIT)
+            cfg=m.old.configuration(m.old.CONFIG)
+            cfg['paper'].update(main=dict(futures='V1',spot='S1'),experimental=[])
+            old=Live(hist,archive,cfg)
+            now=NOW//60000*60000+8000
+            e=episode(dict(symbol='TESTUSDT',state='LONG',tp=3,sl=1.5,horizon=60,zone=[99,101]),old.formulas['V1'],now,False)
+            e.update(state='OPEN',entry=100,entryAt=e['next'],tpPrice=103,slPrice=98.5)
+            with hist.db() as con:
+                con.execute('INSERT INTO paper_events VALUES(?,?,?,?,?,?)',(e['id'],e['version'],e['symbol'],e['decision'],e['state'],json.dumps(e)))
+            cfg['paper']['main']['futures']='V2'
+            new=Live(hist,archive,cfg)
+            self.assertEqual(new.main['futures'],'V2')
+            self.assertEqual(new.events[e['version'],e['symbol']],e)
+            self.assertIn(e['id'],new.persisted_ids)
+            self.assertNotIn('A',new.codes);self.assertNotIn('D',new.codes)
+
     def test_vps_previews_share_feed_and_never_persist(self):
         with tempfile.TemporaryDirectory() as d:
             db=Path(d)/'signals.sqlite3'
@@ -208,7 +228,7 @@ class Venues(unittest.TestCase):
             feed.accept('BTC_USDT','1m',dict(t=(NOW-60000)//1000,o='100',h='100',l='100',c='100',
                         v=10,a='100',w=True),None,now)
             def analyze(market,s,t,codes,q):
-                self.assertEqual(codes,['V1','V2','A','B','C','D'])
+                self.assertEqual(codes,['V1','V2','B','C'])
                 return {k:dict(symbol=s,market=market,native='BTC_USDT',venue='Gate',code=k,quoteAt=t,
                                livePrice=100,state='LONG' if k in ('V1','C') else 'WAIT',score=80,
                                reason='fixture',zone=[99,101],tp=3,sl=1.5,horizon=60) for k in codes},{}
@@ -218,9 +238,9 @@ class Venues(unittest.TestCase):
                 live.tick('futures',now)
             self.assertEqual(call.call_count,1)
             b=live.dashboard('experimental',now)
-            self.assertEqual(len(b['boards']),8)
-            self.assertEqual([len(v['signals']) for v in b['boards']],[1,0,0,0,1,0,0,0])
-            self.assertEqual(b['boards'][3]['profile'],'NO_PROFILE')
+            self.assertEqual(len(b['boards']),6)
+            self.assertEqual([len(v['signals']) for v in b['boards']],[1,0,0,1,0,0])
+            self.assertEqual(b['boards'][2]['profile'],'NO_PROFILE')
             self.assertEqual(len(b['navDeadlines']['experimental']),2)
             self.assertEqual(len(live.events),2)
             preview=live.events[live.formulas['C']['id'],'BTCUSDT']

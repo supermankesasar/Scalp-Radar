@@ -262,7 +262,7 @@ class Paper:
             raise ValueError('Experimental slots invalid')
         if any(self.formulas[self.main[k]]['market']!=k for k in self.streams):
             raise ValueError('Main market mismatch')
-        self.codes=[] if home else codes
+        self.codes=[] if home else [k for k in codes if k not in m.archived_codes(root)]
         self.cut=int(dt.datetime.fromisoformat(policy['until']).astimezone(WIB).timestamp()*1000)
         self.cache=m.Windows(tuple(f['id'] for f in self.formulas.values()))
         self.last={};self.views={};self.events={};self.watches={};self.recent=[]
@@ -334,7 +334,7 @@ class Paper:
                     g.update(known=max(x[2] for x in frames.values()),receipt=max(x[3] for x in frames.values()))
                     if spot and self.ephemeral:
                         feed.derived[s]=(stamp,g.copy())
-                g.update(quote=quote[0],quoteAt=quote[1])
+                g.update(quote=quote[0],quoteAt=quote[1],symbol=s)
                 if not spot:
                     g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
                 if learning:
@@ -590,8 +590,10 @@ class Paper:
         if self.ephemeral:
             # Keep non-main episode locks only in memory, including after invalidation.
             main=self.main[market]
-            changes=[e for e in changes if e.get('code')==main]
-            ended=[e for e in ended if e.get('code')==main]
+            persisted=getattr(self,'persisted_ids',set())
+            changes=[e for e in changes if e.get('code')==main or e['id'] in persisted]
+            ended=[e for e in ended if e.get('code')==main or e['id'] in persisted]
+            next_persisted=(persisted|{e['id'] for e in changes if e['state'] in LIVE})-{e['id'] for e in ended}
         for e in ended:
             e.update(grossPct=gross(e),netPct=None,cost='UNKNOWN')
         record=testing
@@ -616,6 +618,7 @@ class Paper:
                                    [(e['id'],) for e in ended])
                 else:
                     db.execute("DELETE FROM paper_events WHERE state NOT IN ('OPEN','WAIT_ENTRY')")
+        if self.ephemeral:self.persisted_ids=next_persisted
         self.watches=watches
         self.events=active;self.recent=(ended+self.recent)[:80]
         self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}

@@ -87,7 +87,7 @@ class Learning(unittest.TestCase):
             with patch('scanner.forward.time.time',return_value=NOW/1000):
                 live.tick('futures',NOW)
             head,r,missing=list(a.lines(a.tick_path(live.learning,NOW//a.M*a.M)))
-            self.assertEqual(set(r['results']),{'B'})
+            self.assertEqual(set(r['results']),{'V2'})
             self.assertIn('v1',r['inputs'])
             self.assertIn('v2',r['inputs'])
             self.assertFalse(missing['fresh'])

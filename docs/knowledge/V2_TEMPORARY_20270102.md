@@ -1,0 +1,7 @@
+# Temporary V2 ROI revision, 2 Jan 2027
+
+The owner selected V2 temporarily on the matched historical first-touch comparison: 234 TP, 230 SL, 70 OPEN through 13:38 WIB, 534 entries. These are retrospective research outcomes, not promises. Original V2 scoring/entry gates are unchanged. V2 has a distinct immutable ROI revision; prior formula identifiers and episode plans remain valid. A and D are archived, absent from new experiment boards and decisions, not removed from historical storage. D-DI5 remains a research artifact, not silently promoted.
+
+Gross ROI profile: TP +30% and SL -20% initial margin, default 10x, scenario overrides BTC 150x and ETH 100x, no proof these leverage caps are currently offered. Raw barriers are ROI divided by scenario leverage. No margin or liquidation assumptions, no automated order; actual fee/funding remain unknown. The old V2 selection and entry zone are preserved, including anti-chase and SR, so fixed exit does not widen entry eligibility. Future continuation uses existing validated live plan/first-touch semantics. Existing historical policies unchanged.
+
+OFFICE and VPS rollout: approved code-only CI on staging before main; preserve existing episode data. VPS external config must match reviewed formulas and live main V2/S1. The protected boundary needs separate canary and reviewed updater; never silently revert a newer active episode to old semantics.

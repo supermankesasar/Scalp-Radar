@@ -168,7 +168,7 @@ class PaperTest(unittest.TestCase):
             db=Path(d)/'signals.sqlite3';db.touch()
             h=ScreeningHistory(db,threading.RLock())
             a=MarketArchive(Path(d)/'market.sqlite3',threading.RLock())
-            config=copy.deepcopy(CONF)
+            config=copy.deepcopy(CONF);config['paper']['main']['futures']='B'
             p=f.Paper(h,a,StreamEngine(),home=True,config=config)
             e=self.live_episode();t=self.enter
             f.settle(e,{t:(t+M+1,bar(t,100,101,99))},t+M+1)
@@ -199,6 +199,29 @@ class PaperTest(unittest.TestCase):
         for v in REG.values():
             self.assertEqual(len(v['slots']),6)
             self.assertEqual(sum(i['weight'] for i in v['slots']),100)
+
+    def test_v2_roi_preserves_legacy_gate_and_changes_exit_only(self):
+        old=copy.deepcopy(CONF);old['paper'].pop('roi',None)
+        prior=m.registry(old)
+        self.assertNotEqual(REG['V2']['id'],prior['V2']['id'])
+        for k in ('V1','A','B','C','D','S1','S2'):
+            self.assertEqual(REG[k]['id'],prior[k]['id'])
+        self.assertEqual(m.archived_codes(CONF),{'A','D'})
+        g=dict(v2=90,V2points=[10]*6,ema5=1,di15=1,di5=1,r60=0,prior=0,r1=.1,r3=.2,
+               A=.6,p=100,wick=.1,rv=1,ta=1,va=1)
+        with patch.object(m,'capacity',return_value=6),patch.object(m,'levels',return_value=(5,1.5,.2)):
+            for sym,l in [('TESTUSDT',10),('BTCUSDT',150),('ETHUSDT',100)]:
+                g['symbol']=sym
+                original=m.decide(prior['V2'],g);new=m.decide(REG['V2'],g)
+                self.assertEqual((new['state'],new['zone'],new['score']),(original['state'],original['zone'],original['score']))
+                self.assertEqual(new['state'],'LONG')
+                self.assertEqual((new['leverage'],new['targetROI'],new['stopROI']),(l,30,20))
+                self.assertAlmostEqual(new['tp'],30/l)
+                self.assertAlmostEqual(new['sl'],20/l)
+                self.assertEqual(new['leverageBasis'],'SCENARIO')
+        with patch.object(m,'capacity',return_value=2),patch.object(m,'levels',return_value=(0,1.5,.2)):
+            self.assertNotIn(m.decide(REG['V2'],g)['state'],f.SIGNALS)
+        self.assertNotIn('roi',prior['V2'])
 
     def test_cache(self):
         s=StreamEngine();s.set_symbols({'BTCUSDT'})
@@ -243,10 +266,10 @@ class PaperTest(unittest.TestCase):
                 with patch('scanner.forward.time.time',return_value=NOW/1000):
                     paper.tick(market,NOW)
             data=paper.dashboard('experimental',NOW)
-            self.assertEqual(len(data['boards']),8)
+            self.assertEqual(len(data['boards']),6)
             self.assertTrue(all(b['scored']==1 for b in data['boards']),data)
-            self.assertEqual(paper.dashboard('futures',NOW)['boards'][0]['formula']['code'],'B')
-            self.assertTrue(all(b['closed'] for b in paper.dashboard('experimental',NOW+2000)['boards'][:6]))
+            self.assertEqual(paper.dashboard('futures',NOW)['boards'][0]['formula']['code'],'V2')
+            self.assertTrue(all(b['closed'] for b in paper.dashboard('experimental',NOW+2000)['boards'][:4]))
             with h.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],1)
                 self.assertEqual(db.execute('SELECT count(*) FROM screening_formulas').fetchone()[0],8)

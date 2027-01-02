@@ -23,8 +23,32 @@ FACTORS = {
  'S1': ('Pullback Swing', '4h:EMA20/50 1h:EMA20 1h:ΔRSI14 4h:ADX14 1h:RVOL20 15m:CLV', 'Tren naik, reclaim EMA20, RSI 45–65 naik'),
  'S2': ('Retest Swing', '1h:Range5/20 1h:Break20 1h:RVOL20 4h:DI14 15m:CLV 1h:ROC3', 'K<0,85, breakout ≤0,5 ATR, DI4h naik'),
 }
+def roi_policy(data):
+    policy=data.get('paper',{}).get('roi')
+    if policy is None:return None
+    if (not isinstance(policy,dict) or set(policy)!={'code','target','stop','defaultLeverage','overrides'}
+            or policy['code']!='V2' or policy['target']!=30 or policy['stop']!=20
+            or type(policy['defaultLeverage']) is not int or not 1<=policy['defaultLeverage']<=150
+            or not isinstance(policy['overrides'],dict)
+            or any(not isinstance(s,str) or not s.endswith('USDT') or not s[:-4].isalnum()
+                   or type(v) is not int or not 1<=v<=150 for s,v in policy['overrides'].items())):
+        raise ValueError('Invalid ROI evaluation profile')
+    return policy
+
+
+def archived_codes(data):
+    values=data.get('paper',{}).get('archived',[])
+    if not isinstance(values,list) or len(set(values))!=len(values) or not set(values)<=set(FACTORS):
+        raise ValueError('Invalid archived formulas')
+    if set(data.get('paper',{}).get('main',{}).values()) & set(values):
+        raise ValueError('Archived formula cannot be main')
+    return set(values)
+
+
 def registry(data,venues=None):
     entries = {}
+    roi=roi_policy(data)
+    archived_codes(data)
     for code in ('V1','V2',*FACTORS):
         spot = code.startswith('S')
         market = 'spot' if spot else 'futures'
@@ -55,6 +79,13 @@ def registry(data,venues=None):
             reference='scanner/momentum.py@'+IMPLEMENTATION)
         if legacy:
             ref.update(source=preset['version'],scoring=preset['scoring'],original=data['evaluation'])
+        if roi and code==roi['code']:
+            # The prior decision gate/entry is immutable. A distinct revision isolates exit labels.
+            ref['risk']='roi-first-touch-v1'
+            ref['roi']=roi
+            ref['policy'].update(exit='initial margin ROI proxy; first touch; no outcome timeout',
+                                 target='ROI profile after legacy entry gate',
+                                 risk='ROI profile after legacy entry gate')
         ref['id']=code+'-'+hashlib.sha256(json.dumps(ref,sort_keys=True).encode()).hexdigest()[:12]
         entries[code]=ref
     return entries
@@ -313,6 +344,18 @@ def decide(f,g):
     if candidate:
         r['candidate']=dict(side='LONG' if u>0 else 'SHORT',zone=zone,tp=tp or None,sl=sl)
     r.update(structuralRisk=adverse,wickRisk=g['wick'],continuation=late and not reason)
+    if 'roi' in f:
+        policy=f['roi']
+        leverage=policy['overrides'].get(g.get('symbol'),policy['defaultLeverage'])
+        info=dict(leverage=leverage,targetROI=policy['target'],stopROI=policy['stop'],
+                  leverageBasis='SCENARIO',roiCost='GROSS_ONLY')
+        # Apply only after original V2 gate and structural veto; do not relax old selection.
+        r.update(info)
+        if not reason:r.update(tp=policy['target']/leverage,sl=policy['stop']/leverage)
+        if r.get('candidate'):
+            r['candidate'].update(info)
+            if r['candidate']['tp'] is not None:
+                r['candidate'].update(tp=policy['target']/leverage,sl=policy['stop']/leverage)
     return r
 
 def spot_features(frames):
