@@ -1,5 +1,5 @@
 {
-  "build": 2027010205,
+  "build": 2027010206,
   "files": {
     "app.py": "ba8936910c4efa62e0933bab7a9e6aab8ff6069450fddfbfb7175012258e6457",
     "database_location.py": "3fd9419e8bace5b92ed636b2b741391a23dabef294a822593303b96fa3e4855f",
@@ -33,8 +33,8 @@
     "swing_backtest.py": "845ca5e0da10771d6a69f83a6dc9154a37123a4f6237b9e45f54a006a485bf69",
     "swing_rules.py": "06af1d56b1a0dc7d299e7041ed9ad87fbf3ee495d9c12fe0834d9a0816fa7770",
     "ui.js": "1a90b1271c9f4f5434d99673e5538cdcc5a235ba4cb9cb161300051a6ae3cbb8",
-    "scanner/momentum.py": "bb30c59bf81eec8eafdbf159bc6601e457550adcb00a20b94dc49c9e776896d1",
-    "scanner/forward.py": "69171e0ea27c0c6b12adc296e8c5a6cdd3478b21f5e2f6d3f3b64e09886c7a7b",
+    "scanner/momentum.py": "1569c1dcc4e1fc886f8db6f0e5dfb8c87203a0c9429e3de0eff2932989db5b66",
+    "scanner/forward.py": "330c30e526901a668e56b826ebc761c6244ef0150abd8e24cd9b34a3f2e55ab2",
     "scanner/episodes.py": "2af83f82da1c39e628a471daa783c179cf6bd4cf7c46c1452f5b44d4bde77055",
     "scanner/screening_history.py": "3ee3f537c32fb0b3247ba93daa96507487fdc1d9ace2bd3a5b39d184d980105b",
     "market_archive.py": "7890fe9dbae695264de11423ad6e8d4ad4bbc6fd9597c5d99d8a087e19dab8ef",

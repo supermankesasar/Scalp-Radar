@@ -324,7 +324,7 @@ class Venues(unittest.TestCase):
             with hist.db() as con:
                 self.assertEqual([x[0] for x in con.execute('SELECT version FROM paper_events')],[live.formulas['V1']['id']])
                 self.assertEqual(con.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],0)
-            with patch('scanner.forward.time.time',return_value=(now+66000)/1000), \
+            with patch('scanner.forward.time.time',return_value=(now+67000)/1000), \
                  patch.object(live,'analyze') as skipped:
                 live.tick('futures',now+60000)
                 skipped.assert_not_called()

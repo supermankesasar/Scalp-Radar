@@ -1,6 +1,7 @@
 """Paper lifecycle. Decisions immutable, terminal states determined from closed native bars only."""
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import datetime as dt
 from decimal import Decimal
 import json
@@ -348,11 +349,11 @@ class Paper:
                 self.last[market]=t
             self.recent=[json.loads(r[0]) for r in db.execute("SELECT payload FROM paper_events WHERE state NOT LIKE 'WATCH%' AND state NOT IN ('OPEN','WAIT_ENTRY') ORDER BY decision DESC LIMIT 80")]
 
-    def frames(self,market,s,now,legacy=False):
+    def frames(self,market,s,now,legacy=False,cache=None):
         sizes=m.SPOT if market=='spot' else m.FUT
         feed=self.streams[market]
         out={}
-        cache=getattr(feed,'windows',self.cache)
+        cache=cache or getattr(feed,'windows',self.cache)
         for tf,n in sizes.items():
             frame=cache.frame(feed,market,s,tf,180 if legacy and tf=='1m' else n,now)
             if not frame and tf=='1m' and legacy:
@@ -398,10 +399,12 @@ class Paper:
                             if origin and origin[1]<=now:
                                 g['frameTimes'][tf]=dict(close=t,known=origin[1],receipt=origin[2],route=origin[0],
                                     event=feed.exchange_closes.get((s,tf),{}).get(t))
+                if self.ephemeral:g['featureAt']=int(time.time()*1000)
                 for k in codes:
                     f=self.formulas[k]
                     if k.startswith('V'):m.legacy(frames,f,g)
                     r=m.buy(f,g) if spot else m.decide(f,g)
+                    if self.ephemeral:r.update(featureAt=g['featureAt'],scoredAt=int(time.time()*1000))
                     rows[k]=r
                 if learning:
                     # Historical baseline scores only. Never issue experimental decisions here.
@@ -478,24 +481,28 @@ class Paper:
                         if valid_kline(b,M) and start<=b[0]<end and b[6]<received}
             self.recover_gap(e,now,fetch)
 
-    def tick(self,market,asof):
+    def tick(self,market,asof,dirty=None):
         started=time.perf_counter()
         feed=self.streams[market]
         spot=market=='spot'
         cache=getattr(feed,'windows',self.cache)
         at=asof//M*M
-        if at<=self.last.get(market,0):return
+        prior=self.last.get(market,0)
+        retry=self.ephemeral and dirty is not None and at==prior
+        if at<=prior and not retry:return
         with feed.lock:
-            symbols=sorted(feed.symbols-m.GOLD)
+            symbols=sorted((set(dirty) if retry else feed.symbols)-m.GOLD)
             quotes=dict(feed.quotes)
             if self.ephemeral:
                 # Keep the receipt and price of the same quote, even as WS advances mid-cycle.
-                gate={s:(feed.wait_reason(s,asof),feed.tickers.get(s,{}).get('quoteReceived')) for s in symbols}
+                gate={s:(feed.admission_reason(s,asof),feed.tickers.get(s,{}).get('quoteReceived')) for s in symbols}
         codes=[k for k in dict.fromkeys(self.codes+[self.main[market]])
                if self.formulas[k]['market']==market and (self.ephemeral or spot or asof<self.cut or k==self.main[market])]
         # Non-main alerts issued before cutoff still receive invalidation updates.
-        active={} if spot else copy.deepcopy(self.events)
+        active={} if spot else {k:(copy.deepcopy(e) if not retry or e['symbol'] in dirty else e)
+                                 for k,e in self.events.items()}
         for e in active.values():
+            if retry and e['symbol'] not in dirty:continue
             if e['market']==market:
                 self.recover(e,asof)
                 retire_fixed_checkpoint(e,self.formulas[e['code']],asof)
@@ -508,8 +515,8 @@ class Paper:
             symbols=symbols[offset:]+symbols[:offset]
         deferred=0
         for s in symbols:
-            late=self.ephemeral and time.time()*1000>=at+13000
-            if self.ephemeral and (late or gate[s][0]):
+            late=self.ephemeral and time.time()*1000>=at+15000
+            if late:
                 deferred+=int(late)
                 price,t=quotes.get(s,(None,0))
                 pending[s]={k:dict(code=k,symbol=s,state='WAIT',reason='Batas waktu siklus' if late else gate[s][0],
@@ -552,7 +559,7 @@ class Paper:
                 if w['state']!='WATCH':del watches[key]
                 if w!=self.watches[key]:changes.append(w)
         for key,e in list(active.items()):
-            if e['market']!=market:continue
+            if e['market']!=market or (retry and e['symbol'] not in dirty):continue
             if e['state'] not in LIVE:
                 ended.append(e);del active[key]
             elif e['symbol'] not in pending:
@@ -561,31 +568,45 @@ class Paper:
                 ended.append(e)
                 active.pop(key,None)
             if e!=self.events.get(key):changes.append(e)
+        if retry:
+            previous={k:{r['symbol']:r for r in self.views.get(k,{}).get('rows',[])} for k in codes}
         for s,rows in pending.items():
             zones=None
+            if self.ephemeral:now=int(time.time()*1000)
             g=inputs[s]
             for k,r in rows.items():
                 f=self.formulas[k];key=(f['id'],s)
                 e=active.get(key)
+                if retry and previous[k].get(s,{}).get('admitted'):
+                    # A delayed frame for a different profile cannot replace this decision.
+                    saved=dict(previous[k][s])
+                    saved.pop('episode',None)
+                    if e:saved['episode']=e
+                    selected[k].append(saved)
+                    continue
                 authorized=self.ephemeral or spot or k==self.main[market] or testing
                 age=now-r['quoteAt']
                 reason=None
                 if not authorized and not e:reason='Eksperimen selesai'
-                elif self.ephemeral and not feed.metadata_current():reason='Metadata kedaluwarsa'
-                elif self.ephemeral and r.get('incomplete'):reason=r['reason']
-                elif not 0<=age<=10000 or (self.ephemeral and age==10000):
-                    reason='Quote kedaluwarsa'
-                    if self.ephemeral:r['incomplete']=True
-                elif now-at>15000:reason='Keputusan terlambat'
-                elif spot and at%TF['1h']!=0 and not e:reason='Menunggu close 1h'
-                elif r['state'] in SIGNALS and not spot and not r['zone'][0]<=r['livePrice']<=r['zone'][1]:
+                elif self.ephemeral:
+                    reason=gate[s][0] or feed.admission_reason(s,now)
+                    if dirty is not None and dirty[s][0]!=feed.stamp(s,m.SPOT if spot else m.FUT,asof):
+                        reason='Candle berubah'
+                    if not reason and not 0<=age<10000:reason='Quote kedaluwarsa'
+                    if now-at>=15000:reason='Keputusan terlambat'
+                    if r.get('incomplete') or r.get('score') is None:reason=r['reason']
+                    r.update(quoteReceived=gate[s][1],multiplier=feed.mult[s],decisionAt=now,admitted=not reason)
+                    if reason:
+                        r.update(state='WAIT',reason=reason)
+                        for field in ('zone','tp','sl','candidate'):r.pop(field,None)
+                        if e:r['episode']=e
+                        selected[k].append(r)
+                        continue
+                if not reason and not self.ephemeral and not 0<=age<=10000:reason='Quote kedaluwarsa'
+                elif not reason and now-at>15000:reason='Keputusan terlambat'
+                elif not reason and spot and at%TF['1h']!=0 and not e:reason='Menunggu close 1h'
+                elif not reason and r['state'] in SIGNALS and not spot and not r['zone'][0]<=r['livePrice']<=r['zone'][1]:
                     reason='Jangan kejar · di luar zona'
-                if self.ephemeral:
-                    r['quoteReceived']=gate[s][1]
-                    r['multiplier']=feed.mult[s]
-                    if not reason and (wait:=feed.wait_reason(s,now)):
-                        reason=wait
-                        r['incomplete']=True
                 if reason:
                     r.update(state='PANTAU' if reason.startswith('Jangan') else 'WAIT',reason=reason)
                     for field in ('zone','tp','sl'):r.pop(field,None)
@@ -654,10 +675,27 @@ class Paper:
         if record:
             payload=pack(dict(asof=asof,versions={k:self.formulas[k]['id'] for k in codes},inputs=inputs,
                               rows={s:{k:{a:b for a,b in r.items() if a!='episode'} for k,r in rs.items()} for s,rs in pending.items()}))
-        if spot:
+        if retry:
+            for k,rs in selected.items():
+                previous[k].update((r['symbol'],r) for r in rs)
+                selected[k]=list(previous[k].values())
+
+        def publish():
+            published=int(time.time()*1000)
+            if self.ephemeral:
+                for rs in selected.values():
+                    for row in rs:
+                        if 'publishedAt' not in row:row['publishedAt']=published
             self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
             self.last[market]=at
-            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,misses=cache.misses,deferred=deferred)
+            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,
+                misses=cache.misses,windows=len(cache.items),bytes=len(payload or b''),deferred=deferred)
+            if self.ephemeral:
+                self.publication+=1
+                self.metrics[market].update(publishedAt=published,processed=len(symbols),retry=retry)
+
+        if spot:
+            with self.guard if self.ephemeral else nullcontext():publish()
             return
         with self.history.db() as db:
             if record:
@@ -671,13 +709,11 @@ class Paper:
                                    [(e['id'],) for e in ended])
                 else:
                     db.execute("DELETE FROM paper_events WHERE state NOT IN ('OPEN','WAIT_ENTRY')")
-        if self.ephemeral:self.persisted_ids=next_persisted
-        self.watches=watches
-        self.events=active;self.recent=(ended+self.recent)[:80]
-        self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
-        self.last[market]=at
-        self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,
-                                  misses=cache.misses,windows=len(cache.items),bytes=len(payload or b''),deferred=deferred)
+        with self.guard if self.ephemeral else nullcontext():
+            if self.ephemeral:self.persisted_ids=next_persisted
+            self.watches=watches
+            self.events=active;self.recent=(ended+self.recent)[:80]
+            publish()
 
         if self.learning and asof>=self.cut:
             try:
@@ -719,7 +755,7 @@ class Paper:
         row=next((r for r in view.get('rows',[]) if r['symbol']==s),None)
         if row is None:return {'status':'UNAVAILABLE'}
         result=dict(row)
-        frames=self.frames(market,s,row['observedAt'])
+        frames=self.frames(market,s,row['observedAt'],cache=m.Windows(f['id'],limit=3)) if self.ephemeral else self.frames(market,s,row['observedAt'])
         if frames and not row.get('zones') and row.get('reference'):
             tf='1h' if market=='spot' else '5m'
             result['zones']=m.price_zones({k:v[0] for k,v in frames.items()},row['reference'],m.atr(frames[tf][0]))
@@ -729,12 +765,13 @@ class Paper:
         """Display eligibility only. Never rewrite the original episode."""
         if not feed or r['state'] not in SIGNALS or r.get('incomplete') or r.get('invalidAt'):return 0
         market=f['market']
+        if self.ephemeral:decision=r.get('decisionAt',decision)
         if (market=='spot')!=(r['state']=='BELI') or not 0<=now-decision<75000:return 0
         s=r['symbol']
         with feed.lock:
             price,quote=feed.quotes.get(s,(None,0))
             if not price or not math.isfinite(price) or price<=0 or not 0<=now-quote<10000:return 0
-            if self.ephemeral and not feed.fresh(s,now):return 0
+            if self.ephemeral and feed.admission_reason(s,now):return 0
         until=min(decision+75000,quote+10000)
         plan=r
         if market=='futures':

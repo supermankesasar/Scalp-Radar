@@ -35,6 +35,11 @@ class HttpApiTests(unittest.TestCase):
             spot=stream('spot')
             live=SimpleNamespace(guard=threading.RLock(),streams=dict(spot=spot,futures=stream('futures')),
                 formulas=dict(S2=dict(market='spot',id='S2-01'),C=dict(market='futures',id='C-01')))
+            if remote:
+                # Exercise the actual generation checks without starting a scanner.
+                instance=vps.Live.__new__(vps.Live)
+                vars(instance).update(vars(live),views={},errors={},metrics={})
+                live=instance
             q=dict(symbol=s,market='spot',venue=venue,native=native,code='S2',version='S2-01')
             handler=vps.handler(app,live) if remote else app.Handler
             with patch.object(app,'PAPER',live),patch('app.snapshot',side_effect=AssertionError('REST')), \

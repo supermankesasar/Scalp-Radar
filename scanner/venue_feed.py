@@ -18,7 +18,7 @@ from scanner import binance_list as listings
 from stream_engine import StreamEngine, TF, close_at, ms
 
 log = logging.getLogger(__name__)
-REQUIRED = {'futures':{'1m','5m','15m'},'spot':{'1m','15m','1h','4h'}}
+REQUIRED = {'futures':{'1m','5m','15m'},'spot':{'15m','1h','4h'}}
 
 
 # All recovery workers and WS shards in this process share one exchange cooldown.
@@ -182,6 +182,8 @@ class Feed(StreamEngine):
         self.tickers = {}
         self.btc = deque(maxlen=100)
         self.evaluated = 0
+        self.processed={}
+        self.hourly={}
         self.live = {}
         self.live_receipts = {}
         self.started = ms()
@@ -342,6 +344,8 @@ class Feed(StreamEngine):
             key = s,tf
             bars = self.bars.setdefault(key,{})
             if (s,tf,end) in self.incompatible:return
+            if ws and tf=='1h' and self.market=='spot' and -2000<=received-end<=15000:
+                self.hourly[s]=end,received
             if ws and tf == '1m' and -2000 <= received-end <= 15000 and end > self.live.get(s,0):
                 self.live[s] = end
                 self.live_receipts[s] = received
@@ -355,7 +359,7 @@ class Feed(StreamEngine):
             self.remember(s,tf,row,payload,received)
             route_key=tf+':'+('ROLLOVER' if proof else route)
             self.route_counts[route_key]=self.route_counts.get(route_key,0)+1
-            self.transport.append((tf,route_key,end,event,received))
+            self.transport.append((s,route_key,end,event,received))
             if (s,tf,end) in self.evidence:
                 return
             self.pending.append((kind(self.venue,self.market,tf),name,end,received,
@@ -368,9 +372,22 @@ class Feed(StreamEngine):
         price,at=self.quotes.get(s,(None,0))
         if not price or not 0<ticker.get('quoteReceived',0)<=now:return 'Quote belum tersedia'
         if not 0<=now-at<10000:return 'Quote kedaluwarsa'
+        if self.market=='spot':return None
+        return self.minute_reason(s,now)
+
+    def minute_reason(self,s,now):
         if self.live.get(s)!=close_at(now,60000) or not 0<self.live_receipts.get(s,0)<=now:
             return 'Menunggu candle WS 1m'
         return None
+
+    def admission_reason(self,s,now):
+        reason=self.wait_reason(s,now)
+        if reason or self.market!='spot' or now%TF['1h']>=60000:return reason
+        # Spot scores do not need 1m. An actual entry still needs a live minute
+        # and the just-closed native hour, not a REST seed or an older snapshot.
+        end,receipt=self.hourly.get(s,(0,0))
+        if end!=close_at(now,TF['1h']) or not 0<receipt<=now:return 'Menunggu candle WS 1h'
+        return self.minute_reason(s,now)
 
     def fresh(self,s,now):
         return self.wait_reason(s,now) is None
@@ -662,11 +679,11 @@ async def supervise(market, archive, attach):
                 feed=await prepare(venue,market,archive,warm_ws=True)
                 if venue!='Binance' and names[0]=='Binance':
                     feed.primary_retry=blocked.get('Binance',0)
-                attach(market,feed,None)
+                await asyncio.to_thread(attach,market,feed,None)
                 await feed.run()
                 if feed.primary_retry is not None:
                     blocked['Binance']=feed.primary_retry
-                attach(market,None,'Refreshing metadata')
+                await asyncio.to_thread(attach,market,None,'Refreshing metadata')
                 break
             except Exception as exc:
                 code=status_code(exc)
@@ -677,7 +694,7 @@ async def supervise(market, archive, attach):
                 if feed and feed.primary_retry is not None:
                     blocked['Binance']=feed.primary_retry
                 error=f'WAIT · {exc}' if isinstance(exc,listings.ListUnavailable) else f'{venue} {type(exc).__name__} {code or ""}'
-                attach(market,None,error)
+                await asyncio.to_thread(attach,market,None,error)
                 if feed and feed.last_bar and ms()-feed.started>300000:
                     failures[venue] = 0
                 count = failures[venue] = failures.get(venue,0)+1

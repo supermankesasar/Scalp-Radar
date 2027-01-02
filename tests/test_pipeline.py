@@ -97,3 +97,101 @@ class Pipeline(unittest.TestCase):
         f.last_quote=f.last_bar=T+420000
         f.check_transport(T+421000)
         with self.assertRaises(TimeoutError):f.check_transport(T+500000)
+
+    def test_spot_ready_without_minute_but_hourly_entry_still_needs_live_proof(self):
+        f=feed('spot')
+        f.accept(NAME,None,(100,0,10),T+1000,T+1000)
+        self.assertTrue(f.fresh(S,T+2000))
+        self.assertEqual(f.admission_reason(S,T+2000),'Menunggu candle WS 1h')
+        f.hourly[S]=T-1,T+1000
+        self.assertEqual(f.admission_reason(S,T+2000),'Menunggu candle WS 1m')
+        f.live[S],f.live_receipts[S]=T-1,T+1000
+        self.assertIsNone(f.admission_reason(S,T+2000))
+        self.assertFalse(f.fresh(S,T+11000))
+
+    def test_retry_after_blocks_both_markets_of_one_venue(self):
+        from scanner import venue_feed as vf
+        with patch.dict(vf._pause,{},clear=True),patch('time.monotonic',return_value=50):
+            vf.throttle('Gate',HTTPError('',429,'limit',{'Retry-After':'17'},None))
+            self.assertEqual(vf._pause,{'Gate':67})
+
+    def live(self):
+        import tempfile
+        from pathlib import Path
+        from market_archive import MARKET_LIMIT,MarketArchive
+        from scanner.screening_history import ScreeningHistory
+        from scanner.vps import Live
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path=Path(temp.name)/'signals.sqlite3'
+        path.touch()
+        cfg=m.old.configuration(m.old.CONFIG)
+        cfg['paper'].update(main=dict(futures='V2',spot='S1'),experimental=[])
+        return Live(ScreeningHistory(path,threading.RLock()),
+                    MarketArchive(path.with_name('market.sqlite3'),threading.RLock(),max_bytes=MARKET_LIMIT),cfg)
+
+    def test_features_before_quote_and_late_arrivals_once_per_minute(self):
+        live=self.live()
+        pairs={f'T{i}USDT':(f'T{i}_USDT',1) for i in (6,8,10,16)}
+        f=Feed('Gate','futures',pairs,None)
+        live.attach('futures',f,None)
+        calls=[]
+        def analyze(market,s,t,codes,q):
+            calls.append(s)
+            return {k:dict(symbol=s,market=market,native=f.native[s],venue='Gate',code=k,quoteAt=q[1],
+                      livePrice=q[0],state='LONG',observedAt=t,score=77,featureAt=t,scoredAt=t,
+                      reason='fixture',zone=[99,101],tp=3,sl=1.5,horizon=60) for k in codes},{}
+        def run(sec):
+            at=T+sec*1000
+            with patch('time.time',return_value=at/1000):
+                live.run_ticks()
+                self.assertIsNone(live.errors['futures'])
+                return live.dashboard('futures',at)['boards'][0]
+        with patch.object(live,'analyze',side_effect=analyze):
+            b=run(2)
+            self.assertFalse(b['signals'])
+            self.assertFalse(live.events)
+            self.assertTrue(all(r['score']==77 and r['state']=='WAIT' and 'tp' not in r for r in b['rows']))
+            for i,sec in enumerate((6,8,10,16)):
+                t=T+1000*sec
+                s=f'T{sec}USDT'
+                for _ in range(2):
+                    f.accept(f.native[s],None,(100,0,100),t,t)
+                    f.accept(f.native[s],'1m',dict(t=T//1000-60,o='99',c='100',l='98',h='100',v=10,a=1000,w=True),t,t)
+                b=run(sec)
+                run(sec)
+                self.assertEqual(len(live.events),min(i+1,3)*len([v for v in live.codes if v in ('V1','V2','B','C')]))
+                self.assertEqual(calls.count(s),2 if sec<15 else 1)
+                if sec==10:
+                    self.assertEqual(len(b['signals']),3)
+                    with patch('time.time',return_value=t/1000):
+                        timing=live.health()['markets']['futures']['timing']
+                    self.assertEqual(timing['groups']['all']['total'],4)
+                    self.assertEqual(timing['groups']['ready']['total'],3)
+                    self.assertEqual(list(timing['groups']['ready']['publishedAt']['byMs'].values()),[0,0,1,2,3])
+        with live.history.db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM paper_events').fetchone()[0],3)
+            self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],0)
+
+    def test_detail_computation_is_outside_lock_and_rejects_superseded_feed(self):
+        from types import SimpleNamespace
+        live=self.live()
+        f=feed()
+        live.attach('futures',f,None)
+        started=threading.Event()
+        finish=threading.Event()
+        def slow(*args):
+            started.set()
+            finish.wait(2)
+            return [],[]
+        app=SimpleNamespace(detail_bars=slow,detail_indicators=lambda data:dict(time=T))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            detail=pool.submit(live.snapshot,app,S,'Gate')
+            self.assertTrue(started.wait(1))
+            try:
+                self.assertTrue(live.guard.acquire(timeout=.25))
+                live.guard.release()
+                live.attach('futures',feed(),None)
+            finally:finish.set()
+            with self.assertRaises(ValueError):detail.result()
