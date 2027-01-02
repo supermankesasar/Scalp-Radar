@@ -1123,7 +1123,47 @@ def usdt_tracker():
         return dict(asOf=now, markets=markets)
 
 
+AUDIT_LOCK=threading.Lock()
+
 class Handler(BaseHTTPRequestHandler):
+    def audit_view(self,route):
+        from tools import paper_export as ex
+        if not AUDIT_LOCK.acquire(False):return self._reply(429,b'{}','application/json')
+        try:
+            q={k:v[0] for k,v in parse_qs(route.query,max_num_fields=12).items()}
+            now=int(time.time()*1000)
+            if route.path=='/api/data.csv':
+                preset=q.get('preset','futures')
+                snap=EXPERIMENTAL if preset=='experimental' else FUTURES_SCORE
+                revision=profile=None
+                if not PAPER and COMPACT and 'formula' in snap:
+                    from scanner.episodes import profile_id
+                    from scanner.screening_history import evaluation_revision
+                    revision=evaluation_revision(snap['formula'])
+                    profile=profile_id(snap.get('profile'))
+                rows=ex.data_rows(PAPER.history if PAPER else SCREEN_HISTORY,PAPER,preset,revision,profile,now,ex.page_number(q))
+                fields=ex.DATA_FIELDS
+            else:
+                root=getattr(PAPER,'learning',None) if not getattr(PAPER,'home',True) else None
+                result=ex.calibration(root,q,now)
+                if route.path=='/api/calibration':
+                    return self._reply(200,json.dumps(result,allow_nan=False).encode(),'application/json')
+                rows=result['rows']
+                fields=ex.AUDIT_FIELDS
+            if not rows:return self._reply(204,b'','text/csv')
+            data=ex.csv_bytes(rows[:ex.CSV_LIMIT],fields)
+            self.send_response(200)
+            self.send_header('Content-Type','text/csv; charset=utf-8')
+            self.send_header('Content-Disposition','attachment; filename="'+route.path.split('/')[-1]+'"')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('X-Next-Page',str(int(len(rows)>ex.CSV_LIMIT)))
+            self.send_header('Content-Length',str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (ValueError,TypeError,KeyError,StopIteration,IndexError,OverflowError,OSError,EOFError,ex.sqlite3.Error,ex.zlib.error):
+            self._reply(422,b'{"error":"Data tidak tersedia atau belum terverifikasi"}','application/json')
+        finally:AUDIT_LOCK.release()
+
     def _reply(self, code, content, ctype):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
@@ -1223,6 +1263,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(200, json.dumps(HISTORY.summary() if HISTORY is not None else {'enabled':False}, allow_nan=False).encode(), 'application/json; charset=utf-8')
             except Exception as exc:
                 self._reply(502, json.dumps({'error':str(exc)}).encode(), 'application/json; charset=utf-8')
+        elif route.path in ('/api/calibration','/api/calibration.csv','/api/data.csv'):
+            self.audit_view(route)
         elif route.path == '/api/entry-data':
             preset = parse_qs(route.query).get("preset",["futures"])[0]
             snapshot_data = EXPERIMENTAL if preset == "experimental" else FUTURES_SCORE

@@ -299,6 +299,10 @@ def handler(app,live):
             query = {k:v[0] for k,v in parse_qs(route.query).items()}
             if path in ('/','/index.html','/ui.js','/sw.js','/manifest.webmanifest','/icon.png','/api/live-config'):
                 return super().do_GET()
+            if path in ('/api/calibration','/api/calibration.csv','/api/data.csv'):
+                return self.audit_view(route)
+            if path=='/api/entry-data':
+                return self.reply(200,dict(enabled=False,liveOnly=True))
             if path == '/api/health':
                 data = live.health()
                 return self.reply(200 if data['ok'] else 503,data)

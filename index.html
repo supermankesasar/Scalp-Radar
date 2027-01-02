@@ -515,7 +515,11 @@ header{gap:14px;flex-wrap:wrap;margin-bottom:10px}.tagline{max-width:none}
 }
 </style>
 <style>
-#dataPanel{margin:16px 0;min-width:0;font-variant-numeric:tabular-nums}
+#calibrationPanel input{background:var(--surface);border:1px solid var(--stroke);border-radius:8px;color:var(--text);padding:8px;min-width:0;max-width:150px;color-scheme:dark}
+#calibrationPanel .entry-tools{margin:14px 0}
+#calibrationPanel table{min-width:900px;width:100%;white-space:nowrap}
+#calibrationPanel td,#calibrationPanel th{padding:10px;font-size:12px}
+#calibrationPanel,#dataPanel{margin:16px 0;min-width:0;font-variant-numeric:tabular-nums}
 #dataPanel .market-page-heading,.entry-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .entry-tools select{font:inherit;font-size:13px;padding:7px 10px;background:var(--surface);color:var(--text);border:1px solid var(--stroke);border-radius:8px}
 #entryInfo{overflow-wrap:anywhere;margin:8px 0 16px}
@@ -553,7 +557,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 #paperSpotList,#paperList{max-height:60vh;overflow:auto}
 #paperSpotSearch{width:100%;padding:10px}
 .brand .logo{display:block;border:0;border-radius:50%;background:none;flex:none}
-.primary-market-nav{display:grid;grid-template-columns:1fr .9fr 1.4fr .85fr;gap:8px;width:min(560px,49vw);margin:0}
+.primary-market-nav{display:grid;grid-template-columns:1fr .76fr 1.45fr 1.1fr .74fr;gap:6px;width:min(675px,56vw);margin:0}
 .primary-market-nav button{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;min-width:0;min-height:44px;padding:8px 4px;border-radius:10px;border:1px solid var(--stroke);background:var(--surface);color:var(--dim);font:inherit;cursor:pointer}
 .primary-market-nav button:hover{border-color:var(--dim);color:var(--text)}
 .primary-market-nav button[aria-pressed=true]{color:#60d6ff;border-color:#388bc6;background:#122942;box-shadow:inset 0 -6px 16px #168eff14,0 2px 12px #159aff14}
@@ -561,8 +565,8 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 .primary-market-nav svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 .primary-market-nav strong{font-size:13px;font-weight:600;line-height:16px}
 .nav-count{position:absolute;top:-5px;right:-3px;background:#79dfff;color:#062037;border:2px solid #0e1929;border-radius:12px;min-width:20px;line-height:16px;padding:0 4px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
-@media(max-width:960px){.primary-market-nav{width:100%;order:3;gap:6px}.primary-market-nav button{flex-direction:column;gap:4px;padding:8px 0;min-height:56px}.primary-market-nav strong{font-size:clamp(11px,3.1vw,13px)}}
-@media(max-width:360px){.primary-market-nav{grid-template-columns:1fr .8fr 1.55fr .8fr;gap:4px}}
+@media(max-width:960px){.primary-market-nav{width:100%;order:3;gap:6px}.primary-market-nav button{flex-direction:column;gap:4px;padding:8px 0;min-height:56px}.primary-market-nav strong{font-size:clamp(10px,2.9vw,13px)}}
+@media(max-width:360px){.primary-market-nav{grid-template-columns:1fr .75fr 1.5fr 1.1fr .7fr;gap:3px}}
 </style></head>
 <body>
 <main>
@@ -572,6 +576,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 <button id="navFutures" type="button" data-market-view="futures" aria-pressed="true" aria-controls="scalpingPanel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5v4m0 7v4m7-18v4m0 7v5m7-14v6m0 7v5"/><rect x="2.5" y="9" width="5" height="7" rx="1"/><rect x="9.5" y="6" width="5" height="7" rx="1"/><rect x="16.5" y="10" width="5" height="7" rx="1"/></svg><strong>Futures</strong><span class="nav-count" hidden></span></button>
 <button id="navSpot" type="button" data-market-view="spot" aria-pressed="false" aria-controls="spotPanel"><svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="14" cy="6" rx="7" ry="3"/><path d="M7 6v4m14-4v10c0 1.5-2.1 2.6-5 3m5-8c0 1.5-2 2.6-5 3"/><ellipse cx="8.5" cy="13" rx="6" ry="2.8"/><path d="M2.5 13v5c0 3.8 12 3.8 12 0v-5"/></svg><strong>Spot</strong><span class="nav-count" hidden></span></button>
 <button id="navExperimental" type="button" data-market-view="experimental" aria-pressed="false" aria-controls="experimentalPanel scalpingPanel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v6l-6 10a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2L14 9V3M7 14h10"/></svg><strong>Experimental</strong><span class="nav-count" hidden></span></button>
+<button id="navCalibration" type="button" data-market-view="calibration" aria-pressed="false" aria-controls="calibrationPanel"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="13" r="8"/><circle cx="11" cy="13" r="4"/><path d="M11 13 21 3m-5 1h4v4"/></svg><strong>Kalibrasi</strong></button>
 <button id="navData" type="button" data-market-view="data" aria-pressed="false" aria-controls="dataPanel"><svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 4.6 16 4.6 16 0v-13M4 12c0 4.6 16 4.6 16 0"/></svg><strong>Data</strong></button>
 </nav>
   <div class="live-line"><span class="dot busy" id="dot"></span><span class="tiny" id="live">Menghubungkan…</span><button class="pill-btn" id="refresh">↻ Scan</button></div>
@@ -583,9 +588,23 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 <section id="officeEvidence" hidden><strong>OFFICE · validasi live</strong><p id="officeReliability" class="status-note"></p><p id="officeVersion" class="tiny"></p><p id="officeReaction" class="tiny"></p></section>
 <div class="scan-stats" id="scanStats" aria-label="Ringkasan cakupan scanner"></div><p class="tiny" id="promotionStats" style="margin:0 0 12px" aria-live="polite"></p>
 </details></div>
+<section id="calibrationPanel" class="market-page" hidden aria-labelledby="calTitle">
+<h2 id="calTitle">Kalibrasi arah</h2>
+<p class="tiny">Futures · Gerak harga ≥3% dalam 30 menit dari open menit penuh berikutnya. Hasil TP/SL terpisah. Probabilitas terkalibrasi belum tersedia.</p>
+<form id="calFilters" class="entry-tools">
+<input type="date" name="date" aria-label="Tanggal WIB"><select name="hour" aria-label="Jam WIB" id="calHour"></select>
+<input name="symbol" placeholder="Simbol" aria-label="Simbol" maxlength="32">
+<input name="formula" placeholder="Kode atau versi" aria-label="Formula" maxlength="120">
+<select name="direction" aria-label="Prediksi"><option value="">Semua arah</option><option>LONG</option><option>SHORT</option><option>PANTAU</option></select>
+<select name="sort" aria-label="Urutan"><option value="new">Terbaru</option><option value="old">Terlama</option><option value="symbol">Simbol</option><option value="move">Gerak terbesar</option></select>
+<button class="pill-btn">Terapkan</button><button type="button" class="pill-btn" id="calExport" disabled>CSV halaman</button></form>
+<p id="calInfo" role="status"></p><p id="calCounts" class="tiny"></p>
+<div style="overflow:auto" tabindex="0"><table><thead><tr><th>WIB</th><th>Simbol</th><th>Formula · versi</th><th>Prediksi</th><th>Aktual</th><th>Naik %</th><th>Turun %</th><th>Sesuai</th></tr></thead><tbody id="calRows"></tbody></table></div>
+<div class="entry-tools"><button class="pill-btn" id="calPrev" disabled>Sebelumnya</button><span class="tiny" id="calPage"></span><button class="pill-btn" id="calNext" disabled>Berikutnya</button></div>
+<p class="tiny">Satu blok jam tersegel per tampilan. PANTAU, BOTH dan MISSING tidak dinilai arahnya. NO_MOVE berarti kedua ambang tidak tersentuh.</p></section>
 <section id="dataPanel" class="market-page" hidden aria-labelledby="dataTitle">
  <div class="market-page-heading"><div><span class="market-kicker">RISET · 6 JAM TERAKHIR</span><h2 id="dataTitle">Hasil seleksi</h2></div>
-  <div class="entry-tools"><select id="entryPreset" aria-label="Preset riset"><option value="futures">Futures</option><option value="experimental">Experimental</option></select><button class="pill-btn" type="button" id="entryRefresh">Perbarui</button></div>
+  <div class="entry-tools"><select id="entryPreset" aria-label="Preset riset"><option value="futures">Futures</option><option value="experimental">Experimental</option></select><button class="pill-btn" type="button" id="entryRefresh">Perbarui</button><button class="pill-btn" type="button" id="entryExport">Export CSV</button></div>
  </div>
  <p id="entryInfo" class="tiny" role="status"></p>
  <div class="entry-grid">
@@ -718,7 +737,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
 <script src="/ui.js" defer></script>
 <script id="marketNavigationScript">
 (()=>{'use strict';
- const by=id=>document.getElementById(id), views={futures:'scalpingPanel',spot:'spotPanel',experimental:'experimentalPanel',data:'dataPanel'};
+ const by=id=>document.getElementById(id), views={futures:'scalpingPanel',spot:'spotPanel',experimental:'experimentalPanel',calibration:'calibrationPanel',data:'dataPanel'};
  let view='futures',spot=null,spotBusy=false,receivedAt=0,spotError=false;
  const num=x=>Number.isFinite(x)?String(x):'—';
  const time=x=>Number.isFinite(x)&&x>0?new Date(x).toLocaleTimeString('id-ID',{timeZone:'Asia/Jakarta',hour12:false}):'—';
@@ -759,7 +778,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
   const paper=document.body.classList.contains('paper');
   if(view==='experimental'&&!paper)by('scalpingPanel').hidden=false;
   document.body.classList.toggle('testing',view==='experimental');
-  document.body.classList.toggle('view-data',view==='data');
+  document.body.classList.toggle('view-data',view==='data'||view==='calibration');
   selectDashboard(view==='spot'&&paper?'spot':view==='experimental'?'experimental':'futures');
   for(const b of document.querySelectorAll('[data-market-view]'))b.setAttribute('aria-pressed',String(b.dataset.marketView===view));
   by('refresh').hidden=view!=='futures'&&view!=='experimental';
@@ -767,6 +786,7 @@ button.paper-card:hover,button.paper-card:focus-visible{border-color:#41b6aa;bac
   if(scroll)window.scrollTo({top:0,behavior:'instant'});
   if(view==='spot'&&!paper){renderSpot();pollSpot();}
   if(view==='data')loadEntryData();
+  if(view==='calibration')loadCalibration();
  }
  document.querySelectorAll('[data-market-view]').forEach(b=>b.addEventListener('click',()=>select(b.dataset.marketView)));
  by('entryRefresh').addEventListener('click',()=>loadEntryData());

@@ -1,5 +1,9 @@
 """Read-only OFFICE export. python -m tools.paper_export database [--out exports]."""
 import argparse
+import csv
+import gzip
+import hashlib
+import io
 from collections import Counter, defaultdict
 from contextlib import closing
 import datetime as dt
@@ -118,6 +122,165 @@ def export(folder,dest):
                         d=dict(row);d['payload']=json.loads(d['payload']);d['tf']=tf
                         line(fp,d)
     return path
+
+# Read-only dashboard projections. Never expose payloads, configuration or paths.
+HOUR=60*M
+CSV_LIMIT=500
+AUDIT_FIELDS=('timeWib','symbol','formula','version','horizonMin','predicted','actual','maxUpPct','maxDownPct','correct','ambiguous','probability')
+DATA_FIELDS=('timeWib','symbol','formula','version','venue','direction','score','entry','tp','sl','targetPct','stopPct','outcome','durationMin','source')
+
+
+def stamp(t):
+    return dt.datetime.fromtimestamp(t/1000,WIB).isoformat(timespec='milliseconds')
+
+
+def csv_bytes(rows,fields):
+    out=io.StringIO(newline='')
+    writer=csv.writer(out)
+    writer.writerow(fields)
+    for r in rows:
+        values=[]
+        for key in fields:
+            v=r.get(key)
+            if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@')):
+                v="'"+v
+            values.append(v)
+        writer.writerow(values)
+    return out.getvalue().encode('utf-8-sig')
+
+
+def page_number(q):
+    n=int(q.get('page','1'))
+    if not 1<=n<=200:raise ValueError('page')
+    return n
+
+
+def data_rows(history,paper,preset,revision,profile,now,page):
+    if preset not in ('futures','experimental'):raise ValueError('preset')
+    if not history:return []
+    rows=[]
+    with closing(read(history.path)) as db:
+        db.execute('PRAGMA busy_timeout=500')
+        start=time.monotonic()
+        db.set_progress_handler(lambda: int(time.monotonic()-start>1),2000)
+        bounds=(now-6*HOUR,now)
+        window=(CSV_LIMIT+1,(page-1)*CSV_LIMIT)
+        if paper:
+            # Match the recorded main code or the explicit experimental flag.
+            if paper.ephemeral and preset=='experimental':return []
+            for rec in db.execute("""SELECT payload FROM paper_events WHERE decision BETWEEN ? AND ?
+                    AND json_extract(payload,'$.market')='futures'
+                    AND CASE WHEN ?='experimental' THEN json_extract(payload,'$.experiment')=1
+                             ELSE json_extract(payload,'$.code')=? END
+                    ORDER BY decision DESC,id LIMIT ? OFFSET ?""",(*bounds,preset,paper.main['futures'],*window)):
+                e=json.loads(rec[0])
+                p=e['plan']
+                duration=None
+                if e.get('entryAt') and e.get('lastBar') and e['state'] in ('TP_FIRST','SL_FIRST','TIMEOUT','AMBIGUOUS'):
+                    duration=(e['lastBar']+e['step']-e['entryAt'])/M
+                rows.append(dict(timeWib=stamp(e['decision']),symbol=e['symbol'],formula=e['code'],version=e['version'],
+                    venue=p.get('venue'),direction=p.get('state'),score=p.get('score'),entry=e.get('entry'),
+                    tp=e.get('tpPrice'),sl=e.get('slPrice'),targetPct=p.get('tp'),stopPct=p.get('sl'),
+                    outcome=e['state'],durationMin=duration,source='paper_events'))
+        elif revision:
+            for e in db.execute("""SELECT decision,symbol,side,state,plan,result FROM entry_episodes
+                    WHERE revision=? AND profile=? AND decision BETWEEN ? AND ?
+                    ORDER BY decision DESC,symbol LIMIT ? OFFSET ?""",(revision,profile,*bounds,*window)):
+                p=json.loads(e['plan'])
+                r=json.loads(e['result'] or '{}')
+                rows.append(dict(timeWib=stamp(e['decision']),symbol=e['symbol'],formula=preset,version=revision,
+                    direction=e['side'],score=p.get('mtfScore',{}).get('average'),entry=r.get('entry'),
+                    tp=r.get('tp'),sl=r.get('sl'),targetPct=p.get('target'),stopPct=p.get('stop'),
+                    outcome=e['state'],durationMin=30 if e['state']=='TIMEOUT' else r.get('hitMinute'),source='entry_episodes'))
+    return rows
+
+
+def audit_lines(path,expected,limit):
+    if path.is_symlink() or path.stat().st_size>16*1024**2:raise ValueError('archive size')
+    data=path.read_bytes()
+    if expected and hashlib.sha256(data).hexdigest()!=expected:raise ValueError('archive hash')
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+        size=0
+        for n,line in enumerate(stream):
+            size+=len(line)
+            if n>=limit or size>48*1024**2:raise ValueError('archive bound')
+            yield json.loads(line)
+
+
+def audit_hour(root,hour,now):
+    day=stamp(hour)[:10]
+    folder=root/day
+    if folder.is_symlink():raise ValueError('archive folder')
+    block=folder/f'block-{hour}.json.gz'
+    if not block.is_file():return []
+    meta=next(audit_lines(block,None,1))
+    if (meta['schema']!='office-binance-usdt-perp-1' or meta['venue']!='Binance' or meta['market']!='futures'
+            or meta['hour']!=hour or not hour+2*HOUR+6*M<=meta['sealed']<=now
+            or meta['horizonMinutes']!=30 or meta['thresholdPct']!=3):raise ValueError('archive metadata')
+    def part(name,limit):
+        path=folder/f'{name}-{hour}.json.gz'
+        expected=meta['hashes'][day+'/'+path.name]
+        if not expected:raise ValueError('missing hash')
+        return audit_lines(path,expected,limit)
+    rows=[]
+    index=defaultdict(list)
+    for e in part('episodes',10000):
+        p=e['plan']
+        side=p.get('state')
+        t=e['decision']
+        if side not in ('LONG','SHORT','PANTAU') or e['market']!='futures':continue
+        if not hour<=t<hour+HOUR or p.get('observedAt',t)>t:raise ValueError('decision')
+        row=dict(timeWib=stamp(t),symbol=e['symbol'],formula=e['code'],version=e['version'],horizonMin=30,
+                 predicted=side,actual='MISSING',maxUpPct=None,maxDownPct=None,correct=None,ambiguous=None,probability=None)
+        index[e['symbol'],t].append(row)
+        rows.append(row)
+    if not rows:return []
+    seen=set()
+    for label in part('labels',100000):
+        key=label['symbol'],label['decision']
+        if key not in index:continue
+        if key in seen:raise ValueError('duplicate label')
+        seen.add(key)
+        if label['status']!='COMPLETE':continue
+        first=(key[1]//M+1)*M
+        if label['first']!=first or label['end']!=first+30*M or label['end']>meta['sealed']:raise ValueError('label horizon')
+        up,down=label['up'],label['down']
+        if type(up)!=bool or type(down)!=bool:raise ValueError('label')
+        actual='BOTH' if up and down else 'UP' if up else 'DOWN' if down else 'NO_MOVE'
+        for row in index[key]:
+            row.update(actual=actual,maxUpPct=label['maxUp'],maxDownPct=label['maxDown'],ambiguous=label['ambiguous'])
+            if actual!='BOTH' and row['predicted']!='PANTAU':
+                row['correct']=actual==('UP' if row['predicted']=='LONG' else 'DOWN')
+    return rows
+
+
+def calibration(root,q,now):
+    page=page_number(q)
+    latest=None
+    if root and (root/'watermark.json').is_file():
+        latest=json.loads((root/'watermark.json').read_text())['next']-HOUR
+    hour=latest
+    if q.get('date'):
+        date=dt.datetime.strptime(q['date'],'%Y-%m-%d').replace(tzinfo=WIB,hour=int(q.get('hour') or 0))
+        hour=int(date.timestamp()*1000)
+    rows=audit_hour(root,hour,now) if latest is not None and hour<=latest else []
+    total=len(rows)
+    symbol=q.get('symbol','').strip().upper()
+    formula=q.get('formula','').strip().upper()
+    direction=q.get('direction','')
+    sort=q.get('sort','new')
+    if direction not in ('','LONG','SHORT','PANTAU') or sort not in ('new','old','symbol','move'):raise ValueError('filter')
+    rows=[r for r in rows if symbol in r['symbol'] and (not direction or direction==r['predicted'])
+          and (not formula or formula in (r['formula'].upper(),r['version'].upper()))]
+    rows.sort(key=lambda r:(r['timeWib'],r['symbol'],r['version']),reverse=sort!='old')
+    if sort=='symbol':rows.sort(key=lambda r:r['symbol'])
+    if sort=='move':rows.sort(key=lambda r:max(r['maxUpPct'] or 0,r['maxDownPct'] or 0),reverse=True)
+    counts=Counter(r['actual'] for r in rows)
+    at=(page-1)*50
+    return dict(hour=stamp(hour) if hour is not None else None,available=latest is not None,total=total,
+                matched=len(rows),complete=len(rows)-counts['MISSING'],counts=counts,
+                assessed=sum(r['correct'] is not None for r in rows),correct=sum(r['correct'] is True for r in rows),
+                watch=sum(r['predicted']=='PANTAU' for r in rows),page=page,more=len(rows)>at+50,rows=rows[at:at+50])
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)

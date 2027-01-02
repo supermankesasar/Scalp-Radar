@@ -1508,7 +1508,55 @@ refreshUsdt();
 
 const gateLabels={NEUTRAL:'Netral',MIXED_TF:'TF berlawanan',STALE_CANDLE:'Candle usang',STALE_QUOTE:'Quote usang',NO_PROFILE:'Belum dikalibrasi',COUNTER_MOVE:'Melawan momentum',NO_HISTORY:'Sampel terbatas',BELOW_3:'Estimasi di bawah 3%',NO_RISK_SAMPLE:'Sampel risiko terbatas',WIDE_STOP:'Stop terlalu lebar',TARGET_RANGE:'Target di luar batas',VOLUME:'Volume rendah',MOMENTUM:'Momentum lemah',STRENGTH:'Bias lemah',ATR:'Volatilitas rendah'};
 let dataRequest=0;
+let exportPage=1,calPage=1,calQuery='',calRequest=0;
+async function exportCsv(path,button,info){
+ button.disabled=true;
+ try{
+  const res=await fetch(path,{cache:'no-store'});
+  if(!res.ok||res.status===204){info.textContent='CSV belum tersedia untuk pilihan ini.';return}
+  const a=el('a');a.href=URL.createObjectURL(await res.blob());a.download=path.split('?')[0].split('/').pop();
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  if(button.id==='entryExport'){
+   exportPage=res.headers.get('X-Next-Page')==='1'?exportPage+1:1;
+   button.textContent=exportPage===1?'Export CSV':'CSV halaman '+exportPage;
+  }
+ }catch{info.textContent='Ekspor gagal. Periksa koneksi.'}
+ finally{button.disabled=false}
+}
+$('entryExport').onclick=()=>exportCsv('/api/data.csv?preset='+$('entryPreset').value+'&page='+exportPage,$('entryExport'),$('entryInfo'));
+for(let h=0;h<24;h++)$('calHour').add(new Option(String(h).padStart(2,'0')+'.00 WIB',h));
+$('calFilters').onsubmit=e=>{e.preventDefault();loadCalibration()};
+$('calPrev').onclick=()=>loadCalibration(calPage-1);
+$('calNext').onclick=()=>loadCalibration(calPage+1);
+$('calExport').onclick=()=>exportCsv('/api/calibration.csv?'+calQuery,$('calExport'),$('calInfo'));
+async function loadCalibration(page=1){
+ const form=$('calFilters'),query=new URLSearchParams(page===1?new FormData(form):calQuery),id=++calRequest;
+ query.set('page',page);
+ for(const k of ['calExport','calNext','calPrev'])$(k).disabled=true;
+ $('calRows').replaceChildren();$('calCounts').textContent=$('calPage').textContent='';
+ $('calInfo').textContent='Memeriksa arsip…';
+ try{
+  const res=await fetch('/api/calibration?'+query,{cache:'no-store'});
+  if(!res.ok)throw Error();
+  const d=await res.json();
+  if(id!==calRequest)return;
+  if(!d.available){$('calInfo').textContent='Arsip audit tersegel belum tersedia di server ini.';return}
+  form.elements.date.value=d.hour.slice(0,10);$('calHour').value=String(Number(d.hour.slice(11,13)));
+  query.set('date',form.elements.date.value);query.set('hour',$('calHour').value);
+  calQuery=query.toString();calPage=d.page;
+  $('calInfo').textContent=d.matched?d.complete+'/'+d.matched+' episode lengkap · arah sesuai '+d.correct+'/'+d.assessed+' dinilai · PANTAU '+d.watch:'Tidak ada episode untuk pilihan ini.';
+  $('calCounts').textContent=['UP','DOWN','BOTH','NO_MOVE','MISSING'].map(k=>k+' '+(d.counts[k]||0)).join(' · ');
+  for(const r of d.rows){
+   const tr=el('tr');
+   for(const v of [r.timeWib.slice(11,19),r.symbol,r.formula+' · '+r.version,r.predicted,r.actual,nm(r.maxUpPct),nm(r.maxDownPct),r.correct===null?'—':r.correct?'Ya':'Tidak'])tr.append(el('td',v));
+   $('calRows').append(tr);
+  }
+  $('calPage').textContent='Halaman '+page;
+  $('calPrev').disabled=page<=1;$('calNext').disabled=!d.more;$('calExport').disabled=!d.rows.length;
+ }catch{if(id===calRequest)$('calInfo').textContent='Arsip belum dapat diverifikasi. Coba lagi.'}
+}
 async function loadEntryData(){
+ exportPage=1;$('entryExport').textContent='Export CSV';
  const id=++dataRequest, preset=$('entryPreset').value, info=$('entryInfo');
  const performance=$('entryPerformance'),missed=$('entryMissed'),regime=$('entryRegime'),history=$('entryHistory');
  const boxes=[performance,missed,regime,history];
@@ -1523,7 +1571,7 @@ async function loadEntryData(){
   if(!response.ok)throw Error();
   const d=await response.json();
   if(id!==dataRequest)return;
-  if(!d.enabled){info.textContent='Menunggu ledger 3+3 untuk preset ini.';return}
+  if(!d.enabled){info.textContent=d.liveOnly?'Server live-only · CSV hanya untuk episode yang tersimpan.':'Menunggu ledger 3+3 untuk preset ini.';return}
   info.textContent=[tm(d.asOf)+' WIB',d.revision,d.policy,d.calibrated?'Simulasi riset':'WAIT · profil seleksi belum diaktifkan'].join(' · ');
   const g=d.grid, n=Object.values(d.states).reduce((a,b)=>a+b,0);
   line(performance,'Episode riset',n);
