@@ -14,6 +14,7 @@ from scanner import momentum as m
 from scanner.momentum import M
 from stream_engine import TF, close_at
 from candle_recovery import valid_kline
+from scan_math import quote_volume_change
 from spot_flow import SwingFeed
 
 WIB=dt.timezone(dt.timedelta(hours=7))
@@ -315,7 +316,7 @@ class Paper:
     def analyze(self,market,s,now,codes,quote):
         spot=market=='spot'
         learning=bool(self.learning and not spot and now>=self.cut)
-        rows={};g={}
+        rows={};g={};volume_changes=None
         feed=self.streams[market]
         cached=None
         if spot and self.ephemeral:
@@ -337,6 +338,8 @@ class Paper:
                 g.update(quote=quote[0],quoteAt=quote[1],symbol=s)
                 if not spot:
                     g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
+                    # Display-only, one calculation per native timeframe. Never combine overlapping TFs.
+                    volume_changes={tf:quote_volume_change(frames[tf][0],TF[tf]) for tf in ('1m','5m','15m')}
                 if learning:
                     feed=self.streams[market]
                     with feed.lock:
@@ -373,7 +376,7 @@ class Paper:
             r.update(symbol=s,quoteAt=quote[1],livePrice=quote[0],observedAt=now)
             if not spot and g:
                 r.update(pct60m=g.get('r60'),pct15m=g.get('r15'),relVolume5m=g.get('rv5'),
-                         lastClosed5m=close_at(now,TF['5m']))
+                         lastClosed5m=close_at(now,TF['5m']),volumeChanges=volume_changes)
         return rows,g
 
     def recover_gap(self,e,now,fetch,validator=valid_kline,accept=None):

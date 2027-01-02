@@ -46,3 +46,11 @@ assert.equal(scrolls.at(-1).behavior,'instant');
 assert.equal(draws,3);
 assert.equal(choices.filter(c=>c.active).length,0);
 console.log('OK: results follow tabs, Gerak 5% in same workspace, tickers above signal workspace, selected category title, viewport-aware scroll');
+
+// Volume changes are display-only and independent per timeframe.
+assert.equal(sandbox.volumeChangeText(35),'↑ 35.0%');
+assert.equal(sandbox.volumeChangeText(-33.3),'↓ 33.3%');
+assert.equal(sandbox.volumeChangeText(0),'→ 0.0%');
+assert.equal(sandbox.volumeChangeText(null),'—');
+assert.equal(sandbox.volumeChangeText(NaN),'—');
+assert.equal(sandbox.volumeChangeSummary({'1m':12,'5m':35,'15m':-20}),'1m ↑ 12.0% · 5m ↑ 35.0% · 15m ↓ 20.0%');

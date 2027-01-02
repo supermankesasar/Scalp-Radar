@@ -223,6 +223,21 @@ class PaperTest(unittest.TestCase):
             self.assertNotIn(m.decide(REG['V2'],g)['state'],f.SIGNALS)
         self.assertNotIn('roi',prior['V2'])
 
+    def test_volume_change_uses_native_adjacent_quote_volume(self):
+        from scan_math import quote_volume_change
+        for step in (M,5*M,15*M):
+            t=step*100
+            a=dict(time=t,closeTime=t+step-1,quoteVolume=100)
+            b=dict(time=t+step,closeTime=t+2*step-1,quoteVolume=135)
+            self.assertAlmostEqual(quote_volume_change([a,b],step),35)
+            self.assertAlmostEqual(quote_volume_change([a,dict(b,quoteVolume=70)],step),-30)
+            self.assertEqual(quote_volume_change([a,dict(b,quoteVolume=100)],step),0)
+            self.assertEqual(quote_volume_change([a,dict(b,quoteVolume=0)],step),-100)
+            self.assertIsNone(quote_volume_change([dict(a,quoteVolume=0),b],step))
+            self.assertIsNone(quote_volume_change([a,dict(b,time=t+2*step,closeTime=t+3*step-1)],step))
+            self.assertIsNone(quote_volume_change([a,dict(b,quoteVolume=float('nan'))],step))
+            self.assertIsNone(quote_volume_change([b],step))
+
     def test_cache(self):
         s=StreamEngine();s.set_symbols({'BTCUSDT'})
         seq=bars('5m',count=36);s.seed('BTCUSDT','5m',seq,NOW)
@@ -268,7 +283,11 @@ class PaperTest(unittest.TestCase):
             data=paper.dashboard('experimental',NOW)
             self.assertEqual(len(data['boards']),6)
             self.assertTrue(all(b['scored']==1 for b in data['boards']),data)
-            self.assertEqual(paper.dashboard('futures',NOW)['boards'][0]['formula']['code'],'V2')
+            main=paper.dashboard('futures',NOW)['boards'][0]
+            self.assertEqual(main['formula']['code'],'V2')
+            vc=main['rows'][0]['volumeChanges']
+            self.assertEqual(set(vc),{'1m','5m','15m'})
+            self.assertTrue(all(v is not None and v>0 for v in vc.values()),vc)
             self.assertTrue(all(b['closed'] for b in paper.dashboard('experimental',NOW+2000)['boards'][:4]))
             with h.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],1)

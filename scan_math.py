@@ -65,6 +65,28 @@ def relative_volume(rows, period=20):
     return rows[-1]['quoteVolume'] / avg if avg else None
 
 
+def quote_volume_change(rows, step):
+    """Percent change between the last two adjacent closed quote-volume bars.
+
+    Callers supply only validated, closed candles for this native timeframe.
+    Missing/zero previous volume and gaps are unavailable, never neutral.
+    """
+    if not rows or len(rows) < 2:
+        return None
+    prev, cur = rows[-2:]
+    try:
+        if (cur['time'] - prev['time'] != step or cur['closeTime'] != cur['time'] + step - 1
+                or prev['closeTime'] != prev['time'] + step - 1):
+            return None
+        a, b = float(prev['quoteVolume']), float(cur['quoteVolume'])
+        if not math.isfinite(a) or not math.isfinite(b) or a <= 0 or b < 0:
+            return None
+        change = 100 * (b / a - 1)
+        return change if math.isfinite(change) else None
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return None
+
+
 def obv_flow(rows, period=20):
     """OBV change divided by total base volume on the same interval."""
     if len(rows) <= period:

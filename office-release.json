@@ -1,5 +1,5 @@
 {
-  "build": 2027010202,
+  "build": 2027010203,
   "files": {
     "app.py": "e9ecdfac02235c06ad354de358afb9c67f5b3a761214e9b982d2e87b0d2a6d57",
     "database_location.py": "3fd9419e8bace5b92ed636b2b741391a23dabef294a822593303b96fa3e4855f",
@@ -13,7 +13,7 @@
     "office_swing.py": "e21cbf38243477855ba88a0680b5bd64c217168b508717dc9b1faf89e31a296a",
     "office_watch.py": "7395632a19cc51f23ec808b1be8ec416dcee013efb7f46ac41acabbccbe6e66f",
     "radar_r12.py": "49775014a9f8805c2dc6a23fd0804d21c03dfd088919a1256e94b569517408ed",
-    "scan_math.py": "681b5320603adec222ed27ae8de8e2f544fbcd73bace1361599e928ce04e103b",
+    "scan_math.py": "80b8aa7459204f56784e8d039a4ff348fca80916e30d288ca3fba36e1c13b700",
     "scanner/__init__.py": "6e078287e2e0fd45b77e4939759696f4ff7a252e954e0023f9b9eaa4c4a7fc6a",
     "scanner/adaptive_depth.py": "b5a7240d8e6e9bfcac0a4665fc796541d91571319ef7f71d4d7d058c2c454201",
     "scanner/experimental.py": "451b1f578d85861460256c75bac61605d0fc1baa0b7357f07d7b012bb749fbef",
@@ -32,16 +32,16 @@
     "swing_backfill.py": "7d4b3e61dc0fcaed2e98ccad1d33232e920f1ee7e3aad5d9951fb30042354eb1",
     "swing_backtest.py": "845ca5e0da10771d6a69f83a6dc9154a37123a4f6237b9e45f54a006a485bf69",
     "swing_rules.py": "06af1d56b1a0dc7d299e7041ed9ad87fbf3ee495d9c12fe0834d9a0816fa7770",
-    "ui.js": "f4f432843484f6154ec1cb4ec01159779feba110394ce0c8592310ca39c303d7",
+    "ui.js": "98732aba8548dacdf5f5a0999d9f54fbbdf35f95d99640d3fcb8b8db7ac057ec",
     "scanner/momentum.py": "c835514b9af7d63fec79b4f841b419ebf0ceaf72e184a4150982fce5abd3189a",
-    "scanner/forward.py": "0dd88440567dc4281704329e924dc7047d1a29b7a5573b327a05a651f0b304d5",
+    "scanner/forward.py": "489c4555642fcdc541072efc121b07ec15f04b8ac9a038925268d44dc2b2800d",
     "scanner/episodes.py": "2af83f82da1c39e628a471daa783c179cf6bd4cf7c46c1452f5b44d4bde77055",
     "scanner/screening_history.py": "3ee3f537c32fb0b3247ba93daa96507487fdc1d9ace2bd3a5b39d184d980105b",
     "market_archive.py": "7890fe9dbae695264de11423ad6e8d4ad4bbc6fd9597c5d99d8a087e19dab8ef",
     "tools/start_fresh.py": "c2546eb9b147f051f5278ea01d576f70baf2bda1e0dc352c76e06f38c27ea25e",
     "tools/bootstrap.ps1": "17c3ca0a133bfdde32dbc555882e028af4b3748ebbdc315f69f498544d70d552",
     "START-HOME.bat": "609e53711e9d2b4cfecff99ff2a41bbf2d127cbbd483dcb55985f8b83473ee34",
-    "sw.js": "cedd9762f34086512c7d49fd31a7c3ba0bbcd36f367c47173ee4d0153f7fa5cf",
+    "sw.js": "b264da781710083fd0b2177b54852d253aba9115aee63b708e9c5cdd67c0d4a4",
     "tools/paper_export.py": "83ae3fc8f119339b27e7704fe8ae3041a6cb94096eb4a60d9faf133fa647557e"
   },
   "base": {
