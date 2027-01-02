@@ -165,12 +165,71 @@ class Pipeline(unittest.TestCase):
                         status=live.health()['markets']['futures']
                         self.assertEqual(status['decision'],T+2000)
                         timing=status['timing']
+                        row=next(r for r in b['rows'] if r['symbol']=='T10USDT')
+                        self.assertEqual(row['firstFeatureAt'],T+2000)
+                        self.assertEqual(row['firstPublishedAt'],T+2000)
+                        self.assertEqual(row['firstScoredPublishedAt'],T+2000)
+                        self.assertEqual(row['firstAdmittedPublishedAt'],T+10000)
+                        self.assertEqual(timing['groups']['admitted']['total'],3)
+                        self.assertEqual(timing['groups']['scored']['total'],4)
+                        self.assertEqual(timing['groups']['ready']['firstPublishedAt']['byMs']['2000'],3)
+                        self.assertEqual(timing['groups']['admitted']['firstAdmittedPublishedAt']['byMs']['10000'],3)
+                        self.assertEqual(timing['passes'],4)
+                        self.assertEqual(set(timing['phaseMs']),{'snapshotRecovery','features','decisions','persistPublish'})
                     self.assertEqual(timing['groups']['all']['total'],4)
                     self.assertEqual(timing['groups']['ready']['total'],3)
                     self.assertEqual(list(timing['groups']['ready']['publishedAt']['byMs'].values()),[0,0,1,2,3])
         with live.history.db() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM paper_events').fetchone()[0],3)
             self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],0)
+
+    def test_futures_memo_reuses_only_same_native_revision_and_copies_results(self):
+        from stream_engine import close_at, TF
+        live=self.live()
+        f=feed()
+        live.attach('futures',f,None)
+        for tf,n in m.FUT.items():
+            step=TF[tf]
+            end=close_at(T+2000,step)
+            count=180 if tf=='1m' else n
+            for i in range(count):
+                t=end-(count-i-1)*step
+                price=100+i*.01
+                row=[t+1-step,price,price+1,price-1,price+.1,10,t,price*10,None,None,None,None]
+                f.remember(S,tf,row,dict(route='REST'),T+1000)
+        codes=['V2','C','D']
+        with patch.object(m,'futures',wraps=m.futures) as calc, patch.object(m,'legacy',wraps=m.legacy) as legacy, patch.object(m,'decide',wraps=m.decide) as decide:
+            first,g=live.analyze('futures',S,T+2000,codes,(102,T+1000))
+            self.assertEqual(calc.call_count,1)
+            self.assertEqual(legacy.call_count,1)
+            self.assertTrue(first['D']['incomplete'])
+            self.assertEqual(decide.call_count,3)
+            g['p']=-1
+            g['V2points'][0]=-1
+            second,g2=live.analyze('futures',S,T+3000,codes,(103,T+2900))
+            self.assertEqual(calc.call_count,1)
+            self.assertEqual(legacy.call_count,1)
+            self.assertEqual(decide.call_count,3+sum(not r.get('incomplete') for r in first.values()))
+            self.assertGreater(g2['p'],0)
+            self.assertGreaterEqual(g2['V2points'][0],0)
+            self.assertEqual(second['C']['livePrice'],103)
+            self.assertEqual(second['D']['reason'],first['D']['reason'])
+            f.derived.clear()
+            uncached,g3=live.analyze('futures',S,T+3000,codes,(103,T+2900))
+            def stable(rows):
+                return {k:{a:b for a,b in r.items() if a not in ('featureAt','scoredAt')} for k,r in rows.items()}
+            self.assertEqual(stable(second),stable(uncached))
+            self.assertEqual(calc.call_count,2)
+            # Same close, repaired candle; membership and scores must be computed anew.
+            row=list(f.bars[(S,'1m')][T-1])
+            row[4]+=.1
+            f.remember(S,'1m',row,dict(route='WS'),T+3500)
+            third,g4=live.analyze('futures',S,T+4000,codes,(103,T+3900))
+            self.assertEqual(calc.call_count,3)
+            self.assertNotEqual(g4['p'],g2['p'])
+            # A new cutoff requiring an absent bar must not serve the memo.
+            empty,_=live.analyze('futures',S,T+62000,codes,(103,T+61000))
+            self.assertTrue(all(r['state']=='WAIT' and r.get('score') is None for r in empty.values()))
 
     def test_detail_computation_is_outside_lock_and_rejects_superseded_feed(self):
         from types import SimpleNamespace

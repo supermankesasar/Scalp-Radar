@@ -368,16 +368,33 @@ class Paper:
         rows={};g={};volume_change5m=None
         feed=self.streams[market]
         cached=None
+        future_key=('features',s)
+        legacy=learning or any(k.startswith('V') for k in codes)
+        future_stamp=None
+        future_saved=None
+        if self.ephemeral and not spot:
+            with feed.lock:
+                future_stamp=(feed.stamp(s,m.FUT,now),tuple(self.formulas[k]['id'] for k in codes))
+            saved=feed.derived.get(future_key)
+            if saved and saved[0]==future_stamp and max(saved[1]['known'],saved[1]['receipt'])<=now:
+                future_saved=saved
         if spot and self.ephemeral:
             stamp=feed.stamp(s,m.SPOT,now)
             saved=feed.derived.get(s)
             if saved and saved[0]==stamp and max(saved[1]['known'],saved[1]['receipt'])<=now:
                 cached=saved[1]
                 for tf in m.SPOT:feed.windows.hit(tf)
-        frames=None if cached else self.frames(market,s,now,learning or any(k.startswith('V') for k in codes))
+        frames=None if cached else self.frames(market,s,now,legacy)
+        if future_saved:
+            with feed.lock:
+                if future_stamp[0]!=feed.stamp(s,m.FUT,now):
+                    future_saved=None
         if frames or cached:
             try:
-                if cached:
+                if future_saved:
+                    # Legacy factors contain nested lists shared with the frame cache.
+                    g=copy.deepcopy(future_saved[1])
+                elif cached:
                     g=cached.copy()
                 else:
                     g=m.spot_features(frames) if spot else m.futures(frames)
@@ -385,10 +402,12 @@ class Paper:
                     if spot and self.ephemeral:
                         feed.derived[s]=(stamp,g.copy())
                 g.update(quote=quote[0],quoteAt=quote[1],symbol=s)
-                if not spot:
+                if not spot and not future_saved:
                     g.update(r15=m.price_return(frames['5m'][0],3),rv5=m.relative_volume(frames['5m'][0]))
                     # Display-only, last two adjacent closed 5m quote volumes.
                     volume_change5m=quote_volume_change(frames['5m'][0],TF['5m'])
+                elif future_saved:
+                    volume_change5m=future_saved[2]
                 if learning:
                     feed=self.streams[market]
                     with feed.lock:
@@ -402,10 +421,21 @@ class Paper:
                 if self.ephemeral:g['featureAt']=int(time.time()*1000)
                 for k in codes:
                     f=self.formulas[k]
-                    if k.startswith('V'):m.legacy(frames,f,g)
-                    r=m.buy(f,g) if spot else m.decide(f,g)
+                    if k.startswith('V') and not future_saved:m.legacy(frames,f,g)
+                    # Only deterministic incomplete results are reused. Other decisions
+                    # still re-evaluate and pass the current quote/WS/episode admission gates.
+                    missing=future_saved[3].get(k) if future_saved else None
+                    r=copy.deepcopy(missing) if missing is not None else (m.buy(f,g) if spot else m.decide(f,g))
                     if self.ephemeral:r.update(featureAt=g['featureAt'],scoredAt=int(time.time()*1000))
                     rows[k]=r
+                if self.ephemeral and not spot and not future_saved:
+                    with feed.lock:
+                        unchanged=future_stamp[0]==feed.stamp(s,m.FUT,now)
+                    if unchanged:
+                        base={k:v for k,v in g.items() if k not in ('quote','quoteAt','symbol','featureAt')}
+                        missing={k:copy.deepcopy({a:b for a,b in r.items() if a not in ('featureAt','scoredAt')})
+                                 for k,r in rows.items() if r.get('incomplete')}
+                        feed.derived[future_key]=(future_stamp,copy.deepcopy(base),volume_change5m,missing)
                 if learning:
                     # Historical baseline scores only. Never issue experimental decisions here.
                     for k in ('V1','V2'):
@@ -508,6 +538,7 @@ class Paper:
                 retire_fixed_checkpoint(e,self.formulas[e['code']],asof)
                 if e['code'] not in codes and self.formulas[e['code']]['id']==e['version']:
                     codes.append(e['code'])
+        recovered=time.perf_counter()
         selected={k:[] for k in codes}
         pending={};inputs={}
         if self.ephemeral and symbols:
@@ -537,6 +568,7 @@ class Paper:
                     else:
                         value=main['trend'+tf]=cache.trend(feed,s,tf,asof)
                         if self.ephemeral and value is not None:feed.derived[key]=(stamp,asof,value)
+        analyzed=time.perf_counter()
         now=int(time.time()*1000)
         testing=not self.home and not spot and now<self.cut
         changes=[];ended=[]
@@ -683,12 +715,14 @@ class Paper:
             next_persisted=(persisted|{e['id'] for e in changes if e['state'] in LIVE})-{e['id'] for e in ended}
         for e in ended:
             e.update(grossPct=gross(e),netPct=None,cost='UNKNOWN')
+        decided=time.perf_counter()
         record=testing
         payload=None
         if record:
             payload=pack(dict(asof=asof,versions={k:self.formulas[k]['id'] for k in codes},inputs=inputs,
                               rows={s:{k:{a:b for a,b in r.items() if a!='episode'} for k,r in rs.items()} for s,rs in pending.items()}))
         if retry:
+            prior_rows={k:rows.copy() for k,rows in previous.items()}
             for k,rs in selected.items():
                 previous[k].update((r['symbol'],r) for r in rs)
                 selected[k]=list(previous[k].values())
@@ -696,9 +730,27 @@ class Paper:
         def publish():
             published=int(time.time()*1000)
             if self.ephemeral:
-                for rs in selected.values():
-                    for row in rs:
+                for k,rs in selected.items():
+                    for i,row in enumerate(rs):
+                        if retry and row['symbol'] not in dirty:continue
+                        row=rs[i]=dict(row)
+                        old=prior_rows[k].get(row['symbol'],{}) if retry else {}
                         if 'publishedAt' not in row:row['publishedAt']=published
+                        row['firstPublishedAt']=old.get('firstPublishedAt',row['publishedAt'])
+                        for field in ('featureAt','scoredAt'):
+                            first='first'+field[0].upper()+field[1:]
+                            value=old.get(first,row.get(field))
+                            if value is not None:row[first]=value
+                        if old.get('firstScoredPublishedAt') is not None:
+                            row['firstScoredPublishedAt']=old['firstScoredPublishedAt']
+                        elif row.get('score') is not None and not row.get('incomplete'):
+                            row['firstScoredPublishedAt']=published
+                        if old.get('firstAdmittedAt') is not None:
+                            row['firstAdmittedAt']=old['firstAdmittedAt']
+                            row['firstAdmittedPublishedAt']=old['firstAdmittedPublishedAt']
+                        elif row.get('admitted'):
+                            row['firstAdmittedAt']=row['decisionAt']
+                            row['firstAdmittedPublishedAt']=published
             self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
             self.last[market]=at
             elapsed=round((time.perf_counter()-started)*1000)
@@ -707,7 +759,13 @@ class Paper:
                 misses=cache.misses,windows=len(cache.items),bytes=len(payload or b''),deferred=deferred)
             if self.ephemeral:
                 self.publication+=1
-                self.metrics[market].update(firstDecision=previous_metrics.get('firstDecision',now),
+                phase=dict(snapshotRecovery=round((recovered-started)*1000),
+                           features=round((analyzed-recovered)*1000),
+                           decisions=round((decided-analyzed)*1000),
+                           persistPublish=round((time.perf_counter()-decided)*1000))
+                prior_phase=previous_metrics.get('phaseMs',{})
+                self.metrics[market].update(cutoff=at,phaseMs={k:v+prior_phase.get(k,0) for k,v in phase.items()},
+                    lastPassPhaseMs=phase,firstDecision=previous_metrics.get('firstDecision',now),
                     publishedAt=published,passMs=elapsed,passSymbols=len(symbols),
                     passes=previous_metrics.get('passes',0)+1,total=len(feed.symbols-m.GOLD),retry=retry)
 

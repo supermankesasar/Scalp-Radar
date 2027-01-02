@@ -10,8 +10,10 @@ from urllib.request import build_opener, ProxyHandler
 from market_archive import signal_symbols
 from spot_flow import swing_symbols
 
+SPOT_MARKET_ROOT='https://data-api.binance.vision/api/v3'
+LEGACY_SPOT_URL='https://api.binance.com/api/v3/exchangeInfo'
 URL={'futures':'https://fapi.binance.com/fapi/v1/exchangeInfo',
-     'spot':'https://api.binance.com/api/v3/exchangeInfo'}
+     'spot':SPOT_MARKET_ROOT+'/exchangeInfo'}
 ASSETS='https://www.binance.com/bapi/asset/v2/public/asset/asset/get-all-asset'
 MANIFEST=Path('/etc/scalp-radar/binance-universe.json')
 TTL=24*3600*1000
@@ -88,7 +90,7 @@ def official(market):
 def valid(data,market,now,*,allow_stale=False):
     """Only integrity-checked fallback lists can outlive the freshness window."""
     try:
-        return (data['schema']==1 and data['source']==URL[market] and data['market']==market
+        return (data['schema']==1 and (data['source']==URL[market] or (market=='spot' and data['source']==LEGACY_SPOT_URL)) and data['market']==market
                 and data['assets']==ASSETS and 0<data['checked']<=now
                 and data['expires']==data['checked']+TTL and (allow_stale or now<data['expires'])
                 and all(len(bytes.fromhex(data[k]))==32 for k in ('sourceSha256','assetSha256'))

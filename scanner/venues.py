@@ -205,7 +205,7 @@ class Public:
         self.coverage = {}
         self.spot = market == 'spot'
         self.kind = 'SPOT' if self.spot else 'SWAP'
-        self.root = {'Binance':'https://api.binance.com/api/v3' if self.spot else 'https://fapi.binance.com/fapi/v1',
+        self.root = {'Binance':listings.SPOT_MARKET_ROOT if self.spot else 'https://fapi.binance.com/fapi/v1',
                      'OKX':'https://www.okx.com/api/v5',
                      'Gate':'https://api.gateio.ws/api/v4/'+('spot' if self.spot else 'futures/usdt')}[venue]
 
@@ -288,7 +288,7 @@ class Public:
 
     def sockets(self, names, frames):
         if self.venue == 'Binance':
-            base = 'wss://stream.binance.com:443' if self.spot else 'wss://fstream.binance.com/market'
+            base = 'wss://data-stream.binance.vision:443' if self.spot else 'wss://fstream.binance.com/market'
             for i in range(0,len(names),32):
                 topics = [s.lower()+'@'+k for s in names[i:i+32] for k in ['ticker',*('kline_'+t for t in frames)]]
                 yield base+'/stream?streams='+'/'.join(topics), []

@@ -90,11 +90,14 @@ def timings(feed,rows,now):
                and feed.fresh(r['symbol'],now)}
         samples=list(feed.transport)
         routes=feed.route_counts.copy()
+    scored={r['symbol'] for r in current if r.get('score') is not None and not r.get('incomplete')}
+    admitted={r['symbol'] for r in current if r.get('admitted')}
     groups={}
-    for label,subset in [('all',feed.symbols),('ready',ready)]:
+    for label,subset in [('all',feed.symbols),('ready',ready),('scored',scored),('admitted',admitted)]:
         group=groups[label]=dict(total=len(subset),
             ws1m=distribution(t-at for s,t in arrivals.items() if s in subset))
-        for field in ('featureAt','scoredAt','decisionAt','publishedAt'):
+        for field in ('featureAt','scoredAt','decisionAt','publishedAt','firstFeatureAt','firstScoredAt',
+                      'firstPublishedAt','firstScoredPublishedAt','firstAdmittedAt','firstAdmittedPublishedAt'):
             group[field]=distribution(r[field]-at for r in current if r['symbol'] in subset and r.get(field))
     return dict(cutoff=at,groups=groups,accepted=routes,restore=feed.restore_stats,
                 shards={k:v.copy() for k,v in feed.shards.copy().items()},
@@ -295,6 +298,11 @@ class Live(Paper):
         for market,feed in view.streams.items():
             rows=view.views.get(view.main[market],{}).get('rows',[])
             timing=timings(feed,rows,now)
+            metrics=view.metrics.get(market,{})
+            if metrics.get('cutoff')==timing['cutoff']:
+                timing['phaseMs']=metrics.get('phaseMs',{})
+                timing['lastPassPhaseMs']=metrics.get('lastPassPhaseMs',{})
+                timing['passes']=metrics.get('passes',0)
             markets[market]['timing']=timing
             # Updater still requires advancing quotes AND minute closes on both markets.
             ok=ok and bool(timing['groups']['ready']['ws1m']['n']) and self.current(view,market)
