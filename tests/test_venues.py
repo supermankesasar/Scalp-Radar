@@ -12,7 +12,7 @@ from urllib.error import HTTPError, URLError
 from market_archive import MarketArchive, MARKET_LIMIT
 from scanner import momentum as m
 from scanner import binance_list as listings
-from scanner.forward import Paper, episode, high_moves
+from scanner.forward import Paper, episode, high_moves, radar_trend
 from scanner.screening_history import ScreeningHistory
 from scanner.venues import instruments, candle, Public, order
 from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL
@@ -106,6 +106,57 @@ class Venues(unittest.TestCase):
         self.assertEqual(candle('Gate','spot','1m',d,NOW,None,True)[7],'42')
         msg=dict(channel='spot.candlesticks',event='update',time_ms=NOW,result=d)
         self.assertEqual(list(Public('Gate','spot').messages(msg)),[('BTC_USDT','1m',d,NOW)])
+
+    def test_radar_uses_only_the_last_six_closed_native_15m_bars(self):
+        pair='BTCUSDT'
+        step=900000
+        now=NOW+4000
+        office=StreamEngine()
+        office.set_symbols({pair})
+        for feed in [office]+[Feed(v,'futures',PAIR,None) for v in ('Binance','Gate','OKX')]:
+            row=dict(symbol=pair,state='WAIT',trend1h='BEARISH',trend4h='BEARISH')
+            feed.quotes[pair]=(107,now)
+            if feed is not office:
+                row.update(venue=feed.venue,native=feed.native[pair],market='futures')
+                feed.tickers[pair]=dict(quoteReceived=now)
+            def trend(t=now):
+                return radar_trend(feed,row,t)
+            self.assertIsNone(trend())
+            key=pair,'15m'
+            def seed(closes):
+                feed.bars[key]={}
+                for i,c in enumerate(closes):
+                    start=NOW-(6-i)*step
+                    bar=[start,c,c,c,c,1,start+step-1,c,1,.5,c/2,'0']
+                    if getattr(feed,'venue','Binance')!='Binance':bar[8:11]=[None]*3
+                    feed.seed(pair,'15m',[bar],now)
+            for prices,expected in [([99,100,101,103,102,101],'BULLISH'),
+                                    ([101,100,99,97,98,99],'BEARISH'),
+                                    ([100,100,100,100,100,120],'MIXED'),
+                                    ([100,100,100,103,102,99],'MIXED'),
+                                    ([100]*6,'MIXED')]:
+                seed(prices)
+                self.assertEqual(trend(),expected)
+            seed([100,100,100,101,102,103])
+            self.assertEqual(trend(),'BULLISH')
+            with patch.dict(feed.quotes,{pair:(107,NOW+step)}):
+                self.assertIsNone(trend(NOW+step))
+            with patch.dict(feed.quotes,{pair:(107,now-10000)}):self.assertIsNone(trend())
+            with patch.dict(row,market='spot'):self.assertIsNone(trend())
+            with patch.dict(row,venue='Other'):self.assertIsNone(trend())
+            with patch.dict(row,native='Other'):self.assertIsNone(trend())
+            t=NOW-step-1
+            feed.candle_origins[key][t]=('WS',now,now+1)
+            self.assertIsNone(trend())
+            feed.candle_origins[key][t]=('ws_held',t+1,t-1)
+            self.assertEqual(trend(),'BULLISH')
+            if feed is not office:
+                with patch.object(feed,'checked',0):self.assertIsNone(trend())
+                with patch.dict(feed.tickers[pair],barConflict={'tf':'15m'}):self.assertIsNone(trend())
+            feed.bars[key][t][4]=-1
+            self.assertIsNone(trend())
+            del feed.bars[key][t]
+            self.assertIsNone(trend())
 
     def test_native_high_move_parity_even_without_scores(self):
         symbols={str(i)+'USDT':('T'+str(i)+'_USDT',1) for i in range(8)}
@@ -237,6 +288,12 @@ class Venues(unittest.TestCase):
                 live.tick('futures',now)
                 live.tick('futures',now)
             self.assertEqual(call.call_count,1)
+            for i in range(6):
+                t=NOW-(6-i)*900000
+                p=105-i
+                feed.seed('BTCUSDT','15m',[[t,p,p,p,p,1,t+899999,p,None,None,None,None]],now)
+            self.assertEqual(live.dashboard('futures',now)['boards'][0]['rows'][0]['trend15m'],'BEARISH')
+            self.assertNotIn('trend15m',live.views['V1']['rows'][0])
             b=live.dashboard('experimental',now)
             self.assertEqual(len(b['boards']),6)
             self.assertEqual([len(v['signals']) for v in b['boards']],[1,0,0,1,0,0])

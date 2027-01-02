@@ -172,3 +172,30 @@ run('renderContext(archive)');
 assert.match(nodes.paperDetail.children[1].textContent,/fut-id.*PANTAU.*UP.*17/);
 assert.doesNotMatch(run('snapshotQuery("BTCUSDT",archive).toString()'),/code|version/);
 console.log('OK: native chart request identity, stale response, board eligibility and historical score separation');
+
+for(const id of ['hybridBull','hybridBear','hybridMixed','hybridRadarPct','hybridRadarRing','hybridBreadthCoverage'])nodes[id]=new Node(id);
+const start=1800000004000;
+let clock=start,expire;
+Object.assign(sandbox,{Date:{now:()=>clock},setTimeout:fn=>{expire=fn}});
+run(js.slice(js.indexOf('function renderRadar('),js.indexOf('function renderHybridMarket(')));
+const radarRow={trend1h:'BEARISH',trend4h:'BEARISH',state:'WAIT',livePrice:11,quoteAt:start,trend15m:'BULLISH'};
+sandbox.radar={serverTime:start,rows:[
+ ...Array.from({length:6},()=>({...radarRow})),
+ ...Array.from({length:3},()=>({...radarRow,trend15m:'BEARISH'})),
+ {...radarRow,trend15m:'MIXED',quoteAt:start-9500},
+ {...radarRow,trend15m:null},{...radarRow,stale:true},{...radarRow,quoteAt:start-10000}
+]};
+run('state=radar;scanResponseAt=state.serverTime;renderRadar()');
+assert.deepEqual(['hybridRadarPct','hybridBear','hybridMixed'].map(id=>nodes[id].textContent),['60%','30%','10%']);
+assert.match(nodes.hybridBreadthCoverage.textContent,/^10 \/ 13 /);
+clock+=500;expire();
+assert.equal(nodes.hybridBull.textContent,'6 pair');
+assert.equal(nodes.hybridRadarPct.textContent,'—');
+assert.equal(nodes.hybridRadarRing.style.background,'var(--stroke)');
+run('renderRadar(false)');
+assert.match(nodes.hybridBreadthCoverage.textContent,/offline/);
+sandbox.radar.serverTime-=900000;
+run('renderRadar()');
+assert.match(nodes.hybridBreadthCoverage.textContent,/^0 \/ 13 /);
+assert.equal(nodes.hybridMixed.textContent,'—');
+console.log('OK: native 15m radar, partial coverage, quote expiry, offline and stale snapshot');

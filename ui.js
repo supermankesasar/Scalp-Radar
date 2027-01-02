@@ -465,13 +465,28 @@ function quoteSpark(symbol,quotes=radarQuotes){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 64 26');svg.setAttribute('aria-label','Riwayat quote sesi');svg.setAttribute('role','img');
  const line=document.createElementNS(svg.namespaceURI,'polyline');line.setAttribute('points',a.map(v=>[2+60*(v.at-a[0].at)/dt,hi===lo?13:24-22*(v.p-lo)/span].join(',')).join(' '));svg.append(line);node.append(svg);node.classList.add(dir(a.at(-1).p-a[0].p));return node;
 }
-function renderHybridMarket(){
- const rows=state?.rows||[],now=Date.now(),connected=scanConnected(now);
- const valid=connected?rows.filter(r=>!r.stale&&isQuoteFresh(r,now)):[], classified=valid.filter(r=>['BULLISH','BEARISH','MIXED'].includes(r.trend1h));
- const n=classified.length,bull=classified.filter(r=>r.trend1h==='BULLISH').length,bear=classified.filter(r=>r.trend1h==='BEARISH').length,mix=n-bull-bear;
+function renderRadar(connected=scanConnected()){
+ clearTimeout(renderRadar.timer);
+ connected=connected&&globalThis.navigator?.onLine!==false;
+ const rows=state?.rows||[],now=Date.now(),step=900000;
+ const current=connected&&Math.floor(state?.serverTime/step)===Math.floor(now/step);
+ const classified=current?rows.filter(r=>!r.stale&&isQuoteFresh(r,now)&&now-r.quoteAt<10000&&
+  ['BULLISH','BEARISH','MIXED'].includes(r.trend15m)):[];
+ const n=classified.length,bull=classified.filter(r=>r.trend15m==='BULLISH').length,bear=classified.filter(r=>r.trend15m==='BEARISH').length,mix=n-bull-bear;
  const pct=v=>n>=10?Math.round(100*v/n)+'%':n?String(v)+' pair':'—';for(const [id,v] of [['hybridBull',bull],['hybridBear',bear],['hybridMixed',mix],['hybridRadarPct',bull]])$(id).textContent=id==='hybridRadarPct'&&n<10?'—':pct(v);
  $('hybridRadarRing').style.background=n>=10?'conic-gradient(var(--green) 0 '+(100*bull/n)+'%,var(--red) '+(100*bull/n)+'% '+(100*(bull+bear)/n)+'%,var(--dim) '+(100*(bull+bear)/n)+'% 100%)':'var(--stroke)';
- $('hybridBreadthCoverage').textContent=connected?n+' / '+rows.length+' pair terklasifikasi; '+(n<10?'cakupan terlalu kecil untuk persentase.':'mixed dihitung terpisah.'):'Scanner offline / snapshot kedaluwarsa.';
+ const coverage=$('hybridBreadthCoverage');
+ coverage.textContent=connected?n+' / '+rows.length+' pair terklasifikasi; '+(!n?'data 15m belum tersedia atau basi.':n<10?'cakupan terlalu kecil untuk persentase.':'mixed dihitung terpisah.'):'Scanner offline / snapshot kedaluwarsa.';
+ coverage.title=connected&&n<rows.length?(rows.length-n)+' pair tanpa quote segar atau candle 15m lengkap.':'';
+ if(n){
+  const next=Math.min(step-now%step,...classified.map(r=>r.quoteAt+10000-now));
+  renderRadar.timer=setTimeout(renderRadar,Math.max(250,next));
+ }
+}
+function renderHybridMarket(){
+ const rows=state?.rows||[],now=Date.now(),connected=scanConnected(now);
+ const valid=connected?rows.filter(r=>!r.stale&&isQuoteFresh(r,now)):[];
+ renderRadar(connected);
  const majors=$('hybridMajors');majors.replaceChildren();for(const symbol of ['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT']){const r=valid.find(x=>x.symbol===symbol),m=el(r&&state?.engine==='paper'?'button':'span',undefined,'hybrid-major');if(m.tagName==='BUTTON'){m.type='button';m.onclick=()=>openDetail(symbol)}m.append(el('span',symbol.replace('USDT','')),el('b',pc(r?.pct24h),dir(r?.pct24h)));m.title='Perubahan 24 jam pada snapshot; hanya quote fresh';majors.append(m);}
  $('hybridCoverage').textContent=connected?'Cakupan '+(state.successful??'—')+' / '+(state.total??'—'):'Cakupan belum tersedia';
 }
@@ -540,6 +555,7 @@ function scanError(summary,details){
 }
 function repaintFreshness(){
  if(state?.engine==='paper'&&!scannerOnline){
+   renderRadar(false);
    for(const b of state.boards){b.fresh=false;b.signals=[];b.watch=[]}
    $('topLiveCards').replaceChildren();$('paperBoards').replaceChildren();$('paperSpot').textContent='Offline';$('paperSpotList').replaceChildren();
    topSnapshot=null;state.rows=(state.rows||[]).map(r=>({...r,journeys:[],categories:[],stale:true}));
@@ -767,7 +783,7 @@ function marketBadges(data={},elapsed=0){
   badgeTimer=setTimeout(()=>marketBadges(data,elapsed+Date.now()-start),next+1);
  }
 }
-window.addEventListener('offline',()=>{marketBadges();hotMovers()});
+window.addEventListener('offline',()=>{marketBadges();hotMovers();renderRadar(false)});
 function binanceListNote(parent,list,market=''){
  if(!list?.canonical||!Number.isFinite(list.ageMs))return;
  const mins=Math.floor(list.ageMs/60000);

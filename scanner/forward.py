@@ -9,6 +9,7 @@ import os
 import time
 import zlib
 from pathlib import Path
+from statistics import median
 
 from scanner import momentum as m
 from scanner.momentum import M
@@ -47,6 +48,41 @@ def mark_gap(e,at,reason):
 def clear_gap(e):
     e.pop('gapAt',None)
     e.pop('gapReason',None)
+
+def radar_trend(feed,row,now):
+    """Display only. Require the last close to confirm the shift between two 3-bar medians."""
+    if feed is None or getattr(feed,'market','futures')!='futures':return None
+    symbol=row['symbol']
+    step=TF['15m']
+    end=close_at(now,step)
+    validate=valid_kline
+    with feed.lock:
+        if symbol not in feed.symbols or row.get('market','futures')!='futures':return None
+        price,stamp=feed.quotes.get(symbol,(None,0))
+        if not price or not math.isfinite(price) or price<=0 or not 0<=now-stamp<10000:return None
+        if hasattr(feed,'native'):
+            ticker=feed.tickers.get(symbol,{})
+            if (not feed.metadata_current() or ticker.get('barConflict') or not 0<ticker.get('quoteReceived',0)<=now
+                    or row.get('venue')!=feed.venue
+                    or not row.get('native') or row['native']!=feed.native.get(symbol)):return None
+            if feed.venue!='Binance':
+                from scanner.venues import valid_native as validate
+        elif row.get('venue','Binance')!='Binance' or row.get('native',symbol)!=symbol:return None
+        bars=feed.candles(symbol,'15m',6,now,observed_at=now)
+        if not bars:return None
+        origins=feed.candle_origins[symbol,'15m']
+        for i,bar in enumerate(reversed(bars)):
+            if not validate(bar,step) or bar[6]!=end-i*step:return None
+            _,known,receipt=origins[bar[6]]
+            # Held WS finals can arrive early, but must only become available after close.
+            if not (0<receipt<=known<=now and bar[6]<known):return None
+    closes=[float(b[4]) for b in bars]
+    prior,recent=median(closes[:3]),median(closes[3:])
+    if recent>prior and closes[-1]>prior:return 'BULLISH'
+    if recent<prior and closes[-1]<prior:return 'BEARISH'
+    return 'MIXED'
+
+
 def high_moves(feed,now):
     """15 elapsed minutes between native closes, independent of formula readiness."""
     if feed is None or getattr(feed,'market','futures')!='futures':return None
@@ -763,7 +799,10 @@ class Paper:
             item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),
                       scored=sum(x.get('score')!=None for x in rows),signals=valid,watch=watching,
                       tracking=tracking,history=[e for e in self.recent if e['version']==f['id'] and (not closed or e['experiment'])][:10])
-            if preset!='experimental' or f['market']=='spot':item['rows']=rows
+            if preset=='futures':
+                feed=self.streams.get('futures')
+                item['rows']=[dict(r,trend15m=radar_trend(feed,r,now)) for r in rows]
+            elif f['market']=='spot':item['rows']=rows
             if closed:
                 self.preview_until=now+90000
                 preview=getattr(self,'preview',{}).get(k)

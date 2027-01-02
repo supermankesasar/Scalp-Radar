@@ -313,6 +313,9 @@ class PaperTest(unittest.TestCase):
             self.assertTrue(all(b['scored']==1 for b in data['boards']),data)
             main=paper.dashboard('futures',NOW)['boards'][0]
             self.assertEqual(main['formula']['code'],'V2')
+            self.assertEqual(main['rows'][0]['trend15m'],'BULLISH')
+            self.assertNotIn('trend15m',paper.views['V2']['rows'][0])
+            self.assertNotIn('trend15m',paper.dashboard('spot',NOW)['boards'][0]['rows'][0])
             vc=main['rows'][0]['volumeChange5mPct']
             self.assertIsNotNone(vc)
             self.assertGreater(vc,0)
