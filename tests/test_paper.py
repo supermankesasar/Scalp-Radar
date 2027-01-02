@@ -84,6 +84,107 @@ class PaperTest(unittest.TestCase):
         f.settle(e,{t:(t+M+1,bar(t))},t+M+2)
         self.assertEqual(e['state'],'UNFILLED')
 
+    def live_episode(self):
+        return f.episode(self.row,self.form,T+8000,False)
+
+    def test_live_outcome_has_no_deadline_and_waits_for_gap(self):
+        t=self.enter
+        e=self.live_episode()
+        data={t+i*M:(t+(i+1)*M+1,bar(t+i*M,100,101,99)) for i in range(240)}
+        f.settle(e,data,t+240*M+1)
+        self.assertEqual((e['state'],e['next']),('OPEN',t+240*M))
+        f.settle(e,{},t+247*M)
+        self.assertEqual((e['state'],e['gapAt']),('OPEN',t+240*M))
+        # A later TP cannot skip the missing minute.
+        q=t+241*M
+        f.settle(e,{q:(q+M+1,bar(q,104,104,100))},q+M+1)
+        self.assertEqual(e['next'],t+240*M)
+        f.settle(e,{t+240*M:(q+1,bar(t+240*M,100,101,99)),
+                    q:(q+M+1,bar(q,104,104,100))},q+M+1)
+        self.assertEqual(e['tp1']['price'],103)
+        self.assertNotIn('gapAt',e)
+        self.assertEqual(e['state'],'OPEN')
+
+    def test_recovery_job_only_resolves_exact_gap(self):
+        from concurrent.futures import Future
+        t=self.enter;e=self.live_episode()
+        f.settle(e,{t:(t+M+1,bar(t,100,101,99))},t+M+1)
+        now=t+10*M
+        f.settle(e,{},now)
+        self.assertEqual(e['gapAt'],t+M)
+        # A completed native request can supply the exact missing bar.
+        p=object.__new__(f.Paper);p.events={(e['version'],e['symbol']):e}
+        pending=Future();g=t+M
+        pending.set_result({g:(now-1,bar(g,98,101,98))})
+        p.gap_job=(e['id'],g,pending)
+        p.recover_gap(e,now,None)
+        self.assertEqual(e['state'],'SL_FIRST')
+        self.assertIsNone(p.gap_job)
+        self.assertEqual(e['lastRecovery']['bars'],1)
+
+    def test_legacy_experiment_still_times_out(self):
+        t=self.enter
+        data={t+i*M:(t+(i+1)*M+1,bar(t+i*M,100,101,99)) for i in range(61)}
+        f.settle(self.e,data,t+61*M+1)
+        self.assertEqual(self.e['state'],'TIMEOUT')
+
+    def test_tp1_continuation_is_one_episode_and_original_success_is_preserved(self):
+        t=self.enter;e=self.live_episode();now=t+M+1
+        f.settle(e,{t:(now,bar(t,104,104,99))},now)
+        self.assertEqual(e['state'],'OPEN')
+        self.assertTrue(f.waiting_continuation(e))
+        original=copy.deepcopy(e['plan'])
+        first=copy.deepcopy(e['tp1'])
+        self.assertEqual(first['price'],103)
+        f.resolve_continuation(e,dict(state='WAIT',incomplete=True),now)
+        self.assertTrue(f.waiting_continuation(e))
+        row=dict(state='LONG',quoteAt=now,observedAt=now,livePrice=104,score=90,
+                 continuation=True,tp=3,sl=1.5)
+        f.resolve_continuation(e,row,now)
+        self.assertEqual(e['state'],'OPEN')
+        self.assertAlmostEqual(e['follow']['target'],107.12)
+        self.assertEqual(e['plan'],original)
+        self.assertEqual(e['tp1'],first)
+        t=e['next'];b=bar(t,108,108,103);b[1]=104
+        f.settle(e,{t:(t+M+1,b)},t+M+1)
+        self.assertEqual((e['state'],e['follow']['state']),('TP_FIRST','TP_LANJUTAN'))
+        self.assertEqual(f.gross(e),3)
+        self.assertEqual(e['tp1'],first)
+
+    def test_tp1_continuation_confirmed_reverse_preserves_tp(self):
+        t=self.enter;e=self.live_episode();now=t+M+1
+        f.settle(e,{t:(now,bar(t,104,104,99))},now)
+        row=dict(state='LONG',quoteAt=now,observedAt=now,livePrice=104,score=90,
+                 continuation=True,tp=3,sl=1.5,reason='valid')
+        f.resolve_continuation(e,row,now)
+        f.resolve_continuation(e,dict(row,state='WAIT',incomplete=True),now)
+        self.assertEqual(e['state'],'OPEN')
+        f.resolve_continuation(e,dict(row,state='SHORT'),now)
+        self.assertEqual((e['state'],e['follow']['state']),('TP_FIRST','INVALIDATED'))
+        self.assertEqual(f.gross(e),3)
+
+    def test_open_ended_episode_lock_survives_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/'signals.sqlite3';db.touch()
+            h=ScreeningHistory(db,threading.RLock())
+            a=MarketArchive(Path(d)/'market.sqlite3',threading.RLock())
+            config=copy.deepcopy(CONF)
+            p=f.Paper(h,a,StreamEngine(),home=True,config=config)
+            e=self.live_episode();t=self.enter
+            f.settle(e,{t:(t+M+1,bar(t,100,101,99))},t+M+1)
+            with h.db() as conn:
+                conn.execute('INSERT INTO paper_events VALUES(?,?,?,?,?,?)',
+                             (e['id'],e['version'],e['symbol'],e['decision'],e['state'],f.encode(e)))
+            restarted=f.Paper(h,a,StreamEngine(),home=True,config=config)
+            self.assertEqual(restarted.events[e['version'],e['symbol']],e)
+            self.assertEqual(restarted.dashboard('futures',t+100*M)['boards'][0]['tracking'][0]['id'],e['id'])
+
+    def test_first_touch_both_is_ambiguous(self):
+        e=self.live_episode();t=self.enter
+        f.settle(e,{t:(t+M+1,bar(t,100,104,98))},t+M+1)
+        self.assertEqual(e['state'],'AMBIGUOUS')
+        self.assertNotIn('tp1',e)
+
     def test_watch(self):
         w=f.watch(dict(symbol='TEST',state='PANTAU'),self.form,T+100)
         t=w['start']

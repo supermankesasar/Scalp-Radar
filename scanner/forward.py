@@ -1,5 +1,6 @@
 """Paper lifecycle. Decisions immutable, terminal states determined from closed native bars only."""
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 from decimal import Decimal
 import json
@@ -18,6 +19,22 @@ from spot_flow import SwingFeed
 WIB=dt.timezone(dt.timedelta(hours=7))
 SIGNALS={'LONG','SHORT','BELI'}
 LIVE={'OPEN','WAIT_ENTRY'}
+OPEN_ENDED='first-touch-v1'
+RECOVERY_BARS=360
+
+def open_ended(e):
+    return e.get('outcomePolicy')==OPEN_ENDED and e['market']=='futures'
+
+def waiting_continuation(e):
+    return open_ended(e) and e.get('tp1') and not e.get('follow')
+
+def mark_gap(e,at,reason):
+    e['gapAt']=at
+    e['gapReason']=reason
+
+def clear_gap(e):
+    e.pop('gapAt',None)
+    e.pop('gapReason',None)
 def high_moves(feed,now):
     """15 elapsed minutes between native closes, independent of formula readiness."""
     if feed is None or getattr(feed,'market','futures')!='futures':return None
@@ -70,10 +87,12 @@ def episode(row,formula,now,experiment):
                 symbol=row['symbol'],market=formula['market'],code=formula['code'],decision=now,
                 experiment=experiment,plan=copy.deepcopy(row),state='WAIT_ENTRY',next=first,
                 expires=now+formula['expiry']*M if spot else first+M,
-                step=step,updates=[],mfe=0.,mae=0.)
+                step=step,updates=[],mfe=0.,mae=0.,
+                **({'outcomePolicy':OPEN_ENDED} if not spot and not experiment else {}))
 
 def invalidate(e,row,now):
     if e['state'] not in LIVE or e.get('invalidAt'):return
+    if open_ended(e) and e['state']=='OPEN' and row['state'] not in SIGNALS:return
     if row['state']==e['plan']['state']:return
     if e['market']=='spot' and row.get('reason')=='Menunggu close 1h':return
     e.update(invalidAt=now,invalidReason=row['reason'],newState=row['state'])
@@ -83,6 +102,7 @@ def invalidate(e,row,now):
 def settle(e,bars,now,validator=valid_kline):
     """Never skip a gap to find a later winner. bars keyed by open time."""
     plan=e['plan'];step=e['step'];u=-1 if plan['state']=='SHORT' else 1
+    if waiting_continuation(e):return e
     while e['state'] in LIVE:
         t=e['next']
         if e['state']=='WAIT_ENTRY' and t+step>e['expires']:
@@ -90,8 +110,12 @@ def settle(e,bars,now,validator=valid_kline):
         if t+step>now:break
         rec=bars.get(t)
         if not rec or rec[0]>now or not validator(rec[1],step) or rec[1][0]!=t:
-            if now>=t+step+5*M:e['state']='MISSING'
+            if now>=t+step+5*M:
+                if open_ended(e) and e['state']=='OPEN':
+                    mark_gap(e,t,'Candle belum tersedia')
+                else:e['state']='MISSING'
             break
+        clear_gap(e)
         at,b=rec
         op,hi,lo,c=map(float,b[1:5])
         e['next']+=step
@@ -113,12 +137,53 @@ def settle(e,bars,now,validator=valid_kline):
                  signedClose=100*u*(c/e['entry']-1),lastBar=t,lastReceipt=at)
         hit=fav>=plan['tp']-1e-9
         loss=adv<=-plan['sl']+1e-9
-        if hit or loss:
+        if open_ended(e) and e.get('follow'):
+            follow=e['follow']
+            hit=u*((hi if u>0 else lo)-follow['target'])>=-1e-12*e['entry']
+            loss=u*((lo if u>0 else hi)-follow['invalidation'])<=1e-12*e['entry']
+            if hit or loss:
+                follow.update(state='AMBIGUOUS' if hit and loss else 'TP_LANJUTAN' if hit else 'INVALIDATED',
+                              endedAt=at,hitBar=t)
+                e['state']='TP_FIRST'
+        elif hit or loss:
             e['state']='AMBIGUOUS' if hit and loss else 'TP_FIRST' if hit else 'SL_FIRST'
-        elif t+step>=e['due']:
+            if open_ended(e) and hit and not loss:
+                e['tp1']=dict(at=at,bar=t,price=e['tpPrice'],pct=plan['tp'])
+                # Never start a continuation retrospectively after a delayed recovery.
+                if now-(t+step)<=2*M:
+                    e['state']='OPEN'
+                    break
+        elif not open_ended(e) and t+step>=e['due']:
             e['state']='TIMEOUT'
     if e['state'] not in LIVE:e['endedAt']=now
     return e
+
+def resolve_continuation(e,row,now):
+    """TP1 is immutable. Only a fresh, valid plan may supply the next target."""
+    if not open_ended(e) or e['state']!='OPEN' or not e.get('tp1'):return
+    if e.get('gapAt') is not None or row.get('incomplete'):return
+    if not 0<=now-row.get('observedAt',0)<15000:return
+    if row.get('reason') in ('Quote kedaluwarsa','Keputusan terlambat','Metadata kedaluwarsa',
+                             'Pasar tidak tersedia','Menunggu data segar','Batas waktu siklus'):return
+    if 'quoteAt' not in row or not 0<=now-row['quoteAt']<10000 or row.get('score') is None:return
+    u=-1 if e['plan']['state']=='SHORT' else 1
+    if e.get('follow'):
+        if row['state'] in SIGNALS and row['state']!=e['plan']['state']:
+            e['follow'].update(state='INVALIDATED',endedAt=now,reason='Arah valid berbalik')
+            e.update(state='TP_FIRST',endedAt=now)
+        return
+    if row['state']==e['plan']['state'] and row.get('continuation') and row.get('tp') and row.get('sl'):
+        price=row.get('livePrice')
+        if price and math.isfinite(price) and price>0:
+            target=price*(1+u*row['tp']/100)
+            stop=price*(1-u*row['sl']/100)
+            if target>0 and stop>0 and u*(target-e['tp1']['price'])>0 and u*(price-stop)>0:
+                e['follow']=dict(state='OPEN',at=now,reference=price,target=target,invalidation=stop)
+                e['next']=(now//e['step']+1)*e['step']
+                e['updates'].append(dict(at=now,label='TP1_CONTINUATION',target=target,invalidation=stop))
+                return
+    e.update(state='TP_FIRST',endedAt=now)
+
 
 def register(db,formulas):
     for f in formulas.values():
@@ -203,6 +268,8 @@ class Paper:
         self.last={};self.views={};self.events={};self.watches={};self.recent=[]
         self.metrics={};self.error=None
         now=int(time.time()*1000)
+        self.gap_job=None
+        self.gap_worker=None
         if not home:
             with archive.db() as db:
                 db.execute("""CREATE TABLE IF NOT EXISTS paper_receipts(
@@ -309,15 +376,56 @@ class Paper:
                          lastClosed5m=close_at(now,TF['5m']))
         return rows,g
 
+    def recover_gap(self,e,now,fetch,validator=valid_kline,accept=None):
+        """One bounded background request; never substitute another venue or fill a gap by guessing."""
+        job=getattr(self,'gap_job',None)
+        if job:
+            identity,start,pending=job
+            if not pending.done():return
+            if identity==e['id']:
+                self.gap_job=None
+                try:
+                    bars=pending.result()
+                    if accept:bars={t:item for t,item in bars.items() if accept(item[1])}
+                    if e['state']=='OPEN' and e['next']==start:
+                        settle(e,bars,now,validator)
+                        if e['next']>start:
+                            e['lastRecovery']=dict(source='REST',fromAt=start,toAt=e['next'],
+                                bars=(e['next']-start)//e['step'],at=now)
+                except Exception as exc:
+                    if e.get('gapAt') is not None:
+                        mark_gap(e,e['next'],'Recovery gagal: '+type(exc).__name__)
+            elif any(x['id']==identity for x in self.events.values()):
+                return
+            else:self.gap_job=None
+        if (not fetch or not open_ended(e) or e['state']!='OPEN' or waiting_continuation(e)
+                or e.get('gapAt')!=e['next'] or now-e.get('gapAttemptAt',0)<M):return
+        start=e['next']
+        end=min(now//M*M,start+120*M)
+        if end<=start:return
+        e['gapAttemptAt']=now
+        if getattr(self,'gap_worker',None) is None:
+            self.gap_worker=ThreadPoolExecutor(max_workers=1,thread_name_prefix='episode-gap')
+        self.gap_job=(e['id'],start,self.gap_worker.submit(fetch,start,end))
+
     def recover(self,e,now):
         t=e['next'];step=e['step']
-        if t+step>now:return
+        if t+step>now or waiting_continuation(e):
+            if open_ended(e):self.recover_gap(e,now,None)
+            return
         key='spot_kline_15m' if e['market']=='spot' else 'kline_1m'
-        end=min(now,e.get('due',e['expires']+e['plan']['horizon']*M))
+        end=min(now,t+RECOVERY_BARS*step) if open_ended(e) else min(now,e.get('due',e['expires']+e['plan']['horizon']*M))
         with self.archive.read_db() as db:
             raw=db.execute('SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?',
                         (key,e['symbol'],t,end-1,now)).fetchall()
         settle(e,{k+1-step:(at,json.loads(p)) for k,at,p in raw},now)
+        if open_ended(e):
+            def fetch(start,end):
+                data,received=self.archive.fetch('/fapi/v1/klines',
+                    {'symbol':e['symbol'],'interval':'1m','startTime':start,'endTime':end-1,'limit':(end-start)//M})
+                return {b[0]:(received,b) for b in data
+                        if valid_kline(b,M) and start<=b[0]<end and b[6]<received}
+            self.recover_gap(e,now,fetch)
 
     def tick(self,market,asof):
         started=time.perf_counter()
@@ -457,13 +565,16 @@ class Paper:
                     e=episode(r,f,now,testing and k in self.codes)
                     active[key]=e;changes.append(e)
                 elif e:
-                    before=len(e['updates'])
+                    before=encode(e) if open_ended(e) else len(e['updates'])
                     if authorized or e['experiment']:
                         invalidate(e,r,now)
-                    if r.get('continuation') and r['state']==e['plan']['state'] and not e.get('continued'):
+                    if not open_ended(e) and r.get('continuation') and r['state']==e['plan']['state'] and not e.get('continued'):
                         e['continued']=now
                         e['updates'].append(dict(at=now,label='CONTINUATION',remaining=r['capacity']))
-                    if len(e['updates'])!=before or e.get('invalidAt')==now:changes.append(e)
+                    if open_ended(e):
+                        resolve_continuation(e,r,now)
+                        if encode(e)!=before:changes.append(e)
+                    elif len(e['updates'])!=before or e.get('invalidAt')==now:changes.append(e)
                     if e['state'] not in LIVE:
                         ended.append(e);del active[key];e=None
                 if e:
@@ -593,6 +704,10 @@ class Paper:
                 if self.entry_deadline(r,f,self.streams.get(f['market']),snap['decision'],now):
                     valid.append(dict(e['plan'],episode=e) if e else r)
                 elif r['state']=='PANTAU' and not e:watching.append(r)
+            # Active episodes must be visible even when their quote or listing is unavailable.
+            known={e['id'] for e in tracking}
+            tracking.extend(e for e in self.events.values() if open_ended(e) and e['state']=='OPEN'
+                            and e['code']==k and e['id'] not in known and (not closed or e['experiment']))
             valid.sort(key=lambda x:(-x['score'],x['symbol']))
             watching.sort(key=lambda x:-x['capacity'])
             item=dict(formula=f,at=snap.get('decision'),closed=closed,fresh=fresh,total=len(rows),

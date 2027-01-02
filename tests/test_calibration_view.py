@@ -50,11 +50,18 @@ class AuditTests(unittest.TestCase):
             event=dict(symbol='BTCUSDT',market='futures',decision=a.HOLD_END,plan=dict(state='SHORT',score=77),
                        code='B',version='v1',state='WAIT_ENTRY',secret='never',experiment=False)
             db.execute('INSERT INTO paper_events VALUES(?,?,?)',('one',a.HOLD_END,json.dumps(event)))
+            older=dict(event,decision=a.HOLD_END-8*view.HOUR,state='OPEN',outcomePolicy='first-touch-v1',
+                       entry=100,entryAt=a.HOLD_END-8*view.HOUR,step=view.M,
+                       lastBar=a.HOLD_END-view.M,tp1=dict(price=103,at=a.HOLD_END-view.HOUR,bar=a.HOLD_END-view.HOUR-view.M),
+                       follow=dict(state='OPEN',target=107,invalidation=101))
+            db.execute('INSERT INTO paper_events VALUES(?,?,?)',('two',older['decision'],json.dumps(older)))
             db.commit()
             db.close()
             digest=a.digest(h.path)
             rows=view.data_rows(h,p,'futures',None,None,a.HOLD_END,1)
             self.assertIsNone(rows[0]['entry'])
+            self.assertEqual(len(rows),2)
+            self.assertEqual((rows[1]['tp1Price'],rows[1]['continuationState'],rows[1]['continuationTP']),(103,'OPEN',107))
             csv=view.csv_bytes(rows,view.DATA_FIELDS)
             self.assertIn(b'BTCUSDT',csv)
             self.assertNotIn(b'never',csv)

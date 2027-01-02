@@ -15,9 +15,9 @@ import time
 from urllib.parse import urlparse, parse_qs
 
 from scanner import momentum as m
-from scanner.forward import Paper, register, settle
+from scanner.forward import Paper, register, settle, open_ended, mark_gap, clear_gap, waiting_continuation, RECOVERY_BARS
 from scanner.venue_feed import supervise, kind, WINDOWS
-from scanner.venues import valid_native, order
+from scanner.venues import valid_native, order, candle
 from stream_engine import StreamEngine, ms
 from candle_recovery import valid_kline
 from market_archive import MARKET_LIMIT
@@ -108,21 +108,53 @@ class Live(Paper):
         if (not name or (p.get('venue'),p.get('native'),p.get('market')) != (feed.venue,name,e['market'])
                 or ('multiplier' in p and p['multiplier']!=feed.mult[e['symbol']])
                 or e['version'] != self.formulas.get(e['code'],{}).get('id')):
-            e.update(state='UNAVAILABLE',endedAt=now,gap='Venue / instrument / revision unavailable')
+            if open_ended(e) and e['state']=='OPEN':
+                mark_gap(e,e['next'],'Venue / instrumen / revisi belum tersedia')
+                # A response already issued to this episode's original venue may settle it,
+                # but never request bars using the replacement venue.
+                self.recover_gap(e,now,None,valid_kline if p.get('venue')=='Binance' else valid_native)
+            else:e.update(state='UNAVAILABLE',endedAt=now,gap='Venue / instrument / revision unavailable')
+            return
+        if waiting_continuation(e):
+            if e.get('gapReason')=='Venue / instrumen / revisi belum tersedia':clear_gap(e)
+            self.recover_gap(e,now,None,valid_kline if feed.venue=='Binance' else valid_native)
             return
         if e['next']+e['step'] > now:
             return
         key = kind(feed.venue,feed.market,'1m')
+        unsafe=set()
         with self.archive.read_db() as db:
             bars={}
             for t,at,payload in db.execute(
                 'SELECT source_ts,received_at,payload FROM market_observations WHERE kind=? AND symbol=? '
-                'AND source_ts BETWEEN ? AND ? AND received_at<=?',(key,name,e['next'],now-1,now)):
+                'AND source_ts BETWEEN ? AND ? AND received_at<=?',(key,name,e['next'],min(now,e['next']+RECOVERY_BARS*e['step'])-1 if open_ended(e) else now-1,now)):
                 record=json.loads(payload)
+                if record.get('bar') is None or record.get('multiplier')!=feed.mult[e['symbol']]:
+                    unsafe.add(t)
                 if (record.get('multiplier')==feed.mult[e['symbol']] and 0<at<=now
                         and record.get('available')==max(t+1,at) and record.get('route') in ('REST','WS')):
                     bars[t+1-e['step']]=(at,record['bar'])
-        settle(e,bars,now,valid_kline if feed.venue=='Binance' else valid_native)
+        validator=valid_kline if feed.venue=='Binance' else valid_native
+        settle(e,bars,now,validator)
+        if open_ended(e):
+            venue,market,multiplier,public=feed.venue,feed.market,feed.mult[e['symbol']],feed.public
+            def accept(row):
+                key=(e['symbol'],'1m',row[6])
+                with feed.lock:
+                    return row[6] not in unsafe and key not in feed.blocked and key not in feed.incompatible
+            def fetch(start,end):
+                values=public.history_range(name,start,end)
+                received=ms()
+                result={}
+                for raw in values:
+                    row=candle(venue,market,'1m',raw,received,multiplier,False)
+                    if row and start<=row[0]<end:
+                        if not accept(row):continue
+                        if row[0] in result and result[row[0]][1]!=row:
+                            raise ValueError('Conflicting recovery bar')
+                        result[row[0]]=(received,row)
+                return result
+            self.recover_gap(e,now,fetch,validator,accept)
 
     def run_ticks(self):
         for market in MARKETS:
@@ -211,7 +243,7 @@ class Live(Paper):
                               and feed.native.get(r['symbol'])==r.get('native') and feed.fresh(r['symbol'],now)}
                     item['scored']=len(eligible)
                     for key in ('signals','watch','tracking'):
-                        item[key]=[r for r in item[key] if r['symbol'] in eligible]
+                        item[key]=[r for r in item[key] if (key=='tracking' and open_ended(r) and r['state']=='OPEN') or r['symbol'] in eligible]
                 return board
             item = board['boards'][0]
             feed = self.streams.get(preset)
@@ -237,7 +269,7 @@ class Live(Paper):
                             row.pop(key,None)
                     return row
                 item['rows'] = [live(r) for r in item['rows']]
-                item['tracking']=[e for e in item['tracking'] if item['fresh'] and feed.fresh(e['symbol'],now)]
+                item['tracking']=[e for e in item['tracking'] if (open_ended(e) and e['state']=='OPEN') or (item['fresh'] and feed.fresh(e['symbol'],now))]
                 for key in ('signals','watch'):
                     item[key] = [x for r in item[key] if (x:=live(r))['state']!='WAIT']
             else:

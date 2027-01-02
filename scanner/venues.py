@@ -236,6 +236,18 @@ class Public:
         key = 'currency_pair' if self.spot else 'contract'
         return request(self.root,'/candlesticks',interval=tf,limit=n+2,**{key:name})
 
+    def history_range(self,name,start,end):
+        """Closed Futures 1m recovery only; timestamp range [start,end), <=120 bars."""
+        n=(end-start)//60000
+        if self.spot or start%60000 or end%60000 or not 1<=n<=120:
+            raise ValueError('Invalid episode recovery range')
+        if self.venue=='Binance':
+            return request(self.root,'/klines',symbol=name,interval='1m',startTime=start,endTime=end-1,limit=n)
+        if self.venue=='OKX':
+            return request(self.root,'/market/history-candles',instId=name,bar='1m',after=end,limit=n)
+        return request(self.root,'/candlesticks',contract=name,interval='1m',
+                       **{'from':start//1000,'to':(end-1)//1000})
+
     def sockets(self, names, frames):
         if self.venue == 'Binance':
             base = 'wss://stream.binance.com:443' if self.spot else 'wss://fstream.binance.com/market'

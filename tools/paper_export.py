@@ -127,7 +127,8 @@ def export(folder,dest):
 HOUR=60*M
 CSV_LIMIT=500
 AUDIT_FIELDS=('timeWib','symbol','formula','version','horizonMin','predicted','actual','maxUpPct','maxDownPct','correct','ambiguous','probability')
-DATA_FIELDS=('timeWib','symbol','formula','version','venue','direction','score','entry','tp','sl','targetPct','stopPct','outcome','durationMin','source')
+DATA_FIELDS=('timeWib','symbol','formula','version','venue','direction','score','entry','tp','sl','targetPct','stopPct','outcome','durationMin','source','outcomePolicy','tp1Price','tp1AtWib','tp1DurationMin',
+             'continuationState','continuationTP','continuationInvalidation','gapAtWib')
 
 
 def stamp(t):
@@ -168,7 +169,9 @@ def data_rows(history,paper,preset,revision,profile,now,page):
         if paper:
             # Match the recorded main code or the explicit experimental flag.
             if paper.ephemeral and preset=='experimental':return []
-            for rec in db.execute("""SELECT payload FROM paper_events WHERE decision BETWEEN ? AND ?
+            for rec in db.execute("""SELECT payload FROM paper_events WHERE
+                    (decision BETWEEN ? AND ? OR (json_extract(payload,'$.state')='OPEN' AND
+                     json_extract(payload,'$.outcomePolicy')='first-touch-v1'))
                     AND json_extract(payload,'$.market')='futures'
                     AND CASE WHEN ?='experimental' THEN json_extract(payload,'$.experiment')=1
                              ELSE json_extract(payload,'$.code')=? END
@@ -176,12 +179,20 @@ def data_rows(history,paper,preset,revision,profile,now,page):
                 e=json.loads(rec[0])
                 p=e['plan']
                 duration=None
-                if e.get('entryAt') and e.get('lastBar') and e['state'] in ('TP_FIRST','SL_FIRST','TIMEOUT','AMBIGUOUS'):
+                if e.get('entryAt') and e.get('lastBar'):
                     duration=(e['lastBar']+e['step']-e['entryAt'])/M
+                tp1=e.get('tp1') or {}
+                follow=e.get('follow') or {}
                 rows.append(dict(timeWib=stamp(e['decision']),symbol=e['symbol'],formula=e['code'],version=e['version'],
                     venue=p.get('venue'),direction=p.get('state'),score=p.get('score'),entry=e.get('entry'),
                     tp=e.get('tpPrice'),sl=e.get('slPrice'),targetPct=p.get('tp'),stopPct=p.get('sl'),
-                    outcome=e['state'],durationMin=duration,source='paper_events'))
+                    outcome=e['state'],durationMin=duration,source='paper_events',
+                    outcomePolicy=e.get('outcomePolicy'),tp1Price=tp1.get('price'),
+                    tp1AtWib=stamp(tp1['at']) if tp1 else None,
+                    tp1DurationMin=(tp1['bar']+e['step']-e['entryAt'])/M if tp1 else None,
+                    continuationState=follow.get('state'),continuationTP=follow.get('target'),
+                    continuationInvalidation=follow.get('invalidation'),
+                    gapAtWib=stamp(e['gapAt']) if e.get('gapAt') is not None else None))
         elif revision:
             for e in db.execute("""SELECT decision,symbol,side,state,plan,result FROM entry_episodes
                     WHERE revision=? AND profile=? AND decision BETWEEN ? AND ?

@@ -531,18 +531,34 @@ function repaintFreshness(){
  if(topSnapshot)renderTop(topSnapshot.signals,topSnapshot.source,topSnapshot.at);
  if(state){renderRows();syncInspector(false)}
 }
+function paperPhase(e){
+ if(!e)return '';
+ if(e.state==='OPEN'&&e.tp1)return e.follow?'TP1 tercapai · CONTINUATION':'TP1 tercapai · cek kelanjutan';
+ if(e.state==='OPEN')return e.outcomePolicy==='first-touch-v1'?'ENTRY KEDALUWARSA · EVALUASI':'EVALUASI';
+ return e.state;
+}
+function paperFollow(e){
+ if(!e?.tp1)return '';
+ const f=e.follow;
+ return ['TP1 '+px(e.tp1.price),f?'TP lanjutan '+px(f.target)+' · Invalidation '+px(f.invalidation):null,
+  f?.state&&f.state!=='OPEN'?f.state:null,e.gapReason?'Menunggu data: '+e.gapReason:null].filter(Boolean).join(' · ');
+}
 function paperCard(r,clickable=false,valid=false){
  const e=r.episode, p=e?.plan||r, live=valid&&!e?.invalidAt&&scannerOnline&&(!e||Date.now()<e.next);
  const tone=live?(p.state==='SHORT'?'down':'up'):'flat';
  const card=el(clickable?'button':'div',undefined,'paper-card');
  if(clickable){card.type='button';card.onclick=()=>openDetail(r.symbol)}
  const line=el('span',undefined,'paper-line');
- line.append(el('strong',r.symbol.replace(/USDT$/,'')+' / USDT'),el('b',live?p.state:e?.invalidAt?'INVALID':e?.state==='OPEN'?'EVALUASI':r.state==='PANTAU'?'PANTAU':'WAIT',tone));
+ line.append(el('strong',r.symbol.replace(/USDT$/,'')+' / USDT'),el('b',live?p.state:e?.state==='OPEN'?paperPhase(e):e?.invalidAt?'INVALID':r.state==='PANTAU'?'PANTAU':'WAIT',tone));
  card.append(line,el('span',[(p.score!=null?'Skor '+nm(p.score,1):'Belum ada skor'),p.dominant,p.bias,p.capacity!=null?'Range '+nm(p.capacity,2)+'% · '+p.horizon+'m':''].filter(Boolean).join('  ·  '),'tiny'));
  card.append(el('span',e?.invalidReason?tm(e.invalidAt)+' · '+e.invalidReason:p.reason));
  if(live&&p.zone){
   const levels=el('span','Zona '+p.zone.map(px).join(' – ')+'  ·  TP '+nm(p.tp,2)+'%  ·  SL '+nm(p.sl,2)+'%',p.tp>10?'paper-extreme':'tiny');
   card.append(levels);
+ }
+ if(e?.state==='OPEN'&&e.outcomePolicy==='first-touch-v1'){
+  card.append(el('span',[p.venue,e.entry?'Entry '+px(e.entry):null,'TP awal '+px(e.tpPrice),'SL awal '+px(e.slPrice),e.gapReason?'Menunggu data: '+e.gapReason:null].filter(Boolean).join(' · '),'tiny'));
+  if(e.tp1)card.append(el('span',paperFollow(e),'tiny'));
  }
  card.append(el('span',[e?.continued?'CONTINUATION':null,p.structure,p.riskFlag,p.observedAt?tm(p.observedAt)+' WIB':null].filter(Boolean).join(' · '),'tiny'));
  return card;
@@ -607,9 +623,9 @@ function paperHistory(b){
  const box=$('historyRows'),filter=$('historyFilter').value;
  box.replaceChildren();
  for(const e of [...b.tracking,...b.history]){
-  const group=e.state==='TP_FIRST'?(e.plan.state==='LONG'?'UP':'DOWN'):['WAIT_ENTRY','OPEN'].includes(e.state)?'PENDING':'OTHER';
+  const group=(e.state==='TP_FIRST'||e.tp1)?(e.plan.state==='LONG'?'UP':'DOWN'):['WAIT_ENTRY','OPEN'].includes(e.state)?'PENDING':'OTHER';
   if(filter!=='ALL'&&filter!==group)continue;
-  box.append(el('p',[tm(e.decision)+' WIB',e.symbol,e.plan.state,e.state,
+  box.append(el('p',[tm(e.decision)+' WIB',e.symbol,e.plan.state,paperPhase(e),paperFollow(e),e.gapReason,
    e.entry?'Entry '+px(e.entry):'Tanpa entry',e.invalidAt?'Invalid '+tm(e.invalidAt):null].filter(Boolean).join(' · '),'tiny'));
  }
  if(!box.childElementCount)box.append(el('p','Belum ada riwayat yang sesuai.','tiny'));
@@ -619,6 +635,7 @@ function paperList(){
  const b=state.boards[0],list=$('paperList');
  list.replaceChildren();
  const watch=b.watch.filter(r=>!r.episode);
+ if(b.tracking?.length)paperSection(list,'Dalam evaluasi',b.tracking,e=>paperCard({...e.plan,episode:e},true));
  if(watch.length)paperSection(list,'PANTAU · di luar sinyal',watch,r=>paperCard(r,true));
  $('paperHistory').replaceChildren();
  $('historyToggle').textContent='Riwayat paper terbaru ▾';
@@ -632,7 +649,7 @@ function paperInspector(row){
  const info=$('eventSummary'),score=$('scoreBreakdown'),e=inspection?.event?.paper||row.episode;
  info.hidden=!e;score.hidden=!row.points?.length;
  info.replaceChildren();score.replaceChildren();
- if(e)info.append(el('p',[f.venue,e.plan.state,tm(e.decision)+' WIB',e.state,e.entry?'Entry '+px(e.entry)+' · TP '+px(e.tpPrice)+' · SL '+px(e.slPrice):'Tanpa entry',e.invalidReason].filter(Boolean).join(' · '),'tiny'));
+ if(e)info.append(el('p',[f.venue,e.plan.state,tm(e.decision)+' WIB',paperPhase(e),paperFollow(e),e.gapReason,e.entry?'Entry '+px(e.entry)+' · TP '+px(e.tpPrice)+' · SL '+px(e.slPrice):'Tanpa entry',e.invalidReason].filter(Boolean).join(' · '),'tiny'));
  node.append(el('strong',valid?'SINYAL VALID · PAPER':'ANALISIS MANUAL'),paperCard(row,false,valid));
  if(row.points?.length){
   score.append(el('p',f.slots.map((v,i)=>v.id+' '+nm(row.points[i],1)+'/'+v.weight).join('  ·  '),'tiny'));

@@ -264,6 +264,21 @@ class Venues(unittest.TestCase):
             self.assertIsNot(live.spot,spot)
             self.assertEqual(live.status('spot',now)['status'],'WAIT')
 
+    def test_episode_native_history_range(self):
+        from scanner.venues import Public
+        start=60_000*100;end=start+3*60_000
+        for venue,path,params in [
+            ('Binance','/klines',dict(symbol='ABCUSDT',interval='1m',startTime=start,endTime=end-1,limit=3)),
+            ('OKX','/market/history-candles',dict(instId='ABCUSDT',bar='1m',after=end,limit=3)),
+            ('Gate','/candlesticks',dict(contract='ABCUSDT',interval='1m',**{'from':start//1000,'to':(end-1)//1000})),
+        ]:
+            pub=Public(venue,'futures')
+            with patch('scanner.venues.request',return_value=[]) as req:
+                self.assertEqual(pub.history_range('ABCUSDT',start,end),[])
+                req.assert_called_once_with(pub.root,path,**params)
+            with self.assertRaises(ValueError):pub.history_range('ABCUSDT',start,end+1)
+        with self.assertRaises(ValueError):Public('Gate','spot').history_range('ABC_USDT',start,end)
+
     def test_admin(self):
         with patch.dict(os.environ,SCANNER_ADMIN_USER='owner'):
             headers=Message()
