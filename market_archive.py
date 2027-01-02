@@ -266,7 +266,10 @@ class MarketArchive(MarketContextReader):
         used=lambda: db.execute('PRAGMA page_count').fetchone()[0]-db.execute('PRAGMA freelist_count').fetchone()[0]
         if used() < self.page_limit*.85:return
         while used()>self.page_limit*.70:
-            filt="WHERE NOT (kind IN ('kline_1m','kline_5m','kline_15m') AND source_ts BETWEEN ? AND ?)" if self.paper_window else ""
+            # Keep the two last verified Binance lists when the rolling candle budget fills.
+            filt="WHERE kind NOT IN ('binance-list:v1:futures','binance-list:v1:spot')"
+            if self.paper_window:
+                filt+=" AND NOT (kind IN ('kline_1m','kline_5m','kline_15m') AND source_ts BETWEEN ? AND ?)"
             cur=db.execute("DELETE FROM market_observations WHERE rowid IN "
                            f"(SELECT rowid FROM market_observations {filt} ORDER BY source_ts LIMIT 10000)",self.paper_window or ())
             if not cur.rowcount:break

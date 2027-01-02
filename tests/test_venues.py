@@ -15,7 +15,7 @@ from scanner import binance_list as listings
 from scanner.forward import Paper, episode, high_moves
 from scanner.screening_history import ScreeningHistory
 from scanner.venues import instruments, candle, Public, order
-from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL, deadline
+from scanner.venue_feed import Feed, supervise, prepare, warm_candidates, save_metadata, META_TTL
 from scanner.vps import Live, preflight, admin_allowed
 from stream_engine import StreamEngine
 
@@ -478,14 +478,16 @@ class GateConflict(unittest.TestCase):
                 self.assertEqual(read(),listing)
                 with self.assertRaises(listings.ListUnavailable):listings.cached(self.archive,'spot')
                 with patch('time.time',return_value=(NOW+listings.TTL)/1000):
-                    with self.assertRaises(listings.ListUnavailable):read()
+                    self.assertEqual(read(),listing)
                 with self.archive.db() as db:
                     db.execute("UPDATE market_observations SET payload=replace(payload,'Bitcoin','fake') WHERE kind LIKE 'binance-list:%'")
                 with self.assertRaises(listings.ListUnavailable):read()
             with patch('time.time',return_value=(NOW-1)/1000):
-                with self.assertRaises(listings.ListUnavailable):read()
+                with self.assertRaises(listings.ListUnavailable):listings.cached(None,'futures')
+            with self.assertRaises(listings.ListUnavailable):read()  # Corrupt DB must not roll back to disk.
             with patch('time.time',return_value=(NOW+listings.TTL)/1000),patch('scanner.venues.request') as rest:
-                with self.assertRaises(listings.ListUnavailable):Public('Gate','futures').universe()
+                self.assertEqual(listings.cached(None,'futures'),listing)
+                with self.assertRaises(listings.ListUnavailable):Public('Gate','spot').universe()
                 rest.assert_not_called()
 
     def test_gate_rejects_unrelated_and_ambiguous_instruments(self):
@@ -506,8 +508,10 @@ class GateConflict(unittest.TestCase):
             self.assertFalse(check(data,assets+[coin('DUP','Bitcoin')]))
             self.assertFalse(check([dict(contract,quanto_multiplier='0')],assets))
             self.assertFalse(check([dict(contract,name='1000BTC_USDT')],assets))
-            with patch('time.monotonic',return_value=5):
-                self.assertEqual(deadline(p,NOW+listings.TTL-1000),6)
+            unknown=self.listing()
+            unknown['rows']['BTCUSDT'][0]=None
+            with patch.object(listings,'cached',return_value=unknown):
+                self.assertFalse(check(data,assets))
 
     def test_okx_native_contract_unit_and_spot_are_not_interchangeable(self):
         swap=dict(instId='BTC-USDT-SWAP',instType='SWAP',settleCcy='USDT',ctType='linear',state='live',
@@ -535,14 +539,91 @@ class GateConflict(unittest.TestCase):
             main=asyncio.run(prepare('Binance','futures',self.archive))
             self.assertEqual(main.symbols,set(listing['rows']))
             self.assertEqual(main.coverage['matched'],3)
-            other=asyncio.run(prepare('OKX','futures',self.archive))
-            self.assertEqual(other.symbols,{'BTCUSDT'})
-            self.assertTrue(other.metadata_current())
+            with patch('time.time',return_value=(listing['expires']-1000)/1000):
+                other=asyncio.run(prepare('OKX','futures',self.archive))
+                self.assertEqual(other.symbols,{'BTCUSDT'})
+                self.assertTrue(other.metadata_current())
+                self.assertEqual(other.list_status(listing['expires']-1)['status'],'FRESH')
             source.assert_called_once_with('futures')
             rest.assert_called_once_with(other.public.root,'/public/instruments',instType='SWAP')
             with patch('time.time',return_value=listing['expires']/1000):
-                self.assertFalse(other.metadata_current())
-                with self.assertRaises(listings.ListUnavailable):asyncio.run(other.subscribe(None,[{}]))
+                self.assertTrue(other.metadata_current())
+                self.assertEqual(other.list_status(listing['expires'])['status'],'STALE')
+                self.assertFalse(main.metadata_current())
+                with patch.object(other,'refresh_by',0):
+                    self.assertFalse(other.metadata_current())
+                    with self.assertRaises(listings.ListUnavailable):asyncio.run(other.subscribe(None,[{}]))
+
+    def test_stale_manifest_restart_requires_native_data_and_refresh_removes_delisted(self):
+        listing=self.listing()
+        t=NOW+3*listings.TTL+5000
+        path=Path(self.archive.path).parent/'list.json'
+        raw=json.dumps({'futures':listing}).encode()
+        path.write_bytes(raw)
+        path.with_suffix('.sha256').write_text(listings.digest(raw))
+        contract=dict(name='BTC_USDT',type='direct',contract_type='',status='trading',is_pre_market=False,
+                      in_delisting=False,quanto_multiplier='0.1',order_price_round='0.1')
+        def coin(code,name):
+            return dict(currency=code,name=name,category=[],chains=[{}],chain=code,trade_disabled=False,delisted=False)
+        assets=[coin('BTC','Bitcoin'),coin('USDT','Tether'),coin('NEW','Other'),coin('ETH','Unrelated')]
+        data=[contract,dict(contract,name='NEW_USDT'),dict(contract,name='ETH_USDT')]
+        def start(archive,rows):
+            with patch('scanner.venues.request',side_effect=[rows,assets]) as rest:
+                result=asyncio.run(prepare('Gate','futures',archive))
+                self.assertEqual(rest.call_count,2)
+                return result
+        with patch.object(listings,'MANIFEST',path),patch('time.time',return_value=t/1000):
+            first=start(self.archive,data)
+            self.assertEqual(first.symbols,{'BTCUSDT'})
+            self.assertFalse(first.fresh('BTCUSDT',t))
+            archive=MarketArchive(self.archive.path,threading.RLock(),max_bytes=MARKET_LIMIT)
+            with patch.object(listings,'MANIFEST',path.with_name('absent.json')):
+                with self.assertRaises(listings.ListUnavailable):start(archive,[dict(contract,in_delisting=True)])
+                f=start(archive,data)
+            self.assertEqual(f.symbols,{'BTCUSDT'})
+            self.assertEqual(f.coverage['checkedAt'],NOW)
+            db=Path(archive.path).with_name('signals.sqlite3')
+            db.touch()
+            cfg=m.old.configuration(m.old.CONFIG)
+            cfg['paper'].update(main=dict(futures='V1',spot='S1'),experimental=[])
+            live=Live(ScreeningHistory(db,threading.RLock()),archive,cfg)
+            live.attach('futures',f,None)
+            status=live.dashboard('futures',t)['provider']
+            self.assertTrue(status['metadataCurrent'])
+            self.assertEqual(status['binance']['status'],'STALE')
+            self.assertEqual(status['binance']['ageMs'],t-NOW)
+            self.assertEqual(status['binance']['matched'],1)
+            self.assertEqual(status['total'],1)
+            self.assertFalse(status['readySymbols'])
+            self.assertEqual(live.dashboard('experimental',t)['binance']['futures'],status['binance'])
+            f.accept('BTC_USDT',None,('100',0,100),t,t)
+            self.assertFalse(f.fresh('BTCUSDT',t))
+            f.accept('BTC_USDT','1m',dict(t=(t-65000)//1000,o='100',h='100',l='100',c='100',
+                     v=10,a='100',w=True),None,t)
+            self.assertTrue(f.fresh('BTCUSDT',t))
+            self.assertFalse(f.fresh('BTCUSDT',t+10000))
+            with patch.object(f,'refresh_by',0):self.assertFalse(f.fresh('BTCUSDT',t))
+            fresh=dict(listing,checked=t,expires=t+listings.TTL,rows={'SOLUSDT':['Solana','0.01']})
+            f.primary_retry=0
+            with patch.object(listings,'official',return_value=fresh),patch('scanner.venue_feed.asyncio.sleep',return_value=None):
+                asyncio.run(f.check_metadata())
+            self.assertFalse(f.fresh('BTCUSDT',t))
+            self.assertEqual(listings.cached(archive,'futures'),fresh)
+            with self.assertRaises(listings.ListUnavailable):start(archive,data)
+            with archive.read_db() as con:
+                self.assertEqual(con.execute("SELECT count(*) FROM market_observations WHERE kind='binance-list:v1:futures'").fetchone()[0],1)
+
+    def test_stale_list_survives_market_pruning(self):
+        archive=MarketArchive(Path(self.archive.path).with_name('compact.sqlite3'),threading.RLock(),max_bytes=1000000)
+        for market in ('futures','spot'):listings.remember(archive,self.listing(market))
+        for i in range(70):
+            archive.put('live:Gate:spot:1m','BTC_USDT',[(NOW+i+1,{'p':'x'*10000})],NOW+i+2)
+        with patch.object(listings,'MANIFEST',Path(archive.path).with_suffix('.absent')), \
+             patch('time.time',return_value=(NOW+2*listings.TTL)/1000):
+            for market in ('futures','spot'):
+                self.assertEqual(listings.cached(archive,market),self.listing(market))
+        with archive.read_db() as db:
+            self.assertLess(db.execute("SELECT count(*) FROM market_observations WHERE kind LIKE 'live:%'").fetchone()[0],70)
 
     def test_primary_revalidation_respects_restriction_backoff(self):
         f=self.feed
@@ -554,7 +635,7 @@ class GateConflict(unittest.TestCase):
             self.assertFalse(asyncio.run(f.primary_available()))
         self.assertGreater(f.primary_retry,6*3600)
         f.primary_retry=0
-        with patch.object(listings,'official',return_value=self.listing()),patch(
+        with patch('time.time',return_value=NOW/1000),patch.object(listings,'official',return_value=self.listing()),patch(
              'scanner.venue_feed.asyncio.sleep',return_value=None):
             asyncio.run(f.check_metadata())
         self.assertFalse(f.metadata_current())

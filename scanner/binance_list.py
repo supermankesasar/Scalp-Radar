@@ -85,13 +85,16 @@ def official(market):
                 sourceSha256=source_hash,assetSha256=asset_hash,rows=rows)
 
 
-def valid(data,market,now):
+def valid(data,market,now,*,allow_stale=False):
+    """Only integrity-checked fallback lists can outlive the freshness window."""
     try:
         return (data['schema']==1 and data['source']==URL[market] and data['market']==market
-                and data['assets']==ASSETS and data['checked']<=now<data['expires']==data['checked']+TTL
+                and data['assets']==ASSETS and 0<data['checked']<=now
+                and data['expires']==data['checked']+TTL and (allow_stale or now<data['expires'])
                 and all(len(bytes.fromhex(data[k]))==32 for k in ('sourceSha256','assetSha256'))
                 and bool(data['rows']) and all(s.endswith('USDT') and s[:-4].isalnum() and s[:-4] not in EXCLUDED
-                and (isinstance(name,str) or (name is None and market=='futures')) and 0<float(tick)<math.inf
+                and ((isinstance(name,str) and name.strip()) or (name is None and market=='futures'))
+                and 0<float(tick)<math.inf
                 for s,(name,tick) in data['rows'].items()))
     except (KeyError,AttributeError,ValueError,TypeError,OverflowError):
         return False
@@ -103,26 +106,28 @@ def cached(archive,market):
     choices=[]
     if archive:
         with archive.read_db() as db:
-            row=db.execute("SELECT source_ts,payload FROM market_observations WHERE kind=? AND symbol='USDT' "
-                           "AND length(payload)<1048576",('binance-list:v1:'+market,)).fetchone()
+            row=db.execute("SELECT source_ts,CASE WHEN length(payload)<1048576 THEN payload END "
+                           "FROM market_observations WHERE kind=? AND symbol='USDT'",('binance-list:v1:'+market,)).fetchone()
         if row:
             try:
                 sha,data=json.loads(row[1])
-                if valid(data,market,now) and data['checked']==row[0] and fingerprint(data)==sha:
-                    choices.append(data)
-            except (TypeError,ValueError):
-                pass
+                if (not valid(data,market,now,allow_stale=True) or data['checked']!=row[0]
+                        or fingerprint(data)!=sha):raise ValueError()
+                choices.append(data)
+            except (TypeError,ValueError) as exc:
+                # An older manifest must not resurrect a pair removed by a newer snapshot.
+                raise ListUnavailable('Invalid Binance cache') from exc
     if MANIFEST.is_file():
         try:
             if MANIFEST.stat().st_size>1048576:raise ValueError()
             raw=MANIFEST.read_bytes()
             if digest(raw)!=MANIFEST.with_suffix('.sha256').read_text().strip():raise ValueError()
             data=json.loads(raw)[market]
-            if not valid(data,market,now):raise ValueError()
+            if not valid(data,market,now,allow_stale=True):raise ValueError()
             choices.append(data)
         except (OSError,ValueError,KeyError,TypeError) as exc:
-            if not choices:raise ListUnavailable('Invalid Binance manifest') from exc
-    if not choices:raise ListUnavailable('No current Binance list')
+            raise ListUnavailable('Invalid Binance manifest') from exc
+    if not choices:raise ListUnavailable('No verified Binance list')
     return max(choices,key=lambda d:d['checked'])
 
 

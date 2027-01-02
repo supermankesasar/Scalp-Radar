@@ -78,19 +78,12 @@ def warm_candidates(public,archive):
         return None
 
 
-def deadline(public,checked):
-    # Never renew the Binance source clock on a fallback venue refresh.
-    remaining=(public.coverage.get('expiresAt',checked+1000*META_TTL)-checked)/1000
-    return time.monotonic()+min(META_TTL,remaining)
-
-
 async def prepare(venue,market,archive):
     public=Public(venue,market)
     public.archive=archive
     def verify():
         pairs=public.universe()
-        checked=ms()
-        return pairs,checked,deadline(public,checked)
+        return pairs,ms(),time.monotonic()+META_TTL
     (pairs,checked,expiry),hint=await asyncio.gather(asyncio.to_thread(verify),asyncio.to_thread(warm_candidates,public,archive))
     if not pairs:raise listings.ListUnavailable('No verified Binance pairs')
     if (hint and list(pairs)==list(hint.native) and hint.public.ticks==public.ticks and
@@ -332,28 +325,36 @@ class Feed(StreamEngine):
                 if not missing:break
         return missing if observed else {}
 
+    def list_status(self,now):
+        if not self.coverage:return {}
+        age=now-self.coverage['checkedAt']
+        status='UNAVAILABLE' if age<0 else 'STALE' if now>=self.coverage['expiresAt'] else 'FRESH'
+        return dict(self.coverage,status=status,ageMs=age if age>=0 else None)
+
     def metadata_current(self):
-        return bool(self.checked and time.monotonic()<self.refresh_by and
-                    (not self.coverage or self.coverage['checkedAt']<=time.time()*1000<self.coverage['expiresAt']))
+        # Native venue metadata still expires in 16 minutes, regardless of list age.
+        if not self.checked or time.monotonic()>=self.refresh_by:return False
+        now=time.time()*1000
+        return not self.coverage or self.coverage['checkedAt']<=self.checked<=now<self.checked+META_TTL*1000
 
     async def primary_available(self):
         if self.primary_retry is None or time.monotonic()<self.primary_retry:return False
         try:
             primary=await asyncio.to_thread(listings.official,self.market)
-            await asyncio.to_thread(listings.remember,self.archive,primary)
+            if not listings.valid(primary,self.market,ms()):raise listings.ListUnavailable('Invalid primary list')
         except (ValueError,OSError,KeyError) as exc:
             delay=6*3600 if getattr(exc,'code',None) in (403,451) else 900
             self.primary_retry=time.monotonic()+delay
             return False
+        self.checked=0  # Stop the old generation before committing any delistings.
+        await asyncio.to_thread(listings.remember,self.archive,primary)
         return True
 
     async def check_metadata(self):
         delay=15*60
         while True:
             await asyncio.sleep(delay)
-            if await self.primary_available():
-                self.checked=0
-                return
+            if await self.primary_available():return
             ticks=self.public.ticks
             try:
                 current=await asyncio.to_thread(self.public.universe)
@@ -373,7 +374,7 @@ class Feed(StreamEngine):
                 return
             self.checked=ms()
             self.coverage=self.public.coverage
-            self.refresh_by=deadline(self.public,self.checked)
+            self.refresh_by=time.monotonic()+META_TTL
             await asyncio.to_thread(save_metadata,self.archive,self.public,current,self.checked)
             delay=15*60
 

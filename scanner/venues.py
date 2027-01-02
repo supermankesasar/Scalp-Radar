@@ -217,8 +217,8 @@ class Public:
                     continue
                 ticks[name]=str(tick)
                 pairs[s]=(name,mult)
-        if not listings.valid(listing,self.market,int(time.time()*1000)):
-            raise listings.ListUnavailable('Binance list expired')
+        if not listings.valid(listing,self.market,int(time.time()*1000),allow_stale=not primary):
+            raise listings.ListUnavailable('Invalid Binance list')
         listings.remember(self.archive,listing)
         self.coverage=dict(source=listing['source'],checkedAt=listing['checked'],expiresAt=listing['expires'],
                            assetSha256=listing['assetSha256'],

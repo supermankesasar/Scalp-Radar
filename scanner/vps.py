@@ -157,7 +157,7 @@ class Live(Paper):
                             reason=r.get('reason') or 'Candle belum lengkap'
                         if reason:reasons[reason]=reasons.get(reason,0)+1
                         else:count+=1
-        coverage=feed.coverage if feed else {}
+        coverage=feed.list_status(now) if feed else {}
         waiting=feed or str(self.errors.get(market)).startswith('WAIT')
         return dict(venue=feed.venue if feed else None,market=market,formula=self.main[market],
                     status='READY' if count else 'WAIT' if waiting else 'OFFLINE',
@@ -189,6 +189,7 @@ class Live(Paper):
         with self.guard:
             board = super().dashboard(preset,now)
             if preset=='experimental':
+                board['binance']={market:feed.list_status(now) for market,feed in self.streams.items()}
                 futures=self.streams.get('futures')
                 missing=futures.missing_profiles(now) if futures else {}
                 for item in board['boards']:
@@ -215,7 +216,7 @@ class Live(Paper):
             item = board['boards'][0]
             feed = self.streams.get(preset)
             status = self.status(preset,now)
-            board.update(provider=status,errors=status['error'],total=item['total'],successful=status['readySymbols'])
+            board.update(provider=status,errors=status['error'],total=status['total'],successful=status['readySymbols'])
             item['formula'] = dict(item['formula'],venue=status['venue'] or 'OFFLINE')
             item['history'] = [e for e in item['history'] if e['plan'].get('venue')==status['venue'] and e['plan'].get('native')]
             if not status['readySymbols']:

@@ -678,6 +678,19 @@ function marketBadges(data={},elapsed=0){
  }
 }
 window.addEventListener('offline',()=>{marketBadges();hotMovers()});
+function binanceListNote(parent,list,market=''){
+ if(!list?.canonical||!Number.isFinite(list.ageMs))return;
+ const mins=Math.floor(list.ageMs/60000);
+ const age=mins<1?'<1 menit':mins<60?mins+' menit':Math.floor(mins/60)+' jam';
+ const stamp=new Date(list.checkedAt).toLocaleString('id-ID',{timeZone:'Asia/Jakarta',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+ const line=el('span',market+'Daftar Binance · '+list.matched+'/'+list.canonical+' cocok · ','tiny');
+ line.style.display='block';
+ const status=el('strong',list.status);
+ if(list.status==='STALE')status.style.color='var(--yellow)';
+ line.append(status,' · '+stamp+' WIB · usia '+age);
+ parent.append(line);
+}
+
 function renderPaper(st){
  if(st.provider&&!renderPaper.admin){renderPaper.admin=true;loadAdmin()}
  state=st;scannerOnline=true;scanResponseAt=Date.now();
@@ -686,7 +699,7 @@ function renderPaper(st){
  marketBadges(st.navDeadlines,st.serverTime);
  $('showMoves').textContent='Gerak 5% · Kripto';
  $('move5Title').textContent='Gerak 5% · Kripto';
- $('scanCompact').textContent=st.errors?'Scanner terganggu · '+st.errors:exp?'Experimental · '+st.boards.length+' formula':b?(st.provider?.readySymbols??b.scored)+'/'+b.total+' siap · '+b.signals.length+' sinyal':'Tidak tersedia';
+ $('scanCompact').textContent=st.errors?'Scanner terganggu · '+st.errors:exp?'Experimental · '+st.boards.length+' formula':b?(st.provider?.readySymbols??b.scored)+'/'+(st.provider?.total??b.total)+' siap · '+b.signals.length+' sinyal':'Tidak tersedia';
  if(st.provider&&b?.rows){
   let missingCount=0,conflicts=0;
   for(const r of b.rows){
@@ -702,6 +715,7 @@ function renderPaper(st){
   if(expired)$('scanCompact').textContent+=' · '+expired+' quote usang';
   if(missingCount)$('scanCompact').textContent+=' · '+missingCount+' menunggu jumlah transaksi';
   if(conflicts)$('scanCompact').textContent+=' · '+conflicts+' konflik candle';
+  if(!spot)binanceListNote($('scanCompact'),st.provider.binance);
  }
  $('scanCompactTime').textContent=b?.at?tm(b.at)+' WIB':'';
  $('live').textContent=st.provider?[st.provider.venue,st.provider.status].filter(Boolean).join(' · '):b?.fresh?'Paper · online':'Menunggu feed';
@@ -709,6 +723,8 @@ function renderPaper(st){
  $('time').textContent=tm(st.serverTime);
  if(exp){
   const parent=$('paperBoards');parent.replaceChildren();
+  binanceListNote(parent,st.binance?.futures,'Futures · ');
+  binanceListNote(parent,st.binance?.spot,'Spot · ');
   if(!b)parent.append(el('p','Belum ada formula eksperimental aktif.','tiny'));
   for(const [title,group] of [['Formula Lama',st.boards.filter(i=>i.formula.code.startsWith('V'))],['Formula Baru',st.boards.filter(i=>['A','B','C','D'].includes(i.formula.code))],['Spot · sementara',st.boards.filter(i=>i.formula.market==='spot')]]){
    if(!group.length)continue;
@@ -719,6 +735,7 @@ function renderPaper(st){
  }else if(spot){
   const parent=$('paperSpot');parent.replaceChildren();
   parent.append(el('p',b.formula.venue+' Spot · 15m / 1h / 4h · sementara · '+st.spotStatus.online+' koneksi WS · '+(st.spotStatus.error||'BELI hanya saat close 1h terkonfirmasi'),'tiny'));
+  binanceListNote(parent,st.provider?.binance);
   paperBoard(parent,b,true);
   const renderAll=()=>{
    const list=$('paperSpotList'),term=$('paperSpotSearch').value.trim().toUpperCase();
