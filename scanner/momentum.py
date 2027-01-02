@@ -26,7 +26,9 @@ FACTORS = {
 def roi_policy(data):
     policy=data.get('paper',{}).get('roi')
     if policy is None:return None
-    if (not isinstance(policy,dict) or set(policy)!={'code','target','stop','defaultLeverage','overrides'}
+    fields={'code','target','stop','defaultLeverage','overrides'}
+    if (not isinstance(policy,dict) or set(policy) not in (fields,fields|{'targetMode'})
+            or policy.get('targetMode','fixed') not in ('fixed','minimum')
             or policy['code']!='V2' or policy['target']!=30 or policy['stop']!=20
             or type(policy['defaultLeverage']) is not int or not 1<=policy['defaultLeverage']<=150
             or not isinstance(policy['overrides'],dict)
@@ -81,10 +83,11 @@ def registry(data,venues=None):
             ref.update(source=preset['version'],scoring=preset['scoring'],original=data['evaluation'])
         if roi and code==roi['code']:
             # The prior decision gate/entry is immutable. A distinct revision isolates exit labels.
-            ref['risk']='roi-first-touch-v1'
+            minimum=roi.get('targetMode')=='minimum'
+            ref['risk']='roi-minimum-first-touch-v2' if minimum else 'roi-first-touch-v1'
             ref['roi']=roi
             ref['policy'].update(exit='initial margin ROI proxy; first touch; no outcome timeout',
-                                 target='ROI profile after legacy entry gate',
+                                 target='engine range ladder; minimum ROI gate' if minimum else 'ROI profile after legacy entry gate',
                                  risk='ROI profile after legacy entry gate')
         ref['id']=code+'-'+hashlib.sha256(json.dumps(ref,sort_keys=True).encode()).hexdigest()[:12]
         entries[code]=ref
@@ -347,15 +350,22 @@ def decide(f,g):
     if 'roi' in f:
         policy=f['roi']
         leverage=policy['overrides'].get(g.get('symbol'),policy['defaultLeverage'])
-        info=dict(leverage=leverage,targetROI=policy['target'],stopROI=policy['stop'],
-                  leverageBasis='SCENARIO',roiCost='GROSS_ONLY')
-        # Apply only after original V2 gate and structural veto; do not relax old selection.
+        minimum=policy.get('targetMode')=='minimum'
+        # The original engine selects price target; ROI is a floor, never a cap.
+        projected=tp*leverage if tp else None
+        info=dict(leverage=leverage,targetROI=projected if minimum else policy['target'],
+                  stopROI=policy['stop'],leverageBasis='SCENARIO',roiCost='GROSS_ONLY')
+        if minimum:info['minTargetROI']=policy['target']
         r.update(info)
-        if not reason:r.update(tp=policy['target']/leverage,sl=policy['stop']/leverage)
+        if minimum and not reason and (projected is None or projected+1e-9<policy['target']):
+            reason='Proyeksi ROI di bawah batas minimum'
+            r.update(state='PANTAU' if watch else 'WAIT',reason=reason,continuation=False)
+            for field in ('zone','tp','sl'):r.pop(field,None)
+        if not reason:r.update(tp=tp if minimum else policy['target']/leverage,sl=policy['stop']/leverage)
         if r.get('candidate'):
             r['candidate'].update(info)
             if r['candidate']['tp'] is not None:
-                r['candidate'].update(tp=policy['target']/leverage,sl=policy['stop']/leverage)
+                r['candidate'].update(tp=tp if minimum else policy['target']/leverage,sl=policy['stop']/leverage)
     return r
 
 def spot_features(frames):

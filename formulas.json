@@ -3,7 +3,7 @@
     "main": {"futures":"V2","spot":"S1"},
     "experimental": ["V1","V2","B","C","S1","S2"],
     "archived": ["A","D"],
-    "roi": {"code":"V2","target":30,"stop":20,"defaultLeverage":10,"overrides":{"BTCUSDT":150,"ETHUSDT":100}},
+    "roi": {"code":"V2","target":30,"targetMode":"minimum","stop":20,"defaultLeverage":10,"overrides":{"BTCUSDT":150,"ETHUSDT":100}},
     "until": "2027-01-02T10:00:00+07:00"
   },
   "active": "scalp-01-3h",

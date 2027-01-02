@@ -556,7 +556,13 @@ function paperCard(r,clickable=false,valid=false){
  line.append(el('strong',r.symbol.replace(/USDT$/,'')+' / USDT'),el('b',live?p.state:e?.state==='OPEN'?paperPhase(e):e?.invalidAt?'INVALID':r.state==='PANTAU'?'PANTAU':'WAIT',tone));
  card.append(line,el('span',[(p.score!=null?'Skor '+nm(p.score,1):'Belum ada skor'),p.dominant,p.bias,p.capacity!=null?'Range '+nm(p.capacity,2)+'% · '+p.horizon+'m':''].filter(Boolean).join('  ·  '),'tiny'));
  card.append(el('span',e?.invalidReason?tm(e.invalidAt)+' · '+e.invalidReason:p.reason));
- if(p.leverage)card.append(el('span','Skenario '+p.leverage+'x · TP ROI '+nm(p.targetROI,0)+'% · SL ROI −'+nm(p.stopROI,0)+'% · sebelum biaya','tiny'));
+ if(p.leverage){
+  const parts=['Skenario '+p.leverage+'x'];
+  if(Number.isFinite(p.targetROI))parts.push('Target ROI +'+nm(p.targetROI,1)+'%');
+  if(Number.isFinite(p.minTargetROI))parts.push('Minimum +'+nm(p.minTargetROI,0)+'%');
+  parts.push('SL ROI −'+nm(p.stopROI,0)+'%','sebelum biaya');
+  card.append(el('span',parts.join(' · '),'tiny'));
+ }
  if(Number.isFinite(p.relVolume5m)||Number.isFinite(p.volumeChange5mPct)){
   const vol=el('span',undefined,'tiny');
   vol.append(el('span','VOL 5m '+(Number.isFinite(p.relVolume5m)?nm(p.relVolume5m,2)+'x':'—')+' '),

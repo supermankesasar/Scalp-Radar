@@ -29,6 +29,17 @@ def open_ended(e):
 def waiting_continuation(e):
     return open_ended(e) and e.get('tp1') and not e.get('follow')
 
+def retire_fixed_checkpoint(e,formula,now):
+    if (waiting_continuation(e) and e['code']=='V2' and e['version']!=formula['id']
+            and formula.get('roi',{}).get('targetMode')=='minimum'
+            and e['plan'].get('targetROI')==30 and 'minTargetROI' not in e['plan']):
+        e.update(state='TP_FIRST',endedAt=now)
+        e['updates'].append(dict(at=now,label='TP1_RECORDED_RETIRED_REVISION',
+                                 reason='Versi entry lama diarsipkan; tidak membuat target lanjutan dari formula baru'))
+        return True
+    return False
+
+
 def mark_gap(e,at,reason):
     e['gapAt']=at
     e['gapReason']=reason
@@ -449,6 +460,7 @@ class Paper:
         for e in active.values():
             if e['market']==market:
                 self.recover(e,asof)
+                retire_fixed_checkpoint(e,self.formulas[e['code']],asof)
                 if e['code'] not in codes and self.formulas[e['code']]['id']==e['version']:
                     codes.append(e['code'])
         selected={k:[] for k in codes}

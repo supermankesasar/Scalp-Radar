@@ -200,10 +200,14 @@ class PaperTest(unittest.TestCase):
             self.assertEqual(len(v['slots']),6)
             self.assertEqual(sum(i['weight'] for i in v['slots']),100)
 
-    def test_v2_roi_preserves_legacy_gate_and_changes_exit_only(self):
+    def test_v2_roi_minimum_keeps_engine_projection_and_old_revision(self):
         old=copy.deepcopy(CONF);old['paper'].pop('roi',None)
         prior=m.registry(old)
         self.assertNotEqual(REG['V2']['id'],prior['V2']['id'])
+        fixed=copy.deepcopy(CONF);fixed['paper']['roi'].pop('targetMode')
+        fixed=m.registry(fixed)
+        self.assertEqual(fixed['V2']['id'],'V2-084414dd1358')
+        self.assertNotEqual(REG['V2']['id'],fixed['V2']['id'])
         for k in ('V1','A','B','C','D','S1','S2'):
             self.assertEqual(REG[k]['id'],prior[k]['id'])
         self.assertEqual(m.archived_codes(CONF),{'A','D'})
@@ -215,13 +219,37 @@ class PaperTest(unittest.TestCase):
                 original=m.decide(prior['V2'],g);new=m.decide(REG['V2'],g)
                 self.assertEqual((new['state'],new['zone'],new['score']),(original['state'],original['zone'],original['score']))
                 self.assertEqual(new['state'],'LONG')
-                self.assertEqual((new['leverage'],new['targetROI'],new['stopROI']),(l,30,20))
-                self.assertAlmostEqual(new['tp'],30/l)
+                self.assertEqual((new['leverage'],new['targetROI'],new['minTargetROI'],new['stopROI']),(l,5*l,30,20))
+                self.assertEqual(new['tp'],5)
                 self.assertAlmostEqual(new['sl'],20/l)
+                previous=m.decide(fixed['V2'],g)
+                self.assertAlmostEqual(previous['tp'],30/l)
+                self.assertEqual(previous['targetROI'],30)
                 self.assertEqual(new['leverageBasis'],'SCENARIO')
         with patch.object(m,'capacity',return_value=2),patch.object(m,'levels',return_value=(0,1.5,.2)):
             self.assertNotIn(m.decide(REG['V2'],g)['state'],f.SIGNALS)
+        low=copy.deepcopy(CONF);low['paper']['roi']['overrides']['TESTUSDT']=5
+        g['symbol']='TESTUSDT'
+        with patch.object(m,'capacity',return_value=6),patch.object(m,'levels',return_value=(5,1.5,.2)):
+            rejected=m.decide(m.registry(low)['V2'],g)
+            self.assertNotIn(rejected['state'],f.SIGNALS)
+            self.assertEqual(rejected['targetROI'],25)
+            self.assertNotIn('tp',rejected)
         self.assertNotIn('roi',prior['V2'])
+
+    def test_retired_fixed_v2_preserves_tp1_without_new_policy_continuation(self):
+        old=copy.deepcopy(CONF);old['paper']['roi'].pop('targetMode')
+        formula=m.registry(old)['V2']
+        row=dict(self.row,targetROI=30,leverage=10,stopROI=20,tp=3,sl=2)
+        e=f.episode(row,formula,T+8000,False);t=self.enter
+        f.settle(e,{t:(t+M+1,bar(t,100,101,99))},t+M+1)
+        self.assertFalse(f.retire_fixed_checkpoint(e,REG['V2'],t+M+1))
+        self.assertEqual(e['state'],'OPEN')
+        f.settle(e,{t+M:(t+2*M+1,bar(t+M,103,104,100))},t+2*M+1)
+        self.assertTrue(f.retire_fixed_checkpoint(e,REG['V2'],t+2*M+1))
+        self.assertEqual(e['state'],'TP_FIRST')
+        self.assertEqual(e['plan']['tp'],3)
+        self.assertEqual(e['tp1']['pct'],3)
 
     def test_volume_change_uses_native_adjacent_quote_volume(self):
         from scan_math import quote_volume_change
