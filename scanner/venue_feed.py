@@ -3,6 +3,8 @@ import asyncio
 from collections import deque
 import json
 import logging
+import random
+from email.utils import parsedate_to_datetime
 import math
 import sqlite3
 import time
@@ -17,6 +19,29 @@ from stream_engine import StreamEngine, TF, close_at, ms
 
 log = logging.getLogger(__name__)
 REQUIRED = {'futures':{'1m','5m','15m'},'spot':{'1m','15m','1h','4h'}}
+
+
+# All recovery workers and WS shards in this process share one exchange cooldown.
+_pause={}
+
+
+def status_code(exc):
+    return getattr(exc,'code',None) or getattr(getattr(exc,'response',None),'status_code',None)
+
+
+def throttle(venue,exc):
+    headers=getattr(exc,'headers',None) or getattr(getattr(exc,'response',None),'headers',{})
+    value=headers.get('Retry-After','')
+    try:seconds=int(value)
+    except (TypeError,ValueError):
+        try:seconds=parsedate_to_datetime(value).timestamp()-time.time()
+        except (TypeError,ValueError,OverflowError):seconds=60
+    _pause[venue]=max(_pause.get(venue,0),time.monotonic()+max(1,seconds))
+
+
+async def wait_rate(venue):
+    while (delay:=_pause.get(venue,0)-time.monotonic())>0:
+        await asyncio.sleep(min(300,delay))
 
 
 def same(a,b):
@@ -44,6 +69,7 @@ def save_metadata(archive,public,pairs,checked):
     if archive is None:return
     data=dict(venue=public.venue,market=public.market,source=public.root,checked_at=checked,
               ttl=META_TTL,status='active',ticks=public.ticks,pairs=pairs,binance=public.coverage)
+    data['digest']=listings.fingerprint(data)
     raw=json.dumps(data,separators=(',',':'),allow_nan=False)
     key=metadata_key(public)
     try:
@@ -64,12 +90,23 @@ def warm_candidates(public,archive):
                            'AND length(payload)<=1048576',(metadata_key(public),'USDT')).fetchone()
         if not row or not 0<=ms()-row[0]<META_TTL*1000:return None
         data=json.loads(row[1])
+        if data.pop('digest',None)!=listings.fingerprint(data):return None
         if (data['source']!=public.root or data['venue']!=public.venue or data['market']!=public.market
                 or data['checked_at']!=row[0] or data['ttl']!=META_TTL or data['status']!='active'):return None
         pairs={s:tuple(p) for s,p in data['pairs'].items()}
         if not pairs or any(len(p)!=2 or not isinstance(p[0],str) for p in pairs.values()):return None
         feed=Feed(public.venue,public.market,pairs,archive)
         feed.checked=0
+        coverage=data['binance']
+        if coverage and set(pairs)==set(data['ticks']) and public.venue=='Binance':
+            feed.hint=coverage
+        elif coverage and set(feed.reverse)==set(data['ticks']):
+            feed.hint=coverage
+        if feed.hint:
+            listing=listings.cached(archive,public.market)
+            if (coverage['sha256']!=listings.fingerprint(listing) or not pairs.keys()<=listing['rows'].keys()
+                    or coverage['matched']!=len(pairs)):return None
+            feed.hint_until=row[0]+META_TTL*1000
         feed.public.ticks=data['ticks']
         feed.restore(list(pairs)[:WARM_PREFIX])
         feed.warmed=min(len(pairs),WARM_PREFIX)
@@ -78,18 +115,29 @@ def warm_candidates(public,archive):
         return None
 
 
-async def prepare(venue,market,archive):
+async def prepare(venue,market,archive,warm_ws=False):
     public=Public(venue,market)
     public.archive=archive
     def verify():
         pairs=public.universe()
         return pairs,ms(),time.monotonic()+META_TTL
-    (pairs,checked,expiry),hint=await asyncio.gather(asyncio.to_thread(verify),asyncio.to_thread(warm_candidates,public,archive))
-    if not pairs:raise listings.ListUnavailable('No verified Binance pairs')
+    checking=asyncio.create_task(asyncio.to_thread(verify))
+    hint=await asyncio.to_thread(warm_candidates,public,archive)
+    if warm_ws and hint and hint.hint_until>ms() and not checking.done():
+        hint.connect_shards()  # subscriptions may warm, ingestion waits for the official result
+    try:
+        pairs,checked,expiry=await checking
+    except BaseException:
+        if hint:await hint.disconnect_shards()
+        raise
+    if not pairs:
+        if hint:await hint.disconnect_shards()
+        raise listings.ListUnavailable('No verified Binance pairs')
     if (hint and list(pairs)==list(hint.native) and hint.public.ticks==public.ticks and
             pairs=={s:(name,hint.mult[s]) for s,name in hint.native.items()}):
         feed=hint
     else:
+        if hint:await hint.disconnect_shards()
         feed=Feed(venue,market,pairs,archive)
     feed.public=public
     feed.coverage=public.coverage
@@ -120,6 +168,14 @@ class Feed(StreamEngine):
         self.warmed = 0
         self.evidence = {}
         self.generation = object()
+        self.hint=None
+        self.hint_until=0
+        self.ingest_ready=asyncio.Event()
+        self.shard_tasks=[]
+        self.shards={}
+        self.transport=deque(maxlen=512)
+        self.route_counts={}
+        self.restore_stats={}
         self.revision = {}
         self.derived = {}
         self.blocked = set()
@@ -140,17 +196,21 @@ class Feed(StreamEngine):
         now=ms()
         if symbols is None:symbols=list(self.native)[self.warmed:]
         validate=valid_kline if self.venue=='Binance' else valid_native
+        started=time.monotonic()
+        queries=loaded=0
         with self.archive.read_db() as db:
             for tf,n in self.frames.items():
                 step=TF[tf]
                 end=close_at(now,step)
-                for s in symbols:
-                    name=self.native[s]
-                    rows=db.execute(
-                        'SELECT source_ts,received_at,payload FROM market_observations '
-                        'WHERE kind=? AND symbol=? AND source_ts BETWEEN ? AND ? AND received_at<=?',
-                        (kind(self.venue,self.market,tf),name,end-(n-1)*step,end,now)).fetchall()
-                    for t,at,payload in rows:
+                for i in range(0,len(symbols),24):
+                    names=[self.native[s] for s in symbols[i:i+24]]
+                    placeholders=','.join('?' for _ in names)
+                    rows=db.execute('SELECT symbol,source_ts,received_at,payload FROM market_observations '
+                        f'WHERE kind=? AND symbol IN ({placeholders}) AND source_ts BETWEEN ? AND ? AND received_at<=?',
+                        (kind(self.venue,self.market,tf),*names,end-(n-1)*step,end,now))
+                    queries+=1
+                    for name,t,at,payload in rows:
+                        s=self.reverse[name]
                         saved=json.loads(payload)
                         if saved.get('multiplier')!=self.mult[s]:
                             self.incompatible.add((s,tf,t))
@@ -167,6 +227,8 @@ class Feed(StreamEngine):
                                 or at<=0 or saved['available']!=max(t+1,at) or saved['available']>now):
                             continue
                         self.remember(s,tf,row,saved,at)
+                        loaded+=1
+        self.restore_stats=dict(queries=queries,bars=loaded,ms=round((time.monotonic()-started)*1000))
 
     def stamp(self,s,frames,now):
         # Scoped to this feed generation. A replacement, gap or advancing TF invalidates it.
@@ -245,7 +307,7 @@ class Feed(StreamEngine):
         self.tickers.setdefault(s,{})['barConflict'] = issue
         return issue
 
-    def accept(self, name, tf, data, event, received, ws=True):
+    def accept(self, name, tf, data, event, received, ws=True, proof=None):
         s = self.reverse.get(name)
         if not s or (event is not None and not -2000 <= received-int(event) <= 10000):
             return
@@ -269,7 +331,7 @@ class Feed(StreamEngine):
         # A confirmed WS final can arrive just before the host boundary. Keep its
         # actual receipt and withhold availability until both clocks have closed.
         allowed = received+2000 if ws else received
-        row = candle(self.venue,self.market,tf,data,allowed,self.mult[s],ws)
+        row = candle(self.venue,self.market,tf,data,allowed,self.mult[s],ws,rollover=proof is not None)
         if not row:
             return
         end = row[6]
@@ -287,9 +349,13 @@ class Feed(StreamEngine):
                 self.closed += 1
             route = 'WS' if ws else 'REST'
             payload = dict(bar=row,route=route,event=event,available=available,multiplier=self.mult[s])
+            if proof:payload['proof']=proof
             if self.reconcile(s,tf,end,dict(payload,received=received)) or end in bars:
                 return
             self.remember(s,tf,row,payload,received)
+            route_key=tf+':'+('ROLLOVER' if proof else route)
+            self.route_counts[route_key]=self.route_counts.get(route_key,0)+1
+            self.transport.append((tf,route_key,end,event,received))
             if (s,tf,end) in self.evidence:
                 return
             self.pending.append((kind(self.venue,self.market,tf),name,end,received,
@@ -389,43 +455,100 @@ class Feed(StreamEngine):
                     self.evidence.pop(key,None)
                     self.conflict_status(s,now)
 
-    async def subscribe(self,stream,requests):
+    def connect_shards(self):
+        if self.shard_tasks:return
+        frames=sorted(self.frames,key=lambda tf:tf not in REQUIRED[self.market])
+        for part,(url,requests) in enumerate(self.public.sockets(list(self.reverse),frames)):
+            self.shard_tasks.append(asyncio.create_task(self.shard(part,url,requests)))
+
+    async def disconnect_shards(self):
+        for task in self.shard_tasks:task.cancel()
+        await asyncio.gather(*self.shard_tasks,return_exceptions=True)
+        self.shard_tasks.clear()
+
+    async def shard(self,part,url,requests):
+        stats=self.shards[part]=dict(restarts=0,packets=0,subscriptions=len(requests),lastPacket=0)
+        attempts=0
+        if part:await asyncio.sleep(part*.8)
+        while True:
+            before=stats['packets']
+            try:
+                await wait_rate(self.venue)
+                await self.socket(url,requests,stats)
+                raise ConnectionError('WS ended')
+            except listings.ListUnavailable:
+                raise
+            except Exception as exc:
+                code=status_code(exc)
+                if code in (403,451):raise
+                if code in (418,429):throttle(self.venue,exc)
+                attempts=1 if stats['packets']>before else min(attempts+1,6)
+                stats['restarts']+=1
+                stats['error']=type(exc).__name__
+                log.warning('SHARD_RETRY %s %s #%s %s %s',self.venue,self.market,part,type(exc).__name__,code)
+                await asyncio.sleep(random.uniform(.75,1.25)*2**(attempts-1))
+
+    def subscription_allowed(self):
+        return self.metadata_current() or (not self.ingest_ready.is_set() and ms()<self.hint_until)
+
+    async def subscribe(self,stream,requests,stats=None):
+        started=ms()
         for sub in requests:
-            if not self.metadata_current():raise listings.ListUnavailable('Metadata expired before subscription')
-            if self.venue=='Gate':
-                sub['time']=int(time.time())
+            if not self.subscription_allowed():raise listings.ListUnavailable('Metadata expired before subscription')
+            if self.venue=='Gate':sub['time']=int(time.time())
             await stream.send(json.dumps(sub))
             await asyncio.sleep(.11)
+        if stats is not None:stats['subscribeMs']=ms()-started
 
-    async def socket(self,url,requests,delay=0):
-        if delay:await asyncio.sleep(delay)
-        if not self.metadata_current():raise listings.ListUnavailable('Metadata expired before connection')
+    async def socket(self,url,requests,stats):
+        if not self.subscription_allowed():raise listings.ListUnavailable('Metadata expired before connection')
         async with websockets.connect(url,proxy=None,open_timeout=10,close_timeout=2,max_queue=64) as stream:
-            sender=asyncio.create_task(self.subscribe(stream,requests))
-            self.online += 1
+            sender=asyncio.create_task(self.subscribe(stream,requests,stats))
+            self.online+=1
+            partial={}  # never infer a rollover across a disconnect
             try:
+                await self.ingest_ready.wait()
                 while True:
                     if sender.done():sender.result()
-                    # A small Gate shard can be quiet between consecutive 1m closes.
-                    try:
-                        raw = await asyncio.wait_for(stream.recv(),75 if self.venue=='Gate' else 35)
-                    except TimeoutError:
-                        log.warning('WS_IDLE %s %s subscriptions=%s',self.venue,self.market,len(requests))
-                        raise
-                    received = ms()
-                    if raw == 'pong':
-                        continue
+                    raw=await asyncio.wait_for(stream.recv(),75 if self.venue=='Gate' else 35)
+                    received=ms()
+                    if raw=='pong':continue
+                    if not self.metadata_current():raise listings.ListUnavailable('Metadata expired')
+                    stats.update(lastPacket=received,packets=stats['packets']+1,error=None)
                     for args in self.public.messages(json.loads(raw)):
-                        # Do not replace an eligible ticker with a future-dated one.
-                        lead = (args[3] or 0)-received
-                        if args[1] is None and 0 < lead <= 2000:
+                        lead=(args[3] or 0)-received
+                        if args[1] is None and 0<lead<=2000:
                             asyncio.get_running_loop().call_later(lead/1000,self.accept,*args,received)
-                        else:
-                            self.accept(*args,received)
+                        elif self.venue=='Gate' and args[1]:
+                            self.gate_update(partial,*args,received)
+                        else:self.accept(*args,received)
             finally:
-                self.online -= 1
+                self.online-=1
                 sender.cancel()
                 await asyncio.gather(sender,return_exceptions=True)
+
+    def gate_update(self,partial,name,tf,raw,event,received):
+        # Gate documents w=true as optional. Only a validated next native bucket
+        # on this socket can confirm a missing flag. Explicit w=false stays open.
+        if name not in self.reverse or tf not in self.frames or not event or not -2000<=received-event<=10000:return
+        start=int(raw['t'])*1000
+        if start%TF[tf] or event<start or start>received+2000:return
+        if raw.get('w',True) not in (True,False):return
+        if not all(k in raw for k in 'ohlcva') or not float(raw['c'])>0:return
+        key=name,tf
+        prev=partial.get(key)
+        if prev and (start<prev[0] or event<prev[2]):return
+        if prev and start>prev[0]:
+            partial.pop(key)
+            if start==prev[0]+TF[tf] and 0<start-prev[2]<=10000 and start<=received:
+                self.accept(name,tf,prev[1],event,received,proof=dict(
+                    method='ROLLOVER',updateEvent=prev[2],updateReceived=prev[3],nextOpen=start))
+        if raw.get('w') is True:
+            partial.pop(key,None)
+            self.accept(name,tf,raw,event,received)
+        elif 'w' not in raw and start<=event<start+TF[tf]:
+            partial[key]=(start,raw,event,received)
+        else:partial.pop(key,None)
 
     async def backfill(self,part=0,workers=1):
         # Seed once. A particular missing close is retried at most twice.
@@ -434,8 +557,10 @@ class Feed(StreamEngine):
         symbols=list(self.native.items())[part::workers]
         if part:await asyncio.sleep(part*.1)
         while True:
-            for s,name in symbols:
-                for tf,n in self.frames.items():
+            for primary in (True,False):
+                jobs=((s,name,tf,n) for s,name in symbols for tf,n in self.frames.items()
+                      if (tf in REQUIRED[self.market])==primary)
+                for s,name,tf,n in jobs:
                     now = ms()
                     bars = self.bars.get((s,tf),{})
                     end = close_at(now,TF[tf])
@@ -459,28 +584,46 @@ class Feed(StreamEngine):
                     tried[k] = end, attempts+1 if end == prev or conflict else 1
                     requested = ms()
                     try:
+                        await wait_rate(self.venue)
                         needed=1+(end-missing)//TF[tf]
                         data = await asyncio.to_thread(self.public.history,name,tf,needed)
-                    except (TimeoutError,URLError) as exc:
-                        if not isinstance(getattr(exc,'reason',exc),TimeoutError):
-                            raise  # HTTP restrictions and rate limits still reach the supervisor.
-                        log.warning('REST_TIMEOUT %s %s %s %s close=%s',self.venue,self.market,name,tf,end)
+                    except (OSError,URLError,ValueError,KeyError) as exc:
+                        code=status_code(exc)
+                        if code in (403,451):raise
+                        if code in (418,429):throttle(self.venue,exc)
+                        label='REST_TIMEOUT' if isinstance(getattr(exc,'reason',exc),TimeoutError) else 'REST_RETRY'
+                        log.warning('%s %s %s %s %s close=%s http=%s',label,self.venue,self.market,name,tf,end,code)
+                        if code:await asyncio.sleep(.35)
                         continue
                     received = ms()
-                    for raw in data:
-                        # A request straddling the close may contain an incomplete Gate futures bar.
-                        if self.venue=='Gate' and self.market=='futures' and int(raw['t'])*1000+TF[tf]>requested:
-                            continue
-                        self.accept(name,tf,raw,None,received,False)
+                    try:
+                        for raw in data:
+                            # A request straddling a close may contain an incomplete Gate futures bar.
+                            if self.venue=='Gate' and self.market=='futures' and int(raw['t'])*1000+TF[tf]>requested:
+                                continue
+                            self.accept(name,tf,raw,None,received,False)
+                    except (TypeError,ValueError,KeyError,IndexError):
+                        log.warning('REST_INVALID %s %s %s %s',self.venue,self.market,name,tf)
                     self.recovered += 1
                     await asyncio.sleep(.35 if workers>1 else .16)
             await asyncio.sleep(20)
 
+    def check_transport(self,now):
+        # Liveness depends on actual updates, never on admissions or scoring.
+        bar_limit = 135000 if self.venue=='Gate' and self.last_bar else 100000
+        if now-(self.last_quote or self.started)>45000 or now-(self.last_bar or self.started)>bar_limit:
+            raise TimeoutError('No live quotes or closed bars')
+
     async def run(self):
-        await asyncio.to_thread(self.restore)
-        if not self.metadata_current():return
-        sockets=self.public.sockets(list(self.reverse),self.frames)
-        tasks=[asyncio.create_task(self.socket(*args,i*.8)) for i,args in enumerate(sockets)]
+        self.connect_shards()
+        try:
+            await asyncio.to_thread(self.restore)
+            if not self.metadata_current():raise listings.ListUnavailable('Expired during restore')
+        except BaseException:
+            await self.disconnect_shards()
+            raise
+        self.ingest_ready.set()
+        tasks=list(self.shard_tasks)
         metadata=asyncio.create_task(self.check_metadata())
         workers=min(len(self.symbols),3)
         tasks.extend(asyncio.create_task(self.backfill(i,workers)) for i in range(workers))
@@ -498,13 +641,7 @@ class Feed(StreamEngine):
                     await asyncio.to_thread(self.archive._write_rows,rows)
                 now = ms()
                 self.trim_conflicts(now)
-                # Gate may omit a final flag. Allow the next close while quotes continue.
-                # fresh() still requires the exact current 1m close for each decision.
-                bar_limit = 135000 if self.venue=='Gate' and self.last_bar else 100000
-                if now-(self.last_quote or self.started)>45000 or now-(self.last_bar or self.started)>bar_limit:
-                    raise TimeoutError('No live quotes or closed bars')
-                if now-(self.evaluated or self.started)>360000:
-                    raise TimeoutError('No complete decisions')
+                self.check_transport(now)
 
         finally:
             for task in tasks:
@@ -522,7 +659,7 @@ async def supervise(market, archive, attach):
                 continue
             feed = None
             try:
-                feed=await prepare(venue,market,archive)
+                feed=await prepare(venue,market,archive,warm_ws=True)
                 if venue!='Binance' and names[0]=='Binance':
                     feed.primary_retry=blocked.get('Binance',0)
                 attach(market,feed,None)
@@ -532,7 +669,8 @@ async def supervise(market, archive, attach):
                 attach(market,None,'Refreshing metadata')
                 break
             except Exception as exc:
-                code = exc.code if isinstance(exc,HTTPError) else getattr(getattr(exc,'response',None),'status_code',None)
+                code=status_code(exc)
+                if feed:feed.checked=0
                 if feed and isinstance(exc,TimeoutError):
                     log.warning('FEED_TIMEOUT %s %s lastQuote=%s lastClosed=%s lastDecision=%s reason=%s',
                                 venue,market,feed.last_quote,feed.last_bar,feed.evaluated,exc)
@@ -540,7 +678,7 @@ async def supervise(market, archive, attach):
                     blocked['Binance']=feed.primary_retry
                 error=f'WAIT · {exc}' if isinstance(exc,listings.ListUnavailable) else f'{venue} {type(exc).__name__} {code or ""}'
                 attach(market,None,error)
-                if feed and feed.evaluated and ms()-feed.started>300000:
+                if feed and feed.last_bar and ms()-feed.started>300000:
                     failures[venue] = 0
                 count = failures[venue] = failures.get(venue,0)+1
                 delay = 6*3600 if code in (403,451) else 600 if code in (418,429) else min(900,30*2**min(count,5))

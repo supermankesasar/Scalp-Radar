@@ -1,11 +1,14 @@
 """Public, venue-local USDT instruments. No private endpoints or cross-market bars."""
 from collections import Counter
+import gzip
+import logging
+import threading
 import json
 import math
 import os
 import time
 from urllib.parse import urlencode
-from urllib.request import build_opener, ProxyHandler
+from urllib.request import build_opener, ProxyHandler, Request
 
 from candle_recovery import valid_kline
 from scanner import binance_list as listings
@@ -27,10 +30,32 @@ def order():
     return result
 
 
+log=logging.getLogger(__name__)
+_currency_lock=threading.Lock()
+_currency_snapshot=None
+
+
+def gate_currencies():
+    """One concurrent metadata fetch for both markets. Never cache a failure."""
+    global _currency_snapshot
+    with _currency_lock:
+        if _currency_snapshot:
+            source,at,items=_currency_snapshot
+            if source is request and 0<=time.monotonic()-at<5:return items
+        items=request(Public('Gate','spot').root,'/currencies')
+        _currency_snapshot=(request,time.monotonic(),items)
+        return items
+
+
 def request(base, path, **params):
     url = base + path + ('?' + urlencode(params) if params else '')
-    with build_opener(ProxyHandler({})).open(url, timeout=8) as resp:
-        data = json.load(resp)
+    start=time.monotonic()
+    with build_opener(ProxyHandler({})).open(Request(url,headers={'Accept-Encoding':'gzip'}),timeout=8) as resp:
+        raw=resp.read()
+        compressed=resp.headers.get('Content-Encoding','').lower()=='gzip'
+        data=json.loads(gzip.decompress(raw) if compressed else raw)
+        if path not in ('/klines','/market/candles','/candlesticks'):
+            log.info('METADATA %s bytes=%d gzip=%s ms=%d',path,len(raw),compressed,1000*(time.monotonic()-start))
     if isinstance(data, dict) and 'code' in data:
         if str(data['code']) != '0':
             raise ValueError('Exchange rejected request')
@@ -98,7 +123,7 @@ def valid_native(row, step):
         return False
 
 
-def candle(venue, market, tf, raw, received, multiplier=None, ws=False):
+def candle(venue, market, tf, raw, received, multiplier=None, ws=False, *, rollover=False):
     step = TF[tf]
     spot = market == 'spot'
     if venue == 'Binance':
@@ -114,7 +139,7 @@ def candle(venue, market, tf, raw, received, multiplier=None, ws=False):
         prices = raw[1:5]
         base, quote = raw[5 if spot else 6], raw[7]
     elif ws or not spot:
-        if ws and raw.get('w') is not True:
+        if ws and raw.get('w') is not True and not (rollover and 'w' not in raw):
             return
         t = int(raw['t'])*1000
         prices = [raw[k] for k in 'ohlc']
@@ -181,7 +206,7 @@ class Public:
         if not primary:
             if self.venue=='Gate':
                 data=request(self.root,'/currency_pairs' if self.spot else '/contracts')
-                assets=request(Public('Gate','spot').root,'/currencies')
+                assets=gate_currencies()
                 identities=gate_names(assets)
                 key='id' if self.spot else 'name'
             else:
@@ -263,7 +288,7 @@ class Public:
             url = 'wss://api.gateio.ws/ws/v4/' if self.spot else 'wss://fx-ws.gateio.ws/v4/ws/usdt'
             for i in range(0,len(names),40):
                 part = names[i:i+40]
-                topics = [('tickers',part)]+[('candlesticks',[t,s]) for s in part for t in frames]
+                topics = [('tickers',part)]+[('candlesticks',[t,s]) for t in frames for s in part]
                 yield url,[dict(time=int(time.time()),channel=self.market+'.'+k,event='subscribe',payload=p) for k,p in topics]
 
     def messages(self, msg):
