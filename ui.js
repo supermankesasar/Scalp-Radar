@@ -651,7 +651,7 @@ function boardTag(f){
  return el('span',(f.venue||'Venue tidak diketahui')+' · '+(f.market==='spot'?'Spot':'Futures')+' · '+f.code,'asset-tag venue');
 }
 function boardSignal(b,r,now=serverNow()){
- if(!b?.fresh||b.closed||r.incomplete||!scanConnected(now))return;
+ if(!b?.fresh||b.closed||r.incomplete||r.stale||!scanConnected(now))return;
  return b.signals.find(s=>s.symbol===r.symbol&&s.observedAt===r.observedAt&&s.episode?.id===r.episode?.id&&
   !s.incomplete&&!s.episode?.invalidAt&&s.validUntil>now&&s.zone?.length===2&&isQuoteFresh(s,now)&&now-s.quoteAt<10000&&
   (b.formula.market==='spot'?s.state==='BELI':['LONG','SHORT'].includes(s.state)));
@@ -687,7 +687,7 @@ function paperCard(r,clickable=false,valid=false,board=null){
  line.append(el('strong',r.symbol.replace(/USDT$/,'')+' / USDT'),el('b',live?p.state:e?.state==='OPEN'?paperPhase(e):e?.invalidAt?'INVALID':r.state==='PANTAU'?'PANTAU':'WAIT',tone));
  card.append(line,el('span',[(p.score!=null?'Skor '+nm(p.score,1):'Belum ada skor'),p.dominant,p.bias,p.capacity!=null?'Range '+nm(p.capacity,2)+'% · '+p.horizon+'m':''].filter(Boolean).join('  ·  '),'tiny'));
  card.append(el('span',e?.invalidReason?tm(e.invalidAt)+' · '+e.invalidReason:p.reason));
- const roi=paperRoiText(p);if(roi)card.append(el('span',roi,'tiny'));
+ const roi=r.stale?'':paperRoiText(p);if(roi)card.append(el('span',roi,'tiny'));
  if(Number.isFinite(p.relVolume5m)||Number.isFinite(p.volumeChange5mPct)){
   const vol=el('span',undefined,'tiny');
   vol.append(el('span','VOL 5m '+(Number.isFinite(p.relVolume5m)?nm(p.relVolume5m,2)+'x':'—')+' '),
@@ -805,7 +805,7 @@ function paperInspector(row,f=state.boards[0].formula,valid=row?.journeys?.some(
  if(row.points?.length){
   score.append(el('p',f.slots.map((v,i)=>v.id+' '+nm(row.points[i],1)+'/'+v.weight).join('  ·  '),'tiny'));
  }
- if(row.zones)node.append(el('p',['support','resistance'].map(s=>s.toUpperCase()+' '+(row.zones[s].map(z=>px(z.price)).join(', ')||'belum terkonfirmasi')).join('  ·  '),'tiny'));
+ if(row.zones&&!row.stale)node.append(el('p',['support','resistance'].map(s=>s.toUpperCase()+' '+(row.zones[s].map(z=>px(z.price)).join(', ')||'belum terkonfirmasi')).join('  ·  '),'tiny'));
 }
 async function loadAdmin(){
  const box=$('vpsAdmin');
@@ -1574,7 +1574,7 @@ function openBoardDetail(board,row){
  const context={formula,row,native:p.native};
  if(row.episode&&(formula.id!==f.id||formula.venue!==f.venue))context.record=episodeRecord(board,row.episode);
  openDetail(row.symbol,null,context);
- if(!board.closed&&!row.episode&&row.reference&&!row.zones){
+ if(!board.closed&&!row.stale&&!row.episode&&row.reference&&!row.zones){
   fetch('/api/paper/inspect?'+new URLSearchParams({code:f.code,symbol:row.symbol}),{cache:'no-store'})
    .then(r=>r.json()).then(x=>{
     if(inspection?.context!==context||x.symbol!==row.symbol||x.code!==f.code||x.observedAt!==row.observedAt||
@@ -1625,10 +1625,12 @@ function renderContext(c){
  const episode=c.row.episode&&board?.tracking.find(e=>e.id===c.row.episode.id);
  const current=episode?{...episode.plan,episode}:c.row.episode?null:
   (board?.rows||board?.preview||board?.watch||[]).find(r=>r.symbol===symbol&&(!c.native||r.native===c.native));
- const row=current||c.row;
+ const raw=current||c.row;
+ // A retained raw decision is only a snapshot; archived/open episodes keep their recorded plan.
+ const row=!raw.episode&&(!board?.fresh||!scanConnected()||!current)?{...raw,stale:true}:raw;
  const valid=!!boardSignal(board,row);
- paperInspector(c.zones&&row.observedAt===c.row.observedAt?{...row,zones:c.zones}:row,f,valid);
- node.prepend(el('p',[f.name,f.id,(!board?.fresh||!scanConnected()||!current)&&!valid?'Snapshot terakhir':null].filter(Boolean).join(' · '),'tiny'));
+ paperInspector(!row.stale&&c.zones&&row.observedAt===c.row.observedAt?{...row,zones:c.zones}:row,f,valid);
+ node.prepend(el('p',[f.name,f.id,(row.stale||!board?.fresh||!scanConnected()||!current)&&!valid?'Snapshot terakhir':null].filter(Boolean).join(' · '),'tiny'));
 }
 function snapshotQuery(symbol,c){
  const f=c.formula;

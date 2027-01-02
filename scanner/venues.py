@@ -124,7 +124,7 @@ def valid_native(row, step):
 
 
 def gate_ws_bar(raw,spot,step,multiplier):
-    """Validate the native payload independently of the finality proof."""
+    """Validate the native WS payload after finality has been established."""
     try:
         t=int(raw['t'])*1000
         base=raw['a'] if spot else float(raw['v'])*multiplier
@@ -135,7 +135,7 @@ def gate_ws_bar(raw,spot,step,multiplier):
         return None
 
 
-def candle(venue, market, tf, raw, received, multiplier=None, ws=False, *, rollover=False):
+def candle(venue, market, tf, raw, received, multiplier=None, ws=False):
     step = TF[tf]
     spot = market == 'spot'
     if venue == 'Binance':
@@ -151,7 +151,7 @@ def candle(venue, market, tf, raw, received, multiplier=None, ws=False, *, rollo
         prices = raw[1:5]
         base, quote = raw[5 if spot else 6], raw[7]
     elif ws:
-        if raw.get('w') is not True and not (rollover and 'w' not in raw):return
+        if raw.get('w') is not True:return
         row=gate_ws_bar(raw,spot,step,multiplier)
         return row if row and row[6]<received else None
     elif not spot:

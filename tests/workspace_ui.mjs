@@ -233,3 +233,28 @@ assert.equal(run('state.rows[0].journeys[0].setupActive'),false);
 assert.ok(retained);
 assert.match(nodes.scanCompact.textContent,/0 sinyal aktif/);
 console.log('OK: offline retains observed scores, closes admission and keeps inspector');
+
+// Old raw decision retained during offline state is historical, not an actionable setup.
+sandbox.Date=Date;
+Node.prototype.prepend=function(...items){this.children.unshift(...items)};
+run(js.slice(js.indexOf('function paperPhase('),js.indexOf('function boardTag('))+
+ js.slice(js.indexOf('function paperCard('),js.indexOf('function paperSection('))+
+ js.slice(js.indexOf('function paperInspector('),js.indexOf('async function loadAdmin(')));
+sandbox.retainedRaw={...fut,formula:{...fut.formula,slots:[{id:'RSI',weight:20}]},
+ row:{symbol,venue,native,code:'C',state:'LONG',score:77,points:[12],observedAt:start,
+ quoteAt:start,livePrice:100,reference:100,zone:[99,101],tp:3,sl:1.5,leverage:10,targetROI:30,stopROI:20,
+ zones:{support:[{price:98}],resistance:[{price:103}]},reason:'fixture'}};
+run(`scannerOnline=false;state={boards:[{formula:retainedRaw.formula,fresh:false,signals:[],rows:[retainedRaw.row]}]};
+ inspection={symbol:"BTCUSDT",context:retainedRaw};renderContext(retainedRaw)`);
+const flatten=n=>[n.textContent,...n.children.flatMap(flatten)].join(' ');
+const staleText=flatten(nodes.paperDetail);
+assert.match(staleText,/Snapshot terakhir/);
+assert.match(staleText,/Skor 77/);
+assert.doesNotMatch(staleText,/TP ROI|SL ROI|SUPPORT|RESISTANCE|Zona/);
+assert.equal(run('retainedRaw.row.stale'),undefined);
+// Historical episode retains its exact original TP/SL as evaluation, not fresh entry.
+sandbox.retainedEpisode={...sandbox.retainedRaw,row:{...sandbox.retainedRaw.row,episode:{id:'historical',state:'OPEN',outcomePolicy:'first-touch-v1',decision:start-1000,entry:100,tpPrice:103,slPrice:98.5,plan:sandbox.retainedRaw.row}}};
+run(`state.boards[0].tracking=[retainedEpisode.row.episode];inspection={symbol:"BTCUSDT",context:retainedEpisode};renderContext(retainedEpisode)`);
+const historicText=flatten(nodes.paperDetail);
+assert.match(historicText,/TP awal 103.*SL awal 98/);
+console.log('OK: retained raw read-only snapshot suppresses S/R and ROI; episode TP/SL retained');

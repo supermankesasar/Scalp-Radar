@@ -39,21 +39,18 @@ class Pipeline(unittest.TestCase):
         self.assertIsNone(read(b,T+60000))
         self.assertEqual(cache.stats['1m']['hit'],1)
 
-    def test_gate_missing_flag_needs_same_socket_next_bucket(self):
+    def test_gate_missing_flag_needs_explicit_final(self):
         f=feed()
         raw=dict(t=(T-60000)//1000,o='99',c='100',l='97',h='101',v=10,a='999')
-        partial={}
-        def update(store,row,at):
-            f.gate_update(store,NAME,'1m',row,at,at+1)
-        update(partial,raw,T-100)
-        new=dict(raw,t=T//1000,w=False)
-        update({},new,T+1000)
+        f.gate_update(NAME,'1m',raw,T-100,T-99)
+        f.gate_update(NAME,'1m',dict(raw,t=T//1000,w=False),T+1000,T+1001)
         self.assertFalse(f.live)
-        update(partial,new,T+1100)
+        self.assertFalse(f.bars)
+        self.assertFalse(f.route_counts)
+        self.assertFalse(f.pending)
+        f.gate_update(NAME,'1m',dict(raw,w=True),T+1100,T+1101)
         self.assertEqual(f.live[S],T-1)
-        self.assertEqual(f.route_counts,{'1m:ROLLOVER':1})
-        self.assertIn('updateReceived',f.pending[0][-1])
-        update(partial,dict(new,t=T//1000+60),T+62000)
+        self.assertEqual(f.route_counts,{'1m:WS':1})
         self.assertEqual(f.closed,1)
 
     def test_one_of_five_reconnects_others_keep_running(self):
@@ -228,9 +225,8 @@ class Pipeline(unittest.TestCase):
     def test_rollover_invalid_next_bucket_and_spot_conflict_fail_closed(self):
         f=feed('spot')
         raw=dict(t=(T-60000)//1000,o=99,c=100,l=97,h=101,v=999,a=10)
-        partial={}
-        f.gate_update(partial,NAME,'1m',raw,T-5,T-1)
-        f.gate_update(partial,NAME,'1m',dict(raw,t=T//1000,h=2),T+100,T+120)
+        f.gate_update(NAME,'1m',raw,T-5,T-1)
+        f.gate_update(NAME,'1m',dict(raw,t=T//1000,h=2),T+100,T+120)
         self.assertFalse(f.live)
         f.accept(NAME,None,(100,0,10),T+100,T+110)
         f.hourly[S]=T-1,T+100

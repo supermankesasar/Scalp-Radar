@@ -302,17 +302,49 @@ class Live(Paper):
                     sha=ROOT.name if re.fullmatch('[a-f0-9]{40}',ROOT.name) else 'local',
                     uptime=int(time.monotonic()-STARTED),at=now)
 
+    @staticmethod
+    def read_only_row(r,feed,f,now,reason=None):
+        """Keep the observed score, never an actionable plan, during quote/transport gaps."""
+        s=r['symbol']
+        native=feed.native.get(s) if feed else None
+        if not native or (r.get('venue'),r.get('native'),r.get('market'),r.get('code'))!=(feed.venue,native,f['market'],f['code']):
+            return dict(symbol=s,code=f['code'],state='WAIT',stale=True,reason='Identitas sumber tidak tersedia')
+        with feed.lock:
+            wait=feed.wait_reason(s,now)
+        why=reason or wait or 'Menunggu data segar'
+        if wait=='Konflik candle' or why=='Konflik candle' or r.get('incomplete') or r.get('score') is None:
+            # Disputed or incomplete inputs must not be shown as verified scores.
+            return dict(symbol=s,code=f['code'],market=f['market'],venue=feed.venue,native=native,
+                        observedAt=r.get('observedAt'),state='WAIT',stale=True,incomplete=True,
+                        reason=wait if wait=='Konflik candle' else (r.get('reason') if r.get('incomplete') else why))
+        row=dict(r,state='WAIT',stale=True,reason=why,admitted=False,livePrice=None)
+        for field in ('zone','zones','tp','sl','episode','candidate','validUntil','leverage',
+                      'targetROI','minTargetROI','stopROI','leverageBasis','roiCost','continuation','structure'):
+            row.pop(field,None)
+        return row
+
     def inspect(self,code,s):
-        market=self.formulas[code]['market']
-        feed=self.streams.get(market)
-        now=ms()
-        if (not feed or self.errors.get(market) or not feed.fresh(s,now)
-                or not now//60000*60000<=self.views.get(code,{}).get('decision',0)<=now):
-            return {'status':'UNAVAILABLE'}
         view=self.reader()
-        if feed is not view.streams.get(market):return {'status':'UNAVAILABLE'}
-        result=super(Live,view).inspect(code,s)
-        if not self.current(view,market) or not feed.fresh(s,ms()):return {'status':'UNAVAILABLE'}
+        f=view.formulas[code]; market=f['market']; feed=view.streams.get(market)
+        now=ms(); snap=view.views.get(code,{})
+        row=next((r for r in snap.get('rows',[]) if r['symbol']==s),None)
+        if not feed or not feed.metadata_current() or row is None or row.get('observedAt',0)>now:
+            return {'status':'UNAVAILABLE'}
+        if (row.get('venue'),row.get('native'),row.get('market'),row.get('code'))!=(feed.venue,feed.native.get(s),market,code):
+            return {'status':'UNAVAILABLE'}
+        missing=feed.missing_profiles(now).get(code)
+        if missing:return dict(status='NO_PROFILE',reason=missing)
+        if (view.errors.get(market) or not feed.fresh(s,now)
+                or not now//60000*60000<=snap.get('decision',0)<=now or row.get('incomplete')):
+            result=self.read_only_row(row,feed,f,now,view.errors.get(market))
+        else:
+            result=super(Live,view).inspect(code,s)
+        with self.guard:
+            if feed is not self.streams.get(market) or not feed.metadata_current() or self.formulas[code]['id']!=f['id']:
+                return {'status':'UNAVAILABLE'}
+        current=ms()
+        if not feed.fresh(s,current) or not current//60000*60000<=snap.get('decision',0)<=current:
+            return self.read_only_row(result,feed,f,current) if 'symbol' in result else result
         return result
 
     def dashboard(self,preset,now):
@@ -351,9 +383,7 @@ class Live(Paper):
                 item['scored']=len(eligible)
                 if market=='spot':
                     item['rows']=[r if r['symbol'] in eligible else
-                        dict(symbol=r['symbol'],code=f['code'],state='WAIT',reason=item.get('reason') or
-                             (r.get('reason') if r.get('incomplete') else None) or 'Menunggu data segar')
-                        for r in rows]
+                        self.read_only_row(r,feed,f,now,item.get('reason') or self.errors.get(market)) for r in rows]
                 for key in ('signals','watch','tracking'):
                     item[key]=[r for r in item[key] if (key=='tracking' and open_ended(r) and r['state']=='OPEN') or r['symbol'] in eligible]
             return board
@@ -376,9 +406,7 @@ class Live(Paper):
                 fresh=status['metadataCurrent'] and 0<=now-stamp<10000 and 0<ticker.get('quoteReceived',0)<=now
                 row = dict(r,livePrice=price if fresh else None,quoteAt=stamp,**ticker)
                 if reason or not fresh or not item['fresh']:
-                    row.update(state='WAIT',reason=reason or (r.get('reason') if r['state']=='WAIT' else None) or 'Menunggu data segar')
-                    for key in ('zone','tp','sl','episode'):
-                        row.pop(key,None)
+                    row=self.read_only_row(row,feed,item['formula'],now,reason or (r.get('reason') if r['state']=='WAIT' else None))
                 return row
             item['rows'] = [live(r) for r in item['rows']]
             item['tracking']=[e for e in item['tracking'] if (open_ended(e) and e['state']=='OPEN') or (item['fresh'] and feed.fresh(e['symbol'],now))]

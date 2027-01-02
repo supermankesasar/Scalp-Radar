@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 import websockets
 
 from candle_recovery import valid_kline
-from scanner.venues import Public, candle, gate_ws_bar, order, valid_native
+from scanner.venues import Public, candle, order, valid_native
 from scanner import binance_list as listings
 from stream_engine import StreamEngine, TF, close_at, ms
 
@@ -313,7 +313,7 @@ class Feed(StreamEngine):
         self.tickers.setdefault(s,{})['barConflict'] = issue
         return issue
 
-    def accept(self, name, tf, data, event, received, ws=True, proof=None):
+    def accept(self, name, tf, data, event, received, ws=True):
         s = self.reverse.get(name)
         if not s or (event is not None and not -2000 <= received-int(event) <= 10000):
             return
@@ -337,7 +337,7 @@ class Feed(StreamEngine):
         # A confirmed WS final can arrive just before the host boundary. Keep its
         # actual receipt and withhold availability until both clocks have closed.
         allowed = received+2000 if ws else received
-        row = candle(self.venue,self.market,tf,data,allowed,self.mult[s],ws,rollover=proof is not None)
+        row = candle(self.venue,self.market,tf,data,allowed,self.mult[s],ws)
         if not row:
             return
         end = row[6]
@@ -357,11 +357,10 @@ class Feed(StreamEngine):
                 self.closed += 1
             route = 'WS' if ws else 'REST'
             payload = dict(bar=row,route=route,event=event,available=available,multiplier=self.mult[s])
-            if proof:payload['proof']=proof
             if self.reconcile(s,tf,end,dict(payload,received=received)) or end in bars:
                 return
             self.remember(s,tf,row,payload,received)
-            route_key=tf+':'+('ROLLOVER' if proof else route)
+            route_key=tf+':'+route
             self.route_counts[route_key]=self.route_counts.get(route_key,0)+1
             self.transport.append((s,route_key,end,event,received))
             if (s,tf,end) in self.evidence:
@@ -530,7 +529,6 @@ class Feed(StreamEngine):
         async with websockets.connect(url,proxy=None,open_timeout=10,close_timeout=2,max_queue=64) as stream:
             sender=asyncio.create_task(self.subscribe(stream,requests,stats))
             self.online+=1
-            partial={}  # never infer a rollover across a disconnect
             try:
                 await self.ingest_ready.wait()
                 while True:
@@ -548,40 +546,21 @@ class Feed(StreamEngine):
                         if args[1] is None and 0<lead<=2000:
                             asyncio.get_running_loop().call_later(lead/1000,self.accept,*args,received)
                         elif self.venue=='Gate' and args[1]:
-                            self.gate_update(partial,*args,received)
+                            self.gate_update(*args,received)
                         else:self.accept(*args,received)
             finally:
                 self.online-=1
                 sender.cancel()
                 await asyncio.gather(sender,return_exceptions=True)
 
-    def gate_update(self,partial,name,tf,raw,event,received):
-        # Gate documents w=true as optional. Only a validated next native bucket
-        # on this socket can confirm a missing flag. Explicit w=false stays open.
-        if name not in self.reverse or tf not in self.frames or not event or not -2000<=received-event<=10000:return
-        key=name,tf
-        if 'w' in raw and type(raw['w']) is not bool:
-            partial.pop(key,None)
-            return
-        bar=gate_ws_bar(raw,self.market=='spot',TF[tf],self.mult[self.reverse[name]])
-        if not bar:
-            partial.pop(key,None)
-            return
-        start=bar[0]
-        if event<start or start>received+2000:return
-        prev=partial.get(key)
-        if prev and (start<prev[0] or event<prev[2]):return
-        if prev and start>prev[0]:
-            partial.pop(key)
-            if start==prev[0]+TF[tf] and 0<start-prev[2]<=10000 and start<=received:
-                self.accept(name,tf,prev[1],event,received,proof=dict(
-                    method='ROLLOVER',updateEvent=prev[2],updateReceived=prev[3],nextOpen=start))
-        if raw.get('w') is True:
-            partial.pop(key,None)
-            self.accept(name,tf,raw,event,received)
-        elif 'w' not in raw and start<=event<start+TF[tf]:
-            partial[key]=(start,raw,event,received)
-        else:partial.pop(key,None)
+    def gate_update(self,name,tf,raw,event,received):
+        # A native rollover proves that a period ended, not that its last
+        # partial OHLCV snapshot contains every trade. The optional Gate w
+        # flag may be absent; only an explicitly final WS update is accepted.
+        # Missing closes are recovered by bounded REST backfill, never by
+        # converting a partial update into final WS admission evidence.
+        if not event or raw.get('w') is not True:return
+        self.accept(name,tf,raw,event,received)
 
     async def backfill(self,part=0,workers=1):
         # Seed once. A particular missing close is retried at most twice.
