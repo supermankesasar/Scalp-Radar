@@ -12,6 +12,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 
 from candle_recovery import valid_kline
 from scanner import binance_list as listings
+from scanner import gate_identity
 from scanner.binance_list import EXCLUDED
 from stream_engine import TF
 
@@ -203,6 +204,8 @@ class Public:
         self.ticks = {}
         self.archive = None
         self.coverage = {}
+        self.identity_context = None
+        self.identity_expiry = {}
         self.spot = market == 'spot'
         self.kind = 'SPOT' if self.spot else 'SWAP'
         self.root = {'Binance':listings.SPOT_MARKET_ROOT if self.spot else 'https://fapi.binance.com/fapi/v1',
@@ -233,10 +236,12 @@ class Public:
             details={x[key]:x for x in data}
             ticks={}
             pairs={}
+            rejected={}
             for s,(full,_) in rows.items():
                 base=s[:-4]
-                if (s not in native or names[normalized(full)]!=1
-                        or not same_asset(base,full,identities.get(base))):continue
+                if s not in native:continue
+                name_match=names[normalized(full)]==1 and same_asset(base,full,identities.get(base))
+                if not name_match and (self.venue!='Gate' or self.spot):continue
                 name,mult=native[s]
                 if counts[name]!=1:continue
                 x=details[name]
@@ -253,8 +258,23 @@ class Public:
                     if not 0<float(tick)<math.inf:continue
                 except (KeyError,TypeError,ValueError,OverflowError):
                     continue
-                ticks[name]=str(tick)
-                pairs[s]=(name,mult)
+                if name_match:
+                    ticks[name]=str(tick)
+                    pairs[s]=(name,mult)
+                else:
+                    rejected[s]=(name,mult,str(tick))
+            if self.venue=='Gate' and not self.spot:
+                sha=listings.fingerprint(listing)
+                checked=gate_identity.ms()
+                context=gate_identity.candidates(rows,rejected,assets)
+                snapshot=gate_identity.load(self.archive,sha,checked)
+                additions=gate_identity.current(context,snapshot,checked)
+                for s in additions:
+                    name,mult,tick=rejected[s]
+                    pairs[s]=(name,mult)
+                    ticks[name]=tick
+                self.identity_context=(sha,context)
+                self.identity_expiry={s:e['expiry'] for s,e in additions.items()}
         if not listings.valid(listing,self.market,int(time.time()*1000),allow_stale=not primary):
             raise listings.ListUnavailable('Invalid Binance list')
         listings.remember(self.archive,listing)
@@ -263,6 +283,9 @@ class Public:
                            sha256=listings.fingerprint(listing),sourceSha256=listing['sourceSha256'],
                            canonical=len(rows),matched=len(pairs),missingNative=len(rows.keys()-native.keys()),
                            rejected=len(rows.keys() & native.keys())-len(pairs),venueOnly=len(native.keys()-rows.keys()))
+        if self.venue=='Gate' and not self.spot:
+            self.coverage.update(identityMatched=len(additions),identityUnresolved=len(context)-len(additions),
+                                 identityPending=bool(context and checked>=snapshot['nextAttempt']))
         self.ticks=ticks
         return pairs
 

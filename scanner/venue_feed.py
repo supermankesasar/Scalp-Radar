@@ -13,8 +13,9 @@ from urllib.error import HTTPError, URLError
 import websockets
 
 from candle_recovery import valid_kline
-from scanner.venues import Public, candle, order, valid_native
+from scanner.venues import Public, candle, order, valid_native, request
 from scanner import binance_list as listings
+from scanner import gate_identity
 from stream_engine import StreamEngine, TF, close_at, ms
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ async def prepare(venue,market,archive,warm_ws=False):
         feed=Feed(venue,market,pairs,archive)
     feed.public=public
     feed.coverage=public.coverage
+    feed.identity_expiry=dict(public.identity_expiry)
     feed.started=feed.checked=checked
     feed.refresh_by=expiry
     await asyncio.to_thread(save_metadata,archive,public,pairs,feed.checked)
@@ -158,6 +160,8 @@ class Feed(StreamEngine):
         self.public = Public(venue,market)
         self.public.archive=archive
         self.coverage={}
+        self.identity_expiry={}
+        self.identity_event=None
         self.primary_retry=None
         self.frames = WINDOWS[market]
         self.symbols = set(pairs)
@@ -370,6 +374,7 @@ class Feed(StreamEngine):
 
     def wait_reason(self,s,now):
         if not self.metadata_current():return 'Metadata kedaluwarsa'
+        if s in self.identity_expiry and now>=self.identity_expiry[s]:return 'Identitas aset kedaluwarsa'
         ticker=self.tickers.get(s,{})
         if ticker.get('barConflict'):return 'Konflik candle'
         price,at=self.quotes.get(s,(None,0))
@@ -439,10 +444,41 @@ class Feed(StreamEngine):
         await asyncio.to_thread(listings.remember,self.archive,primary)
         return True
 
+    async def gate_identity_loop(self):
+        """Low-priority background metadata only, after live native data arrives."""
+        local_sha=None
+        local_next=0
+        while True:
+            if self.last_quote and self.last_bar and self.metadata_current() and self.public.identity_context:
+                sha,context=self.public.identity_context
+                if sha!=local_sha:
+                    local_sha=sha
+                    local_next=0
+                try:
+                    now=ms()
+                    if context and now>=local_next:
+                        previous=await asyncio.to_thread(gate_identity.load,self.archive,sha,now)
+                        if now>=previous['nextAttempt']:
+                            local_next=now+gate_identity.REFRESH
+                            changed=await gate_identity.refresh(self.archive,sha,context,request,
+                                lambda:wait_rate('Gate'),lambda exc:throttle('Gate',exc))
+                            if changed:self.identity_event.set()
+                except Exception as exc:
+                    log.warning('GATE_IDENTITY_REFRESH %s',type(exc).__name__)
+                await asyncio.sleep(60)
+            else:await asyncio.sleep(5)
+
     async def check_metadata(self):
         delay=15*60
         while True:
-            await asyncio.sleep(delay)
+            if self.identity_event is None:
+                await asyncio.sleep(delay)
+            else:
+                future=[t for t in self.identity_expiry.values() if t>ms()]
+                timeout=min(delay,max(1,(min(future)-ms())/1000)) if future else delay
+                try:await asyncio.wait_for(self.identity_event.wait(),timeout)
+                except asyncio.TimeoutError:pass
+                self.identity_event.clear()
             if await self.primary_available():return
             await wait_rate(self.venue)
             ticks=self.public.ticks
@@ -464,6 +500,7 @@ class Feed(StreamEngine):
                 return
             self.checked=ms()
             self.coverage=self.public.coverage
+            self.identity_expiry=dict(self.public.identity_expiry)
             self.refresh_by=time.monotonic()+META_TTL
             await asyncio.to_thread(save_metadata,self.archive,self.public,current,self.checked)
             delay=15*60
@@ -636,6 +673,9 @@ class Feed(StreamEngine):
             raise
         self.ingest_ready.set()
         tasks=list(self.shard_tasks)
+        if self.venue=='Gate' and self.market=='futures' and self.archive is not None:
+            self.identity_event=asyncio.Event()
+            tasks.append(asyncio.create_task(self.gate_identity_loop()))
         metadata=asyncio.create_task(self.check_metadata())
         workers=min(len(self.symbols),3)
         tasks.extend(asyncio.create_task(self.backfill(i,workers)) for i in range(workers))
