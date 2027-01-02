@@ -11,9 +11,6 @@ const dir=v=>!Number.isFinite(v)?'flat':v>0?'up':v<0?'down':'flat';
 function volumeChangeText(v){
  return Number.isFinite(v)?(v>0?'↑':v<0?'↓':'→')+' '+nm(Math.abs(v),1)+'%':'—';
 }
-function volumeChangeSummary(changes){
- return ['1m','5m','15m'].map(tf=>tf+' '+volumeChangeText(changes?.[tf])).join(' · ');
-}
 let active='ALL', state=null, dashboardPreset=null, scanRequest=null, detailToken=0, detailId=null, inspection=null, overlayKind='atr';
 let scannerOnline=false,scanResponseAt=0,topSnapshot=null;
 const modeLabel=m=>({all:'ALL PAIRS',liquid:'LIQUID',top80:'TOP 80'}[m]||m);
@@ -438,10 +435,8 @@ function renderRows(){if(state?.engine==='paper'&&state.preset!=='futures')retur
  else if(ev){peak.title='Puncak close 5m searah sejak acuan. Nol berarti belum ada close searah; quote live tidak dihitung.';peak.append(el('div','Wick '+pc(Number.isFinite(ev.peakWickPct)?(ev.direction==='DOWN'?-ev.peakWickPct:ev.peakWickPct):null),'subline'),el('div','target '+pc(ev.direction==='DOWN'?-ev.triggerPct:ev.triggerPct),'subline'));}
  for(const [label,key,hot] of [['15m','pct15m',2],['1H','pct60m',4],['24H','pct24h',8]]){const v=r[key];addCell(tr,label,pc(v),`${dir(v)} ${Number.isFinite(v)&&Math.abs(v)>=hot?'delta super':''}`)}
  const vol=addCell(tr,'Vol 5m',Number.isFinite(r.relVolume5m)?nm(r.relVolume5m,2)+'x':'-',Number.isFinite(r.relVolume5m)&&r.relVolume5m>=5?'volume-spike extreme':Number.isFinite(r.relVolume5m)&&r.relVolume5m>=1.5?'volume-spike':'weight');
- const vc=r.volumeChanges;
- vol.append(el('div','5m '+volumeChangeText(vc?.['5m']),'subline '+dir(vc?.['5m'])),
-  el('div','15m '+volumeChangeText(vc?.['15m']),'subline '+dir(vc?.['15m'])));
- vol.title='RVOL 5m vs 20 candle sebelumnya. Panah perubahan volume USDT vs candle sebelumnya pada TF yang sama, bukan arah harga. '+volumeChangeSummary(vc);
+ vol.append(el('span',' '+volumeChangeText(r.volumeChange5mPct),dir(r.volumeChange5mPct)));
+ vol.title='RVOL 5m vs rata-rata 20 candle sebelumnya. Panah perubahan volume USDT vs candle 5m sebelumnya, bukan arah harga';
  addCell(tr,'OI 15m',pc(r.oi15mPct),'weight');
  const trend=addCell(tr,'Tren');for(const [tf,value] of [['1H',r.trend1h],['4H',r.trend4h]]){const pill=el('span',tf+' '+({BULLISH:'↑',BEARISH:'↓',MIXED:'↔'}[value]||'?'),'trend-pill '+(value==='BULLISH'?'up':value==='BEARISH'?'down':'flat'));pill.title=tf+' '+(value||'belum ada');trend.append(pill);}
  const score=addCell(tr,'Skor'),value=ev?ev.lastScore:r.score,mtf=readMtfScore(ev||r);score.append(scoreBadge(Number.isFinite(value)?Math.round(value*100)/100:value,q));if(mtf)score.append(el('div','MTF '+mtfNumber(mtf.average)+'/100','mtf-row-final'));
@@ -562,12 +557,11 @@ function paperCard(r,clickable=false,valid=false){
  card.append(line,el('span',[(p.score!=null?'Skor '+nm(p.score,1):'Belum ada skor'),p.dominant,p.bias,p.capacity!=null?'Range '+nm(p.capacity,2)+'% · '+p.horizon+'m':''].filter(Boolean).join('  ·  '),'tiny'));
  card.append(el('span',e?.invalidReason?tm(e.invalidAt)+' · '+e.invalidReason:p.reason));
  if(p.leverage)card.append(el('span','Skenario '+p.leverage+'x · TP ROI '+nm(p.targetROI,0)+'% · SL ROI −'+nm(p.stopROI,0)+'% · sebelum biaya','tiny'));
- if(p.volumeChanges){
+ if(Number.isFinite(p.relVolume5m)||Number.isFinite(p.volumeChange5mPct)){
   const vol=el('span',undefined,'tiny');
-  vol.append(el('span','VOL '+(Number.isFinite(p.relVolume5m)?nm(p.relVolume5m,2)+'x':'—')+' · 5m '),
-   el('span',volumeChangeText(p.volumeChanges['5m']),dir(p.volumeChanges['5m'])),
-   el('span',' · 15m '),el('span',volumeChangeText(p.volumeChanges['15m']),dir(p.volumeChanges['15m'])));
-  vol.title='Perubahan volume candle tertutup vs sebelumnya; bukan arah harga';
+  vol.append(el('span','VOL 5m '+(Number.isFinite(p.relVolume5m)?nm(p.relVolume5m,2)+'x':'—')+' '),
+   el('span',volumeChangeText(p.volumeChange5mPct),dir(p.volumeChange5mPct)));
+  vol.title='Perubahan volume candle 5m tertutup vs sebelumnya; bukan arah harga';
   card.append(vol);
  }
  if(live&&p.zone){
@@ -669,7 +663,6 @@ function paperInspector(row){
  info.replaceChildren();score.replaceChildren();
  if(e)info.append(el('p',[f.venue,e.plan.state,tm(e.decision)+' WIB',paperPhase(e),paperFollow(e),e.gapReason,e.entry?'Entry '+px(e.entry)+' · TP '+px(e.tpPrice)+' · SL '+px(e.slPrice):'Tanpa entry',e.invalidReason].filter(Boolean).join(' · '),'tiny'));
  node.append(el('strong',valid?'SINYAL VALID · PAPER':'ANALISIS MANUAL'),paperCard(row,false,valid));
- if(row.volumeChanges)node.append(el('p','Perubahan volume: '+volumeChangeSummary(row.volumeChanges),'tiny'));
  if(row.points?.length){
   score.append(el('p',f.slots.map((v,i)=>v.id+' '+nm(row.points[i],1)+'/'+v.weight).join('  ·  '),'tiny'));
  }

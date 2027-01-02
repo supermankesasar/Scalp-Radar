@@ -285,9 +285,9 @@ class PaperTest(unittest.TestCase):
             self.assertTrue(all(b['scored']==1 for b in data['boards']),data)
             main=paper.dashboard('futures',NOW)['boards'][0]
             self.assertEqual(main['formula']['code'],'V2')
-            vc=main['rows'][0]['volumeChanges']
-            self.assertEqual(set(vc),{'1m','5m','15m'})
-            self.assertTrue(all(v is not None and v>0 for v in vc.values()),vc)
+            vc=main['rows'][0]['volumeChange5mPct']
+            self.assertIsNotNone(vc)
+            self.assertGreater(vc,0)
             self.assertTrue(all(b['closed'] for b in paper.dashboard('experimental',NOW+2000)['boards'][:4]))
             with h.db() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM paper_ticks').fetchone()[0],1)
