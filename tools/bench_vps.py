@@ -105,6 +105,8 @@ def run(folder, minutes=30):
                 ready={k:v['readySymbols'] for k,v in health['markets'].items()},scores=counts,
                 phase_ms={k:v['ms'] for k,v in live.metrics.items()}))
             if i in (0,1,15,minutes-1):print(i,rows[-1],flush=True)
+    for market,f in live.streams.items():
+        if hasattr(f,'windows'):print(market,f.windows.stats)
     print('accesses',dict(calls),'hits',dict(hits),'score_state_sha256',digest.hexdigest())
     print('coverage',Counter(str((r['scores'],r['ready'])) for r in rows))
     for field in ('ms','cpu_ms','peak_mb'):

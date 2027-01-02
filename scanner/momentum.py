@@ -109,6 +109,17 @@ class Windows:
         self.limit=limit
         self.items=OrderedDict()
         self.hits=self.misses=0
+        self.stats={tf:dict(hit=0,miss=0,evicted=0) for tf in TF}
+
+    def hit(self,tf):
+        self.hits+=1
+        self.stats[tf]['hit']+=1
+
+    def store(self,key,state,value):
+        self.items[key]=(state,value)
+        if len(self.items)>self.limit:
+            evicted,_=self.items.popitem(last=False)
+            self.stats[evicted[3]]['evicted']+=1
 
     def trend(self,stream,symbol,tf,now):
         """Reuse the dashboard's original 220-close EMA regime until its native window changes."""
@@ -123,10 +134,11 @@ class Windows:
             return None
         prev=self.items.get(key)
         if prev and prev[0]==state:
-            self.hits+=1
+            self.hit(tf)
             self.items.move_to_end(key)
             return prev[1]
         self.misses+=1
+        self.stats[tf]['miss']+=1
         if getattr(stream,'venue','Binance') != 'Binance':
             from scanner.venues import valid_native as valid_kline
         if not all(valid_kline(r,TF[tf]) for r in rows):
@@ -135,26 +147,33 @@ class Windows:
         closes=[float(r[4]) for r in rows]
         series=ema(closes,200)
         result=old.regime(dict(close=closes[-1],ema200=series[-1],ema200Prev6=series[-7]))
-        self.items[key]=(state,result)
-        if len(self.items)>self.limit:self.items.popitem(last=False)
+        if not hasattr(stream,'derived'):self.store(key,state,result)
         return result
 
     def frame(self, stream, market, symbol, tf, n, now):
         key=(getattr(stream,'venue','Binance'),market,getattr(stream,'native',{}).get(symbol,symbol),tf,n,self.revision)
+        prev=self.items.get(key)
         with stream.lock:
+            # A native Feed owns revisions under this lock, including withdrawal and repair.
+            revision=getattr(stream,'revision',{}).get((symbol,tf))
+            token=(stream.generation,close_at(now,TF[tf]),revision) if revision else None
+            if token and prev and prev[0]==token and max(prev[1][2:])<=now:
+                self.hit(tf)
+                self.items.move_to_end(key)
+                return prev[1]
             rows=stream.candles(symbol,tf,n,now,observed_at=now)
             origins=stream.candle_origins.get((symbol,tf),{})
             stamps=tuple(origins[int(b[6])] for b in rows) if rows else ()
         if not rows or any(max(t,r)>now for _,t,r in stamps):
             self.items.pop(key,None)
             return None
-        snapshot=(tuple(tuple(b) for b in rows),stamps)
-        prev=self.items.get(key)
-        if prev and prev[0]==snapshot:
-            self.hits+=1
+        snapshot=token or (tuple(tuple(b) for b in rows),stamps)
+        if not token and prev and prev[0]==snapshot:
+            self.hit(tf)
             self.items.move_to_end(key)
             return prev[1]
         self.misses+=1
+        self.stats[tf]['miss']+=1
         self.items.pop(key,None)
         if getattr(stream,'venue','Binance') != 'Binance':
             from scanner.venues import valid_native
@@ -167,9 +186,7 @@ class Windows:
         if not parsed:
             return None
         result=(parsed[tf],{},max(t for _,t,_ in stamps),max(r for _,_,r in stamps))
-        self.items[key]=(snapshot,result)
-        if len(self.items)>self.limit:
-            self.items.popitem(last=False)
+        self.store(key,snapshot,result)
         return result
 
 def cached(frame,k,compute):

@@ -352,10 +352,11 @@ class Paper:
         sizes=m.SPOT if market=='spot' else m.FUT
         feed=self.streams[market]
         out={}
+        cache=getattr(feed,'windows',self.cache)
         for tf,n in sizes.items():
-            frame=self.cache.frame(feed,market,s,tf,180 if legacy and tf=='1m' else n,now)
+            frame=cache.frame(feed,market,s,tf,180 if legacy and tf=='1m' else n,now)
             if not frame and tf=='1m' and legacy:
-                frame=self.cache.frame(feed,market,s,tf,n,now)
+                frame=cache.frame(feed,market,s,tf,n,now)
             if not frame:return None
             out[tf]=frame
         return out
@@ -371,7 +372,7 @@ class Paper:
             saved=feed.derived.get(s)
             if saved and saved[0]==stamp and max(saved[1]['known'],saved[1]['receipt'])<=now:
                 cached=saved[1]
-                self.cache.hits+=1
+                for tf in m.SPOT:feed.windows.hit(tf)
         frames=None if cached else self.frames(market,s,now,learning or any(k.startswith('V') for k in codes))
         if frames or cached:
             try:
@@ -481,6 +482,7 @@ class Paper:
         started=time.perf_counter()
         feed=self.streams[market]
         spot=market=='spot'
+        cache=getattr(feed,'windows',self.cache)
         at=asof//M*M
         if at<=self.last.get(market,0):return
         with feed.lock:
@@ -524,9 +526,9 @@ class Paper:
                     stamp=feed.stamp(s,[tf],asof) if self.ephemeral else None
                     if saved and saved[0]==stamp and saved[1]<=asof:
                         main['trend'+tf]=saved[2]
-                        self.cache.hits+=1
+                        cache.hit(tf)
                     else:
-                        value=main['trend'+tf]=self.cache.trend(feed,s,tf,asof)
+                        value=main['trend'+tf]=cache.trend(feed,s,tf,asof)
                         if self.ephemeral and value is not None:feed.derived[key]=(stamp,asof,value)
         now=int(time.time()*1000)
         testing=not self.home and not spot and now<self.cut
@@ -655,7 +657,7 @@ class Paper:
         if spot:
             self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
             self.last[market]=at
-            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,misses=self.cache.misses,deferred=deferred)
+            self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,misses=cache.misses,deferred=deferred)
             return
         with self.history.db() as db:
             if record:
@@ -674,8 +676,8 @@ class Paper:
         self.events=active;self.recent=(ended+self.recent)[:80]
         self.views={**self.views,**{k:dict(rows=rs,decision=now) for k,rs in selected.items()}}
         self.last[market]=at
-        self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=self.cache.hits,
-                                  misses=self.cache.misses,windows=len(self.cache.items),bytes=len(payload or b''),deferred=deferred)
+        self.metrics[market]=dict(ms=round((time.perf_counter()-started)*1000),hits=cache.hits,
+                                  misses=cache.misses,windows=len(cache.items),bytes=len(payload or b''),deferred=deferred)
 
         if self.learning and asof>=self.cut:
             try:

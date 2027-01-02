@@ -105,7 +105,9 @@ class Live(Paper):
                 with self.history.db() as db:
                     register(db,formulas)
                 self.formulas = formulas
-                self.cache = m.Windows(tuple(f['id'] for f in formulas.values()),limit=600)
+                # 3 scoring TFs per symbol. The display-only 1h/4h values live in feed.derived.
+                revision=tuple(f['id'] for f in formulas.values() if f['market']==market)
+                feed.windows=m.Windows(revision,limit=min(1600,3*len(feed.symbols)))
 
     def recover(self,e,now):
         feed = self.streams[e['market']]
@@ -202,6 +204,8 @@ class Live(Paper):
                     binance=coverage,withoutReadyScore=coverage['canonical']-count if coverage else None,
                     error=self.errors.get(market),readySymbols=count,waitReasons=reasons,decision=snap.get('decision'),
                     quotes=feed.updates if feed else 0,closed=feed.closed if feed else 0,
+                    windows=dict(size=len(feed.windows.items),limit=feed.windows.limit,tf=feed.windows.stats)
+                            if feed and hasattr(feed,'windows') else None,
                     metadataCheckedAt=feed.checked if feed else None,metadataCurrent=bool(feed and feed.metadata_current()),
                     lastQuote=feed.last_quote if feed else None,lastClosed=feed.last_bar if feed else None,
                     started=feed.started if feed else None,total=len(feed.symbols) if feed else 0)

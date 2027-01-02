@@ -119,6 +119,7 @@ class Feed(StreamEngine):
         self.refresh_by = time.monotonic()+META_TTL
         self.warmed = 0
         self.evidence = {}
+        self.generation = object()
         self.revision = {}
         self.derived = {}
         self.blocked = set()
